@@ -63,6 +63,10 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Claude as an AI provider (6.24):
+    * Settings now lists Anthropic (Claude) next to OpenAI, Google Gemini and DeepSeek. Paste an Anthropic API key
+      (get one at console.anthropic.com) and pick a model: Opus 5.5 is the default; Sonnet and Haiku 5.5 are
+      cheaper. It works with the same jobs, fallback and key encryption as the others.
   - Click-to-apply pre-race setup sheet pop-up:
     * When the Strategist and Coach call a pre-race setup (or when you ask for one), a checklist window
       opens with exact adjustments grouped by area: Fuel, Strategy, Tyres, Brakes, Aero, Suspension,
