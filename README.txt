@@ -145,8 +145,8 @@ On track: live coaching & voice commands
     Reports\Best laps, with its library status (Not shared / Sent, waiting for approval / In the library).
     Share selected or Share all new uploads them to the library from the app: the first time, sign in to
     GitHub with the code SimCoach shows. Laps are checked on GitHub within a minute or two (only a lap faster
-    than the library's lap for that car and track gets in) and go into the library once the owner approves
-    them. Shared: sim, track, car and the lap trace only.
+    than the library's lap for that car and track gets in) and go into the library straight away. Shared: sim,
+    track, car and the lap trace only.
   - SimCoach reference library: the first time you drive a sim / track / car with no lap of your own, SimCoach
     checks the shared library (the references folder of SimCoach's GitHub repository) for a lap with exactly
     that sim, track and car, and coaches you against it until you beat it. Share your own laps with

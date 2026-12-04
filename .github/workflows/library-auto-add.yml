@@ -1,7 +1,7 @@
 # Checks reference laps shared from SimCoach: every pull request that only adds or changes files in references/ is
-# checked (complete, clean, believable lap, faster than the library's lap). Good laps from the owner, collaborators
-# or logins in the LIBRARY_TRUSTED repository variable are committed straight in; anyone else's wait, labelled
-# "library-review", until the owner adds the "library-approved" label. Laps are committed as SimCoach's canonical
+# checked (complete, clean, believable lap, faster than the library's lap). Good laps are committed straight in
+# (LIBRARY_AUTO_APPROVE, on by default; set it to "false" to make them wait, labelled "library-review", for the owner
+# to add the "library-approved" label). Laps are committed as SimCoach's canonical
 # JSON, not the submitted bytes. Nothing from the pull request runs: the checker comes from main and only reads the
 # submitted files as data.
 name: Library auto-add

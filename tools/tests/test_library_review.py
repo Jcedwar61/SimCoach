@@ -96,6 +96,7 @@ spec.loader.exec_module(rv)
 A = ("ACC", "spa", "porsche_992_gt3_r")
 B = ("LMU", "spa", "hypercar")
 nA, nB = sc.library_file_name(A), sc.library_file_name(B)
+os.environ["LIBRARY_AUTO_APPROVE"] = "false"       # the waiting/approval tests below; auto-approve is tested at the end
 
 
 def submit(n, entries, other=None, assoc="COLLABORATOR", approved_sha=None, login="speedy"):
@@ -151,6 +152,21 @@ D = ("AMS2", "interlagos", "gt4")
 r = submit(12, [(sc.library_file_name(D), "added", lap(D, 139.0))], assoc="NONE", login="regular")
 check(r == "added", "logins in LIBRARY_TRUSTED are trusted")
 os.environ.pop("LIBRARY_TRUSTED")
+
+# Auto-approve (the default): a stranger's good lap goes in without a label, a bad one is still refused
+os.environ.pop("LIBRARY_AUTO_APPROVE")
+G = ("ACC", "monza", "porsche_992_gt3_r")
+nG = sc.library_file_name(G)
+r = submit(15, [(nG, "added", lap(G, 139.0))], assoc="NONE", login="stranger")
+check(r == "added" and (REPO, "main", f"references/{nG}") in files and prs[15]["state"] == "closed",
+      "auto-approve: a stranger's passing lap is added by itself")
+r = submit(16, [(nG, "added", lap(G, 141.0))], assoc="NONE", login="stranger")
+check(r == "refused" and prs[16]["state"] == "closed", "auto-approve: a slower lap is still refused")
+os.environ["LIBRARY_AUTO_APPROVE"] = "false"
+r = submit(17, [(sc.library_file_name(("ACC", "barcelona", "porsche_992_gt3_r")), "added",
+                 lap(("ACC", "barcelona", "porsche_992_gt3_r"), 139.0))], assoc="NONE", login="stranger")
+check(r == "waiting", "LIBRARY_AUTO_APPROVE=false: waits for the owner again")
+os.environ.pop("LIBRARY_AUTO_APPROVE")
 
 # Only lap data gets in: extra fields are dropped, missing values refused
 E = ("AMS2", "interlagos", "f_ultimate")

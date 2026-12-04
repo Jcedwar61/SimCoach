@@ -4,9 +4,11 @@ believable lap, faster than the library's lap for that sim / track / car). Every
 so a lap is only written into the library when a person vouches for it:
 * the submitter is the owner, a collaborator, or listed in the LIBRARY_TRUSTED repository variable
   (comma-separated GitHub logins), or
-* the owner approves the pull request by adding the "library-approved" label (only people with triage or write
+* the lap passed every check above and LIBRARY_AUTO_APPROVE is not switched off (the default): it is added without
+  waiting for a person. Set the repository variable LIBRARY_AUTO_APPROVE to "false" to go back to approval.
+* or the owner approves the pull request by adding the "library-approved" label (only people with triage or write
   access can add labels). The approval covers the commit the pull request had when the label was added.
-Otherwise good laps wait: the pull request gets a "library-review" label and a note, and stays open. Laps are
+With auto-approve off, good laps wait: the pull request gets a "library-review" label and a note, and stays open. Laps are
 written as SimCoach's own canonical JSON (share_payload), never as the submitted bytes, so nothing but lap data
 gets in. The pull request is then closed with a note saying what was added and what wasn't, and why.
 
@@ -81,7 +83,8 @@ def review(number, approved_sha=None):
     if approved_sha and approved_sha != head_sha:
         print("the pull request changed after it was approved: waiting for a new approval")
         approved_sha = None
-    write = bool(approved_sha) or trusted(pr)
+    auto = os.environ.get("LIBRARY_AUTO_APPROVE", "true").strip().lower() not in ("false", "0", "no", "off")
+    write = bool(approved_sha) or trusted(pr) or auto     # every lap below still has to pass the checks first
     waiting = []
     base = (pr.get("base") or {}).get("ref") or "main"
     who = (pr.get("user") or {}).get("login") or "a SimCoach driver"
