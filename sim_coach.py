@@ -9,6 +9,7 @@
 #   "gTTS>=2.5",
 #   "kokoro-onnx>=0.4",
 #   "openai>=1.60",
+#   "anthropic>=2.17",
 #   "keyboard",
 #   "psutil",
 #   "segno",
@@ -97,6 +98,8 @@ DEFAULT_CONFIG = {
     "gemini_model": "gemini-3.5-flash",
     "deepseek_api_key": "",
     "deepseek_model": "deepseek-chat",
+    "anthropic_api_key": "",
+    "anthropic_model": "claude-opus-5-5",
     "ai_tasks": {},
     "ai_reports": True,
     "ai_commands": True,
@@ -152,6 +155,7 @@ def fuel_unit(game, n=None):
 OPENAI_MODELS = ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.6-luna"]
 GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview", "gemini-flash-latest"]
 DEEPSEEK_MODELS = ["deepseek-chat", "deepseek-flash", "deepseek-v4-pro", "deepseek-reasoner"]
+ANTHROPIC_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
 RETIRED_OPENAI_MODELS = ("gpt-4o", "gpt-4.1", "gpt-4-", "gpt-3.5")
 WHISPER_MODELS = [("Balanced (small.en)", "small.en"), ("Fastest (base.en)", "base.en"),
                   ("Most accurate (medium.en)", "medium.en"), ("OpenAI online (uses key)", "openai")]
@@ -416,7 +420,7 @@ def _sane_config(cfg):
     cfg["second_screen_port"] = int(sp) if _sane_num(sp) and 1024 <= int(sp) <= 65535 else 8765
 
 
-SECRET_KEYS = ("openai_api_key", "gemini_api_key", "deepseek_api_key", "github_token")
+SECRET_KEYS = ("openai_api_key", "gemini_api_key", "deepseek_api_key", "anthropic_api_key", "github_token")
 _DPAPI_TAG = "dpapi:"
 
 
@@ -526,13 +530,15 @@ def load_config():
     if not model or model.startswith(RETIRED_OPENAI_MODELS):
         model = DEFAULT_CONFIG["openai_model"]
     cfg["openai_model"] = model
-    if cfg.get("ai_provider") not in ("openai", "gemini", "deepseek"):
+    if cfg.get("ai_provider") not in AI_PROVIDERS:
         cfg["ai_provider"] = "openai"
-    for p in ("gemini", "deepseek"):
+    for p in AI_PROVIDERS:
+        if p == "openai":
+            continue
         cfg[f"{p}_api_key"] = (cfg.get(f"{p}_api_key") or "").strip()
         cfg[f"{p}_model"] = (cfg.get(f"{p}_model") or "").strip() or DEFAULT_CONFIG[f"{p}_model"]
     tasks = cfg.get("ai_tasks") if isinstance(cfg.get("ai_tasks"), dict) else {}
-    cfg["ai_tasks"] = {t: p for t, p in tasks.items() if t in AI_TASKS and p in ("openai", "gemini", "deepseek")}
+    cfg["ai_tasks"] = {t: p for t, p in tasks.items() if t in AI_TASKS and p in AI_PROVIDERS}
     try:
         ver = int(cfg.get("config_version", 1))
     except (TypeError, ValueError, OverflowError):
@@ -11101,7 +11107,8 @@ def parse_setup_sheet(raw):
 
 
 # --- AI providers (OpenAI, Google Gemini, DeepSeek) -----------------------------------------------------------
-# Gemini and DeepSeek both serve OpenAI-compatible chat endpoints, so one client library covers all three.
+# Gemini and DeepSeek both serve OpenAI-compatible chat endpoints, so the OpenAI client covers all three.
+# Anthropic (Claude) has its own Messages API, so it goes through the official anthropic SDK instead.
 AI_PROVIDERS = OrderedDict((
     ("openai", {"name": "OpenAI", "label": "OpenAI (GPT)", "base_url": None, "env": "OPENAI_API_KEY",
                 "models": OPENAI_MODELS, "key_url": "https://platform.openai.com/api-keys",
@@ -11114,6 +11121,9 @@ AI_PROVIDERS = OrderedDict((
     ("deepseek", {"name": "DeepSeek", "label": "DeepSeek", "base_url": "https://api.deepseek.com",
                   "env": "DEEPSEEK_API_KEY", "models": DEEPSEEK_MODELS,
                   "key_url": "https://platform.deepseek.com/api_keys", "tokens": "max_tokens", "extra": {}}),
+    ("anthropic", {"name": "Claude", "label": "Anthropic (Claude)", "base_url": None, "sdk": "anthropic",
+                   "env": "ANTHROPIC_API_KEY", "models": ANTHROPIC_MODELS,
+                   "key_url": "https://console.anthropic.com/settings/keys", "tokens": "max_tokens", "extra": {}}),
 ))
 # Jobs the AI does. Each can go to its own provider (Settings -> "Who does what"), e.g. DeepSeek for the cheap,
 # frequent banter and OpenAI for radio answers; unset means the main provider.
@@ -11203,12 +11213,78 @@ def _mct_unsupported(exc):
     return bool(_RE_UNSUPPORTED_MCT.search(text))
 
 
+_ANTHROPIC_CLIENTS = {}
+
+
+def anthropic_client(key, base_url=None):
+    """One Anthropic client per (API key, endpoint), reused like openai_client."""
+    import anthropic
+    key = (key or "").strip()
+    if not key:
+        raise ValueError("no API key")
+    with _OPENAI_LOCK:
+        c = _ANTHROPIC_CLIENTS.get((key, base_url))
+        if c is None:
+            c = _ANTHROPIC_CLIENTS[(key, base_url)] = anthropic.Anthropic(api_key=key, base_url=base_url, timeout=20.0,
+                                                                          max_retries=1)
+        return c
+
+
+def _anthropic_turns(messages):
+    """Our chat messages -> (system prompt, alternating user/assistant turns) as the Messages API wants them."""
+    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+    turns = []
+    for m in messages:
+        if m["role"] == "system":
+            continue
+        role = "assistant" if m["role"] == "assistant" else "user"
+        if turns and turns[-1]["role"] == role:
+            turns[-1]["content"] += "\n\n" + m["content"]
+        else:
+            turns.append({"role": role, "content": m["content"]})
+    while turns and turns[0]["role"] != "user":
+        turns.pop(0)
+    return system, turns
+
+
+def anthropic_chat(key, model, messages, max_tokens=300, timeout=20.0):
+    """Claude's reply text. Claude thinks before it answers (always on for claude-opus-5-5), and that thinking
+    counts toward max_tokens, so a small budget can come back cut off: retried once with a bigger budget, then
+    raised as OpenAIReplyError (same rules as openai_chat)."""
+    spec = AI_PROVIDERS["anthropic"]
+    name = spec["name"]
+    client = anthropic_client(key, spec["base_url"]).with_options(timeout=timeout)
+    system, turns = _anthropic_turns(messages)
+    if not turns:
+        raise OpenAIReplyError(f"{name} got nothing to answer. Try again.")
+    budgets = (max_tokens, max(1024, max_tokens * 4))
+    for attempt, budget in enumerate(budgets):
+        kw = {"model": model, "max_tokens": budget, "messages": turns,
+              # Short radio replies: keep Claude's thinking light so answers come back fast.
+              "output_config": {"effort": "low"}}
+        if system:
+            kw["system"] = system
+        r = client.messages.create(**kw)
+        if r.stop_reason == "refusal":
+            raise OpenAIReplyError(f"{name} declined to answer that one.")
+        text = "".join(b.text for b in r.content if getattr(b, "type", "") == "text").strip()
+        cut = r.stop_reason == "max_tokens"
+        if text and not cut:
+            return text
+        if attempt == 0:
+            continue
+        raise OpenAIReplyError(f"{name} ran out of room for an answer. Try a shorter question or another model."
+                               if cut else f"{name} sent an empty answer. Try again.")
+
+
 def openai_chat(key, model, messages, max_tokens=300, timeout=20.0, provider="openai"):
-    """Chat completion text from any provider in AI_PROVIDERS. max_completion_tokens counts a reasoning model's
-    thinking too, so a small budget can come back empty or cut off: that is retried once with a bigger budget,
-    then raised as OpenAIReplyError (never returned as '' or as half a sentence to be spoken)."""
+    """Chat completion text from any provider in AI_PROVIDERS (Anthropic goes through its own SDK). max_completion_tokens
+    counts a reasoning model's thinking too, so a small budget can come back empty or cut off: that is retried once
+    with a bigger budget, then raised as OpenAIReplyError (never returned as '' or as half a sentence to be spoken)."""
     import openai
     spec = AI_PROVIDERS.get(provider) or AI_PROVIDERS["openai"]
+    if spec.get("sdk") == "anthropic":
+        return anthropic_chat(key, model, messages, max_tokens=max_tokens, timeout=timeout)
     name = spec["name"]
     client = openai_client(key, spec["base_url"]).with_options(timeout=timeout)
     kw = {"model": model, "messages": messages}
@@ -11255,9 +11331,11 @@ def _ai_transient(e):
     """A failure worth retrying on another provider: network, timeout, rate limit or a server-side error."""
     try:
         import openai
+        import anthropic
     except Exception:
         return False
-    return isinstance(e, (openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError))
+    return isinstance(e, (openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError,
+                          anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.InternalServerError))
 
 
 def ai_order(cfg, task=None):
@@ -11383,10 +11461,13 @@ def openai_problem(e, provider="openai"):
     msg = str(e).lower()
     if isinstance(e, ValueError) and "api key" in msg:
         return f"There's no {name} API key. Check it in Settings."
+    # The Anthropic SDK names its errors like the OpenAI one (AuthenticationError, RateLimitError...).
     try:
+        import anthropic
         import openai
     except Exception:
-        return "The OpenAI package isn't installed. Run the setup again."
+        return "An AI package isn't installed. Run the setup again."
+    openai = anthropic if (AI_PROVIDERS.get(provider) or {}).get("sdk") == "anthropic" else openai
     if isinstance(e, openai.AuthenticationError):
         return f"{name} didn't accept the API key. Check it in Settings."
     if isinstance(e, openai.PermissionDeniedError):

@@ -182,7 +182,7 @@ On track: live coaching & voice commands
     * Audio & display controls: "be quiet", "normal coaching", "talk more", "braking tones on / off / every
       corner", "split deltas on / off", "start capture", "stop capture"
     * Open questions ("where am I losing time?", "how do I fix understeer in Turn 3?"): answered using your
-      live session telemetry when an AI key (OpenAI, Google Gemini or DeepSeek) is configured in Settings.
+      live session telemetry when an AI key (OpenAI, Google Gemini, DeepSeek or Anthropic) is configured in Settings.
     * Say it your way: with an AI key, a command worded loosely ("mate, give me a bit more chat", "pipe down
       for a while", "let's practise turn four for three laps") is recognised by the AI and run as the
       matching radio command. Only harmless commands can be picked this way; resetting your reference or
@@ -284,10 +284,10 @@ Tabs & settings
       it closes SimCoach, saves your session and keeps your settings), What's new, or Not now (skips that
       version). If you run SimCoach from the zip folder instead of the installer, it offers Download.
       "Check now" checks straight away.
-    * Conversation (AI): pick the AI provider (OpenAI, Google Gemini or DeepSeek), paste its API key and
+    * Conversation (AI): pick the AI provider (OpenAI, Google Gemini, DeepSeek or Anthropic), paste its API key and
       click "Test key". Keys are stored in %APPDATA%\SimCoach\config.json, encrypted so that only your
       Windows account on this PC can read them (or set the
-      OPENAI_API_KEY, GEMINI_API_KEY or DEEPSEEK_API_KEY environment variable). With "try my other keys"
+      OPENAI_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY or ANTHROPIC_API_KEY environment variable). With "try my other keys"
       ticked, if the chosen provider is down or busy SimCoach asks the next one you have a key for.
       Online speech recognition always uses the OpenAI key.
       "Who does what" sends each job to the provider you choose: radio answers, crew banter, setup

@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Test tools
-        run: python -m pip install --disable-pip-version-check numpy openai pyflakes lupa uv==0.11.32
+        run: python -m pip install --disable-pip-version-check numpy openai anthropic pyflakes lupa uv==0.11.32
       - name: Offline tests
         run: PYTHON=python tools/run_tests.sh
       - name: sim_coach.py.lock matches sim_coach.py's dependencies

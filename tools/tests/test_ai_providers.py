@@ -1,5 +1,5 @@
 """AI providers: routing, fallback to other keys, dropping an unsupported option, errors naming the right provider.
-Runs against a local stand-in for the OpenAI-style API (no real keys or network)."""
+Runs against a local stand-in for the OpenAI-style and Anthropic Messages APIs (no real keys or network)."""
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -8,6 +8,11 @@ from _common import check, done, load
 
 sc = load()
 LOG = []
+
+
+def claude_msg(content, stop="end_turn"):
+    return {"id": "msg_x", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": content,
+            "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
 
 
 class H(BaseHTTPRequestHandler):
@@ -25,6 +30,14 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(d)))
             self.end_headers()
             self.wfile.write(d)
+        if self.path.startswith("/anth"):                     # Anthropic Messages API stand-in
+            if "/anthdown" in self.path:
+                return send(503, {"type": "error", "error": {"type": "api_error", "message": "overloaded"}})
+            if "/anthbad" in self.path:
+                return send(401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}})
+            if "/anthcut" in self.path and body.get("max_tokens", 0) < 1024:
+                return send(200, claude_msg([], "max_tokens"))      # thinking used the whole budget
+            return send(200, claude_msg([{"type": "text", "text": f"OK from {self.path}"}]))
         if self.path.startswith("/down"):
             return send(503, {"error": {"message": "overloaded"}})
         if self.path.startswith("/badkey"):
@@ -75,4 +88,36 @@ try:
 except Exception as e:
     check(sc.openai_problem(e, "openai").startswith("Gemini"), "error names the provider that failed last (Gemini)")
 check(sc.ai_key(dict(sc.DEFAULT_CONFIG, ai_provider="gemini")) == "", "no Gemini key by default")
+
+# --- Anthropic (Claude) through its own SDK --------------------------------------------------------------------
+P["anthropic"]["base_url"] = base + "/anth"
+acfg = dict(sc.DEFAULT_CONFIG, ai_provider="anthropic", anthropic_api_key="ak", openai_api_key="",
+            gemini_api_key="", deepseek_api_key="")
+turns = [{"role": "system", "content": "SYS"}, {"role": "assistant", "content": "earlier"},
+         {"role": "user", "content": "hi"}, {"role": "user", "content": "again"}]
+r, who = sc.ai_chat_ex(acfg, turns)
+body = LOG[-1][1]
+check(who.startswith("Claude claude-opus-5-5") and r.startswith("OK from /anth"), "Anthropic selected and answers")
+check(body.get("system") == "SYS" and len(body["messages"]) == 1 and body["messages"][0]["role"] == "user"
+      and "hi" in body["messages"][0]["content"] and "again" in body["messages"][0]["content"],
+      "system prompt moved out, turns merged, leading assistant turn dropped")
+check(body.get("output_config") == {"effort": "low"} and "thinking" not in body, "light thinking effort, no thinking override")
+
+P["anthropic"]["base_url"], P["openai"]["base_url"] = base + "/anthdown", base + "/ok/v1"
+r, who = sc.ai_chat_ex(dict(acfg, openai_api_key="k1"), msgs)
+check(who.startswith("OpenAI"), "Anthropic overloaded -> falls back to OpenAI")
+
+P["anthropic"]["base_url"] = base + "/anthbad"
+try:
+    sc.ai_chat_ex(dict(acfg, openai_api_key="k1"), msgs)
+    check(False, "Anthropic bad key -> error")
+except Exception as e:
+    check(sc.openai_problem(e, "anthropic").startswith("Claude didn't accept the API key"),
+          "Anthropic bad key -> no fallback, names Claude and the key")
+
+P["anthropic"]["base_url"] = base + "/anthcut"
+n0 = len(LOG)
+r, who = sc.ai_chat_ex(acfg, msgs, max_tokens=50)
+check(r.startswith("OK from") and [b["max_tokens"] for _, b in LOG[n0:]] == [50, 1024],
+      "reply cut off by thinking -> retried with a bigger budget")
 done()
