@@ -17,10 +17,11 @@ own lap for a combination is never replaced.
    sign in to GitHub with the code SimCoach shows (free account; your password never goes through SimCoach).
 3. The lap is checked on GitHub within a minute or two, and every SimCoach picks it up at its next library check
    once it's in. The owner's and collaborators' laps are committed straight in. Everyone else's are sent as a
-   pull request that `.github/workflows/library-auto-add.yml` checks; a lap that passes waits (labelled
-   `library-review`) until the owner adds the `library-approved` label, then goes in by itself. Every lap in the
-   library is used by every SimCoach, so a person vouches for each one. Regular contributors can be trusted
-   without approval by adding their GitHub login to the `LIBRARY_TRUSTED` repository variable (comma-separated).
+   pull request that `.github/workflows/library-auto-add.yml` checks. A lap that passes every check goes in by
+   itself (`LIBRARY_AUTO_APPROVE`, on by default). A lap that fails is refused with the reason. If the owner sets
+   `LIBRARY_AUTO_APPROVE` to `false`, a passing lap instead waits (labelled `library-review`) until the owner adds
+   the `library-approved` label. Regular contributors can always skip the wait by adding their GitHub login to the
+   `LIBRARY_TRUSTED` repository variable (comma-separated).
 
 ## What gets in (checked by the app and again on GitHub)
 
