@@ -2,6 +2,10 @@
 
 **Drive. Hear where the time is. Fix one corner at a time. Come back quicker next session.**
 
+[![SimCoach live tab: the coach's call, the braking countdown and the telemetry, with the preview video](docs/screenshots/preview-live.png)](simcoach_preview.mp4)
+
+🎧 **[Listen to the crew (36 s audio sample)](simcoach_voice_sample.mp3)** · **[▶️ Watch the 1080p preview](simcoach_preview.mp4)**
+
 SimCoach listens to your sim's telemetry and coaches you over the radio as you drive: braking tones before the
 corners that matter, a diagnosis as you exit them, one thing to work on after each lap, and a written report
 when you stop. Then it carries your weakest corner into the next session as a goal and tells you when you've
