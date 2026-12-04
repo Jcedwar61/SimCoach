@@ -6,6 +6,11 @@
 
 🎧 **[Listen to the crew (36 s audio sample)](simcoach_voice_sample.mp3)** · **[▶️ Watch the 1080p preview](simcoach_preview.mp4)**
 
+**Why SimCoach**
+* **Keep your hands on the wheel:** the coach speaks its calls over the radio, and you talk back by holding a wheel button (F8 works too). Tyre temperatures, fuel and gap callouts arrive while you drive.
+* **Free to use, no subscription:** SimCoach is a free, noncommercial project (see [LICENSE](LICENSE)). Its coaching runs on your PC. Its AI answers and written analysis use your own OpenAI, Google Gemini or DeepSeek key, so you pay only the provider's usage costs, if any.
+* **Works offline where it can:** speech recognition runs on your PC. AI answers and the online voice engine need internet access.
+
 SimCoach listens to your sim's telemetry and coaches you over the radio as you drive: braking tones before the
 corners that matter, a diagnosis as you exit them, one thing to work on after each lap, and a written report
 when you stop. Then it carries your weakest corner into the next session as a goal and tells you when you've
