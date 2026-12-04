@@ -17,7 +17,7 @@ Needs `numpy`, `openai` and `pyflakes` (and `tkinter` for `--gui`).
 | Test | Checks |
 |---|---|
 | offline coaching run | `sim_coach.py --test`: simulated race laps through the coach, crew, report |
-| test_ai_providers | OpenAI / Gemini / DeepSeek routing, fallback, error messages (local stand-in server) |
+| test_ai_providers | OpenAI / Gemini / DeepSeek / Anthropic routing, fallback, error messages (local stand-in servers) |
 | test_personalities | personality voice commands; no real coaches' names; first-run defaults |
 | test_voice_priority | urgent calls cut banter; spotter and push-to-talk behave as before |
 | test_setup_sheet | before -> after previews; "apply the setup" reply |

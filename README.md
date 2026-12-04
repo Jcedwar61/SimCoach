@@ -8,7 +8,7 @@
 
 **Why SimCoach**
 * **Keep your hands on the wheel:** the coach speaks its calls over the radio, and you talk back by holding a wheel button (F8 works too). Tyre temperatures, fuel and gap callouts arrive while you drive. The crew can play through a VR headset: pick it under Settings → Voice & audio.
-* **Free to use, no subscription:** SimCoach is a free, noncommercial project (see [LICENSE](LICENSE)). Its coaching runs on your PC. Its AI answers and written analysis use your own OpenAI, Google Gemini or DeepSeek key, so you pay only the provider's usage costs, if any.
+* **Free to use, no subscription:** SimCoach is a free, noncommercial project (see [LICENSE](LICENSE)). Its coaching runs on your PC. Its AI answers and written analysis use your own OpenAI, Google Gemini, DeepSeek or Anthropic (Claude) key, so you pay only the provider's usage costs, if any.
 * **Works offline where it can:** speech recognition runs on your PC. AI answers and the online voice engine need internet access.
 
 SimCoach listens to your sim's telemetry and coaches you over the radio as you drive: braking tones before the
@@ -68,7 +68,7 @@ with SimHub.
   phone or tablet on the same Wi-Fi.
 * **SimHub dashboard:** the coaching on any SimHub screen, with buttons for the coach; see [simhub/](simhub/).
 * **Talk to it:** push-to-talk with offline speech recognition; optional AI answers, banter, setup briefings
-  and commands in your own words through OpenAI, Google Gemini or DeepSeek, with automatic fallback.
+  and commands in your own words through OpenAI, Google Gemini, DeepSeek or Anthropic (Claude), with automatic fallback.
 * **Works with [SimCast](https://github.com/Jcedwar61/SimCast):** its TV commentary drops under the coach and
   crew while they talk.
 

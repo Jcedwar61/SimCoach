@@ -2,6 +2,9 @@
 
 Every release, newest first. The README has the latest one.
 
+## Unreleased
+* **Anthropic (Claude) as an AI provider:** pick *Anthropic (Claude)* in Settings and paste an Anthropic API key. It uses the official `anthropic` SDK, defaults to `claude-opus-5-5` (Sonnet and Haiku 5.5 are in the list too; Haiku is the cheapest for frequent banter) and works with the same jobs, fallback and key encryption as the others.
+
 ## What's new in 6.23
 * **Safer updates and downloads:** Install update now checks the new SimCoach-Setup.exe against the checksum
   GitHub publishes for the release before running it. The setup wizard installs a fixed, checksum-checked uv

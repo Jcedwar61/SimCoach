@@ -3,7 +3,7 @@
 #   tools/run_tests.sh             offline tests (about 3 minutes)
 #   tools/run_tests.sh --gui       + the real app window (needs a display; on Linux: xvfb-run, python3-tk)
 #   tools/run_tests.sh --network   + the update check against GitHub
-# PYTHON=... picks the interpreter (needs numpy and openai; the window tests need tkinter).
+# PYTHON=... picks the interpreter (needs numpy, openai and anthropic; the window tests need tkinter).
 set -uo pipefail
 export PYTHONIOENCODING=utf-8  # Windows consoles default to cp1252, which can't print the tests' "✓"
 HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/.." && pwd)"
