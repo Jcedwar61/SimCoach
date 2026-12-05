@@ -4,7 +4,7 @@
 
 [![SimCoach live tab: the coach's call, the braking countdown and the telemetry, with the preview video](docs/screenshots/preview-live.png)](simcoach_preview.mp4)
 
-🎧 **[Listen to the crew (36 s audio sample)](simcoach_voice_sample.mp3)** · **[▶️ Watch the 1080p preview](simcoach_preview.mp4)**
+ · **[▶️ Watch the 1080p preview](simcoach_preview.mp4)**
 
 **Why SimCoach**
 * **Keep your hands on the wheel:** the coach speaks its calls over the radio, and you talk back by holding a wheel button (F8 works too). Tyre temperatures, fuel and gap callouts arrive while you drive. The crew can play through a VR headset: pick it under Settings → Voice & audio.
