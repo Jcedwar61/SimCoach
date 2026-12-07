@@ -57,7 +57,7 @@ through every tab.
 | **Before you start** | The target: what a quick lap is for your sim and class (87 benchmark times at 48 tracks), and **today's goal**: the corner that cost you most last session. |
 | **On the approach** | Three braking tones timed to your reference lap's braking point at your focus corners. |
 | **On the exit** | What went wrong, in plain words: *"Turn 5, 3 tenths lost. You braked 15 metres early."* |
-| **After each lap** | Lap time, gap to your best and **one** coaching point for the next lap. Laps spoiled by traffic, a yellow or cold tyres aren't held against you. |
+| **After each lap** | Lap time, gap to your best and **one** coaching point for the next lap. Laps spoiled by traffic or a yellow flag aren't held against you. |
 | **When you stop** | An HTML Coach Report: speed trace, turn-by-turn losses, pace against the target, consistency, and progress across sessions. Add an AI key and it also gets a written analysis and practice plan. |
 | **Next session** | Your worst corners come back as the goal, tracked lap by lap on the Live tab, with a *"Goal done"* call once you've fixed them. |
 
@@ -76,7 +76,7 @@ the log and data capture, and every advanced setting. Nothing is switched off wh
 
 Assetto Corsa, ACC, AC EVO, AC Rally, Le Mans Ultimate, rFactor 2, Automobilista 2 (*Shared Memory = Project
 CARS 2*), RaceRoom, iRacing, F1 25 (*UDP 20777, format 2025*), EA WRC and DiRT Rally 2.0. Shares port 20777
-with SimHub.
+with SimHub. iRacing has no spotter or tyre calls (see [README.txt](README.txt)).
 
 ## Everything else it does
 
@@ -84,8 +84,8 @@ with SimHub.
   weather, flags, gaps and cars alongside. Urgent calls cut in ahead of everything else.
 - **Race starts and drills:** a grid reminder and a start review after turn one; focused corner drills on
   request.
-- **Setup help:** a setup briefing and a click-to-apply setup sheet at the start of each session (it shows
-  every change and asks first).
+- **Setup help:** a setup briefing and a click-to-apply setup sheet at the start of each session: click a change to apply it in the sim, and
+  *Apply all* lists every change and asks you to confirm first.
 - **Shared reference library:** laps other drivers share are downloaded for your exact sim, track and car;
   share your own best laps in one click (free GitHub sign-in).
 - **Overlay and phone screen:** a click-through overlay with delta and pedal traces, and a live page for a
@@ -93,8 +93,8 @@ with SimHub.
 - **SimHub dashboard:** the coaching on any SimHub screen, with buttons for the coach; see [simhub/](simhub/).
 - **Talk to it:** push-to-talk with offline speech recognition; optional AI answers, banter, setup briefings
   and commands in your own words through OpenAI, Google Gemini, DeepSeek or Anthropic (Claude), with automatic fallback.
-- **Works with [SimCast](https://github.com/Jcedwar61/SimCast):** its TV commentary drops under the coach and
-  crew while they talk.
+- **Works with [SimCast](https://github.com/Jcedwar61/SimCast):** its commentary booth lowers while the coach and
+  crew talk.
 
 The full guide is in [README.txt](README.txt), every release's changes in [CHANGELOG.md](CHANGELOG.md), the
 library's rules in [references/](references/), developer tools and the release checklist in [tools/](tools/),
