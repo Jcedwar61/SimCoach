@@ -22,6 +22,21 @@ fixed it.
 
 ![The three quick-setup steps](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/screenshots/6.10/quick-setup.png)
 
+## See it in action
+Screens from the real app, running a simulated session at Spa. The full [100-second tour](docs/media/tour.mp4) runs
+through every tab.
+
+| | |
+|---|---|
+| ![Race setup sheet with the changes to apply in the sim](docs/media/setup-sheet.png) | ![Radio check: a typed question and the coach's answer](docs/media/radio-check.png) |
+| **Race setup sheet**: the pre-race plan, each change ready to apply in the sim. [Clip](docs/media/setup-sheet.mp4) | **Radio check**: ask the coach anything, typed or spoken, and hear the answer. [Clip](docs/media/radio-check.mp4) |
+| ![Laps and corners for the session](docs/media/laps.png) | ![Settings: AI provider, voice and wheel buttons](docs/media/settings.png) |
+| **Laps & corners**: every lap, with the time lost and the speed for each corner. | **Settings**: choose your AI provider (OpenAI, Gemini, DeepSeek or Claude), voice, wheel buttons and more. |
+| ![Reference laps](docs/media/references.png) | ![Best laps](docs/media/best-laps.png) |
+| **References**: the reference laps the coach measures you against. | **Best laps**: your fastest laps, by track and car. |
+| ![Phone screen with live delta, lap, fuel and focus](docs/media/phone-screen.png) | ![Session report](docs/media/reports.png) |
+| **Phone screen**: live delta, lap, fuel and focus on a phone or tablet on the same Wi-Fi. | **Reports**: a written report for each session. |
+
 ## Get going in three steps
 1. **Install:** run `SimCoach-Setup.exe`. It installs Python, SimCoach's packages and free offline speech
    recognition. If Windows SmartScreen appears: *More info → Run anyway*.
