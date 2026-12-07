@@ -15,7 +15,7 @@ fixed it.
 
 - **Keep your hands on the wheel:** the coach speaks its calls over the radio, and you talk back by holding a wheel button (F8 works too). Tyre temperatures, fuel and gap callouts arrive while you drive. The crew can play through a VR headset: pick it under Settings → Voice & audio.
 - **Free to use, no subscription:** SimCoach is a free, noncommercial project (see [LICENSE](LICENSE)). Its coaching runs on your PC. Its AI answers and written analysis use your own OpenAI, Google Gemini, DeepSeek or Anthropic (Claude) key, so you pay only the provider's usage costs, if any.
-- **Works offline where it can:** speech recognition runs on your PC. AI answers and the online voice engine need internet access.
+- **Works offline where it can:** speech recognition runs on your PC. AI answers and the online voices (Microsoft, Google, and ElevenLabs if you use it) need internet access.
 
 ## Download
 

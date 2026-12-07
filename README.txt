@@ -260,7 +260,10 @@ Tabs & settings
       on your PC for free and is tuned for radio: speech-band filtering, a noise gate, radio bias words and a
       second decode when a first one looks thin; "OpenAI online (uses key)" sends only your push-to-talk clips
       to OpenAI and falls back to offline recognition if the connection drops). Supports Microsoft neural
-      voices, Google voices, and local neural voices.
+      voices, Google voices, local neural voices, and ElevenLabs cloud voices. For ElevenLabs, paste your
+      ElevenLabs API key into the "ElevenLabs key" field, choose "ElevenLabs (your voice ID below)" as the coach
+      voice, and paste a voice ID from your ElevenLabs voice library into "ElevenLabs voice ID". If ElevenLabs
+      is unavailable, the coach plays the Microsoft voice instead and the log says why.
     * Wheel buttons: bind Push-to-talk (hold), Repeat last message, Mute/unmute coach, Braking tones
       on/off, Show/hide overlay, Start/stop a data capture, and Show/hide the setup sheet. Works while the
       game has focus (F8 is the keyboard fallback for push-to-talk).
