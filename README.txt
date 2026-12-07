@@ -65,6 +65,10 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - ElevenLabs cloud voices (6.25, unreleased):
+    * Settings > Voice & audio: paste your ElevenLabs API key, choose "ElevenLabs (your voice ID below)" as the
+      coach voice, and paste a voice ID from your ElevenLabs voice library. If ElevenLabs is unavailable, the
+      coach plays the Microsoft voice and the log says why.
   - Claude as an AI provider (6.24):
     * Settings now lists Anthropic (Claude) next to OpenAI, Google Gemini and DeepSeek. Paste an Anthropic API key
       (get one at console.anthropic.com) and pick a model: Opus 5.5 is the default; Sonnet and Haiku 5.5 are

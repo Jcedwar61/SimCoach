@@ -102,6 +102,11 @@ and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 ## What's new
 
+### What's new in 6.25 (unreleased)
+
+- **ElevenLabs cloud voices:** pick *ElevenLabs (your voice ID below)* as the coach voice and paste your ElevenLabs
+  API key and a voice ID from your voice library. If ElevenLabs is unavailable, the coach plays the Microsoft voice.
+
 ### What's new in 6.24
 
 - **Claude as an AI provider:** Settings now lists Anthropic (Claude) next to OpenAI, Google Gemini and DeepSeek.
