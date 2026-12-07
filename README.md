@@ -2,9 +2,9 @@
 
 **Drive. Hear where the time is. Fix one corner at a time. Come back quicker next session.**
 
-[![SimCoach live tab: the coach's call, the braking countdown and the telemetry, with the preview video](docs/screenshots/preview-live.png)](simcoach_preview.mp4)
+[![SimCoach live tab: live delta to best, lap times and the coach's focus for the next lap, with the preview video](docs/screenshots/preview-live.png)](simcoach_preview.mp4)
 
- · **[▶️ Watch the 1080p preview](simcoach_preview.mp4)**
+ · **[▶️ Watch the preview (simulated session)](simcoach_preview.mp4)**
 
 **Why SimCoach**
 * **Keep your hands on the wheel:** the coach speaks its calls over the radio, and you talk back by holding a wheel button (F8 works too). Tyre temperatures, fuel and gap callouts arrive while you drive. The crew can play through a VR headset: pick it under Settings → Voice & audio.
@@ -18,7 +18,7 @@ fixed it.
 
 * **[Download SimCoach-Setup.exe (Windows Installer, v6.24)](SimCoach-Setup.exe)**: free, no admin rights needed
 * **[Latest release & full ZIP](../../releases/latest)**
-* **[▶️ Watch the preview video (1080p MP4)](simcoach_preview.mp4)**
+* **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
 ![The three quick-setup steps](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/screenshots/6.10/quick-setup.png)
 
