@@ -70,7 +70,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.24"
+APP_VERSION = "6.25"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -100,6 +100,7 @@ DEFAULT_CONFIG = {
     "deepseek_model": "deepseek-chat",
     "anthropic_api_key": "",
     "anthropic_model": "claude-opus-5-5",
+    "elevenlabs_api_key": "",
     "ai_tasks": {},
     "ai_reports": True,
     "ai_commands": True,
@@ -420,7 +421,8 @@ def _sane_config(cfg):
     cfg["second_screen_port"] = int(sp) if _sane_num(sp) and 1024 <= int(sp) <= 65535 else 8765
 
 
-SECRET_KEYS = ("openai_api_key", "gemini_api_key", "deepseek_api_key", "anthropic_api_key", "github_token")
+SECRET_KEYS = ("openai_api_key", "gemini_api_key", "deepseek_api_key", "anthropic_api_key", "elevenlabs_api_key",
+               "github_token")
 _DPAPI_TAG = "dpapi:"
 
 
@@ -526,6 +528,8 @@ def load_config():
     cfg.pop("ptt_button", None)
     cfg["openai_api_key"] = (cfg.get("openai_api_key") or os.environ.get("OPENAI_API_KEY")
                              or DEFAULT_CONFIG["openai_api_key"] or "").strip()
+    cfg["elevenlabs_api_key"] = (cfg.get("elevenlabs_api_key") or os.environ.get("ELEVENLABS_API_KEY")
+                                 or DEFAULT_CONFIG["elevenlabs_api_key"] or "").strip()
     model = (cfg.get("openai_model") or os.environ.get("OPENAI_MODEL") or "").strip()
     if not model or model.startswith(RETIRED_OPENAI_MODELS):
         model = DEFAULT_CONFIG["openai_model"]
@@ -3416,6 +3420,10 @@ _GOOGLE_TLDS = {
 _KOKORO_VOICE_RE = re.compile(r"^(?:af|am|bf|bm)_[a-z0-9]+$")
 _KOKORO_MODEL_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"
 _KOKORO_VOICES_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
+# ElevenLabs cloud voices: voice ids are "elevenlabs:<voice id>" in the voice setting. Needs an ElevenLabs API key.
+_ELEVENLABS_TTS_URL = "https://api.elevenlabs.io/v1/text-to-speech/{vid}?output_format=mp3_44100_128"
+_ELEVENLABS_MODEL = "eleven_flash_v2_5"
+_ELEVENLABS_VOICE_RE = re.compile(r"^[A-Za-z0-9]{8,40}$")
 
 
 class Voice:
@@ -3446,6 +3454,7 @@ class Voice:
         self._kokoro_pipe = {}
         self._kokoro_dl = False
         self._kokoro_retry = 0.0
+        self._el_retry = 0.0                         # ElevenLabs: pause after a network failure, not every line
         self._tones = {}
         self._cache = OrderedDict()
         self._queued_synth = set()
@@ -3477,6 +3486,10 @@ class Voice:
         if vl == "kokoro" or vl.startswith("kokoro:") or _KOKORO_VOICE_RE.match(vl):
             sub = v.split(":", 1)[1].strip() if ":" in v else ("bm_george" if vl == "kokoro" else vl)
             return "kokoro", (sub or "bm_george"), "Kokoro neural voice"
+        if vl.startswith("elevenlabs:"):
+            sub = v.split(":", 1)[1].strip()
+            if _ELEVENLABS_VOICE_RE.match(sub):
+                return "elevenlabs", sub, "ElevenLabs voice"
         return "edge", (v or "en-GB-RyanNeural"), "Microsoft neural voice"
 
     @staticmethod
@@ -3634,6 +3647,36 @@ class Voice:
         if loop is None or loop.is_closed():
             loop = self._tls.loop = asyncio.new_event_loop()
         loop.run_until_complete(edge_tts.Communicate(text, vid, rate=rate).save(part))
+
+    def _synth_elevenlabs(self, text, vid, rate_val, part):
+        """ElevenLabs cloud voice: MP3 written to `part`. Any problem raises, and _speak then plays the
+        Microsoft voice instead, so a missing key, no network or a refused request never silences the coach."""
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+        key = (self.cfg.get("elevenlabs_api_key") or os.environ.get("ELEVENLABS_API_KEY") or "").strip()
+        if not key:
+            raise RuntimeError("no ElevenLabs API key in Settings")
+        if time.monotonic() < self._el_retry:
+            raise RuntimeError("paused after a network error, will retry shortly")
+        speed = min(1.2, max(0.7, 1.0 + int(rate_val) / 100.0))     # the speaking-speed slider, in ElevenLabs' range
+        body = json.dumps({"text": text, "model_id": _ELEVENLABS_MODEL,
+                           "voice_settings": {"speed": round(speed, 2)}}).encode("utf-8")
+        req = urllib.request.Request(
+            _ELEVENLABS_TTS_URL.format(vid=urllib.parse.quote(vid)), data=body, method="POST",
+            headers={"xi-api-key": key, "Content-Type": "application/json", "Accept": "audio/mpeg"})
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                data = resp.read()
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"ElevenLabs answered {e.code}") from None
+        except OSError as e:                                          # no network / timeout: back off for a minute
+            self._el_retry = time.monotonic() + 60
+            raise RuntimeError(f"no connection to ElevenLabs ({type(e).__name__})") from None
+        if len(data) < 200:
+            raise RuntimeError("ElevenLabs sent no audio")
+        with open(part, "wb") as fh:
+            fh.write(data)
 
     def _synth_google(self, text, vid, rate_val, part):
         tld, lang_tag = _GOOGLE_TLDS.get(vid, ("co.uk", "en-GB"))
@@ -3855,6 +3898,8 @@ class Voice:
                 self._synth_kokoro(text, vid, rate_val, part)
             elif eng == "google":
                 self._synth_google(text, vid, rate_val, part)
+            elif eng == "elevenlabs":
+                self._synth_elevenlabs(text, vid, rate_val, part)
             else:
                 self._synth_edge(text, vid, rate_val, part)
             with self._cache_lock:
@@ -12795,10 +12840,27 @@ VOICES = [
     ("Kokoro Adam (American)", "kokoro:am_adam"),
     ("Kokoro Fenrir (American)", "kokoro:am_fenrir"),
     ("Kokoro Puck (American)", "kokoro:am_puck"),
+    ("ElevenLabs (your voice ID below)", "elevenlabs"),
 ]
+_ELEVEN_LABEL = "ElevenLabs (your voice ID below)"
 _VOICE_NAMES = [n for n, _ in VOICES]
 _VOICE_BY_LABEL = dict(VOICES)
 _LABEL_BY_VOICE = {v: n for n, v in VOICES}
+
+
+def voice_label_for(voice):
+    """The Settings label for a stored voice: ElevenLabs voices show as the ElevenLabs entry."""
+    if str(voice or "").lower().startswith("elevenlabs:"):
+        return _ELEVEN_LABEL
+    return _LABEL_BY_VOICE.get(voice)
+
+
+def voice_value_for(label, eleven_id, current):
+    """The stored voice for a Settings choice. The ElevenLabs entry needs a valid voice ID; otherwise keep the current voice."""
+    if label == _ELEVEN_LABEL:
+        eid = (eleven_id or "").strip()
+        return f"elevenlabs:{eid}" if _ELEVENLABS_VOICE_RE.match(eid) else current
+    return _VOICE_BY_LABEL.get(label, current)
 _WHISPER_NAMES = [n for n, _ in WHISPER_MODELS]
 _WHISPER_BY_LABEL = dict(WHISPER_MODELS)
 _LABEL_BY_WHISPER = {v: n for n, v in WHISPER_MODELS}
@@ -15462,7 +15524,10 @@ class App:
         self.vars["driver_name"] = tk.StringVar(value=self.cfg.get("driver_name", ""))
         row(g, 0, "Your name", ttk.Entry(g, textvariable=self.vars["driver_name"], width=30))
         vnames = _VOICE_NAMES
-        self.vars["voice"] = tk.StringVar(value=_LABEL_BY_VOICE.get(self.cfg.get("voice"), vnames[0]))
+        self.vars["voice"] = tk.StringVar(value=voice_label_for(self.cfg.get("voice")) or vnames[0])
+        cur_voice = str(self.cfg.get("voice") or "")
+        self.vars["elevenlabs_voice_id"] = tk.StringVar(
+            value=cur_voice.split(":", 1)[1] if cur_voice.lower().startswith("elevenlabs:") else "")
         row(g, 1, "Coach voice", ttk.Combobox(g, textvariable=self.vars["voice"], values=vnames, state="readonly", width=28))
         self.vars["speech_rate"] = tk.IntVar(value=int(self.cfg.get("speech_rate", 8)))
         row(g, 2, "Speaking speed", ttk.Scale(g, from_=-20, to=40, variable=self.vars["speech_rate"], length=200),
@@ -15486,6 +15551,15 @@ class App:
         self.vars["whisper_model"] = tk.StringVar(value=_LABEL_BY_WHISPER.get(self.cfg.get("whisper_model"), mnames[0]))
         row(g, 8, "Speech recognition", ttk.Combobox(g, textvariable=self.vars["whisper_model"], values=mnames,
                                                      state="readonly", width=28), adv=True)
+        ef = ttk.Frame(g, style="Card.TFrame")
+        self.vars["elevenlabs_api_key"] = tk.StringVar(value=self.cfg.get("elevenlabs_api_key") or "")
+        el_ent = ttk.Entry(ef, textvariable=self.vars["elevenlabs_api_key"], width=24, show="•")
+        el_ent.pack(side="left")
+        ttk.Button(ef, text="Show", style="Small.TButton", command=lambda e=el_ent: e.configure(
+            show="" if e.cget("show") else "•")).pack(side="left", padx=6)
+        row(g, 9, "ElevenLabs key", ef, "only for ElevenLabs voices")
+        row(g, 10, "ElevenLabs voice ID", ttk.Entry(g, textvariable=self.vars["elevenlabs_voice_id"], width=28),
+            "from your ElevenLabs voice library")
         b = ttk.Frame(a, style="Card.TFrame")
         b.pack(fill="x", pady=(8, 0))
         ttk.Button(b, text="Test voice & tones", command=self.test_voice).pack(side="left")
@@ -16928,7 +17002,7 @@ class App:
         v = self.vars
         old_audio = (self.cfg.get("audio_out"), self.cfg.get("volume"))
         self.cfg["driver_name"] = v["driver_name"].get().strip()
-        self.cfg["voice"] = _VOICE_BY_LABEL.get(v["voice"].get(), self.cfg["voice"])
+        self.cfg["voice"] = voice_value_for(v["voice"].get(), v["elevenlabs_voice_id"].get(), self.cfg["voice"])
         self.cfg["speech_rate"] = int(round(float(v["speech_rate"].get())))
         self.cfg["volume"] = round(float(v["volume"].get()), 2)
         out = v["audio_out"].get()
@@ -16958,6 +17032,7 @@ class App:
         self.cfg["check_updates"] = bool(v["check_updates"].get())
         _UDPPort.share = self.cfg["udp_share_simhub"]
         self.cfg["whisper_model"] = _WHISPER_BY_LABEL.get(v["whisper_model"].get(), "small.en")
+        self.cfg["elevenlabs_api_key"] = v["elevenlabs_api_key"].get().strip()
         self.cfg["mic_api"] = _MIC_API_BY_LABEL.get(v["mic_api"].get(), "auto")
         self.cfg["mic_gain"] = round(float(v["mic_gain"].get()), 2)
         self.cfg["ai_provider"] = _AI_BY_LABEL.get(v["ai_provider"].get(), "openai")
