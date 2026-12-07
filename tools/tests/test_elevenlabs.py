@@ -123,5 +123,18 @@ path = vd._synth("Dispatch check, please.", f"elevenlabs:{VID}")
 check(path.endswith(".mp3") and os.path.exists(path), "_synth routes elevenlabs voices to ElevenLabs and caches MP3")
 check(LOG[-1][1].get("xi-api-key") == "test-key-123", "the routed request carries the configured key")
 
+# 9. Settings: the picker shows ElevenLabs voices, and saves only a valid voice ID
+check(sc.voice_label_for(f"elevenlabs:{VID}") == sc._ELEVEN_LABEL, "an ElevenLabs voice shows as the ElevenLabs choice")
+check(sc.voice_label_for("en-GB-RyanNeural") == sc._LABEL_BY_VOICE["en-GB-RyanNeural"],
+      "Microsoft voices still show their label")
+check(sc.voice_value_for(sc._ELEVEN_LABEL, f" {VID} ", "en-GB-RyanNeural") == f"elevenlabs:{VID}",
+      "ElevenLabs choice + ID saves elevenlabs:<id>, trimmed")
+check(sc.voice_value_for(sc._ELEVEN_LABEL, "", f"elevenlabs:{VID}") == f"elevenlabs:{VID}",
+      "ElevenLabs choice with no ID keeps the current voice")
+check(sc.voice_value_for(sc._ELEVEN_LABEL, "bad id!", "en-GB-RyanNeural") == "en-GB-RyanNeural",
+      "ElevenLabs choice with a malformed ID keeps the current voice")
+check(sc.voice_value_for("Ryan (British)", "", "x") == sc._VOICE_BY_LABEL.get("Ryan (British)", "x"),
+      "other choices save their voice as before")
+
 srv.shutdown()
 done()

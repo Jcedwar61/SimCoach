@@ -12840,10 +12840,27 @@ VOICES = [
     ("Kokoro Adam (American)", "kokoro:am_adam"),
     ("Kokoro Fenrir (American)", "kokoro:am_fenrir"),
     ("Kokoro Puck (American)", "kokoro:am_puck"),
+    ("ElevenLabs (your voice ID below)", "elevenlabs"),
 ]
+_ELEVEN_LABEL = "ElevenLabs (your voice ID below)"
 _VOICE_NAMES = [n for n, _ in VOICES]
 _VOICE_BY_LABEL = dict(VOICES)
 _LABEL_BY_VOICE = {v: n for n, v in VOICES}
+
+
+def voice_label_for(voice):
+    """The Settings label for a stored voice: ElevenLabs voices show as the ElevenLabs entry."""
+    if str(voice or "").lower().startswith("elevenlabs:"):
+        return _ELEVEN_LABEL
+    return _LABEL_BY_VOICE.get(voice)
+
+
+def voice_value_for(label, eleven_id, current):
+    """The stored voice for a Settings choice. The ElevenLabs entry needs a valid voice ID; otherwise keep the current voice."""
+    if label == _ELEVEN_LABEL:
+        eid = (eleven_id or "").strip()
+        return f"elevenlabs:{eid}" if _ELEVENLABS_VOICE_RE.match(eid) else current
+    return _VOICE_BY_LABEL.get(label, current)
 _WHISPER_NAMES = [n for n, _ in WHISPER_MODELS]
 _WHISPER_BY_LABEL = dict(WHISPER_MODELS)
 _LABEL_BY_WHISPER = {v: n for n, v in WHISPER_MODELS}
@@ -15507,7 +15524,10 @@ class App:
         self.vars["driver_name"] = tk.StringVar(value=self.cfg.get("driver_name", ""))
         row(g, 0, "Your name", ttk.Entry(g, textvariable=self.vars["driver_name"], width=30))
         vnames = _VOICE_NAMES
-        self.vars["voice"] = tk.StringVar(value=_LABEL_BY_VOICE.get(self.cfg.get("voice"), vnames[0]))
+        self.vars["voice"] = tk.StringVar(value=voice_label_for(self.cfg.get("voice")) or vnames[0])
+        cur_voice = str(self.cfg.get("voice") or "")
+        self.vars["elevenlabs_voice_id"] = tk.StringVar(
+            value=cur_voice.split(":", 1)[1] if cur_voice.lower().startswith("elevenlabs:") else "")
         row(g, 1, "Coach voice", ttk.Combobox(g, textvariable=self.vars["voice"], values=vnames, state="readonly", width=28))
         self.vars["speech_rate"] = tk.IntVar(value=int(self.cfg.get("speech_rate", 8)))
         row(g, 2, "Speaking speed", ttk.Scale(g, from_=-20, to=40, variable=self.vars["speech_rate"], length=200),
@@ -15538,6 +15558,8 @@ class App:
         ttk.Button(ef, text="Show", style="Small.TButton", command=lambda e=el_ent: e.configure(
             show="" if e.cget("show") else "•")).pack(side="left", padx=6)
         row(g, 9, "ElevenLabs key", ef, "only for ElevenLabs voices")
+        row(g, 10, "ElevenLabs voice ID", ttk.Entry(g, textvariable=self.vars["elevenlabs_voice_id"], width=28),
+            "from your ElevenLabs voice library")
         b = ttk.Frame(a, style="Card.TFrame")
         b.pack(fill="x", pady=(8, 0))
         ttk.Button(b, text="Test voice & tones", command=self.test_voice).pack(side="left")
@@ -16980,7 +17002,7 @@ class App:
         v = self.vars
         old_audio = (self.cfg.get("audio_out"), self.cfg.get("volume"))
         self.cfg["driver_name"] = v["driver_name"].get().strip()
-        self.cfg["voice"] = _VOICE_BY_LABEL.get(v["voice"].get(), self.cfg["voice"])
+        self.cfg["voice"] = voice_value_for(v["voice"].get(), v["elevenlabs_voice_id"].get(), self.cfg["voice"])
         self.cfg["speech_rate"] = int(round(float(v["speech_rate"].get())))
         self.cfg["volume"] = round(float(v["volume"].get()), 2)
         out = v["audio_out"].get()
