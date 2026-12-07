@@ -9,8 +9,8 @@ Quick start & installation (Windows 10 / 11)
       %LOCALAPPDATA%\Programs\SimCoach (you can pick another folder), adds SimCoach to the desktop and Start
       menu (you choose which), and registers an Uninstall entry under Settings > Apps > Installed apps.
     * The progress page downloads uv (the Python runner, from github.com/astral-sh/uv), Python 3.12,
-      SimCoach's packages, and offline speech recognition (about 1 GB, a few minutes) so the first launch
-      opens straight away. If a download doesn't finish, the last page says so and SimCoach finishes it the
+      SimCoach's packages, and offline speech recognition (a large download; how long it takes depends on your
+      connection) so the first launch opens straight away. If a download doesn't finish, the last page says so and SimCoach finishes it the
       first time it starts. Silent install: SimCoach-Setup.exe /S.
     * Optional: tick "SimCast: TV commentary for your race" and setup also installs SimCast, a separate
       app (github.com/Jcedwar61/SimCast), from its latest GitHub release, checked against the published
@@ -29,13 +29,13 @@ Supported sims (detected automatically)
 ---------------------------------------
   Assetto Corsa, Assetto Corsa Competizione (ACC), AC Rally, AC EVO*, Le Mans Ultimate (LMU),
   rFactor 2, Automobilista 2 (AMS2), RaceRoom, iRacing**, EA SPORTS WRC, F1 25, DiRT Rally 2.0
-  (* AC EVO's telemetry layout is only partly documented by Kunos.)
+  (* AC EVO support is newer than the others; report anything that looks wrong.)
   (** iRacing: coaching, laps, fuel, gaps, flags and the crew work. iRacing doesn't share other cars'
    positions or live tyre data, so SimCoach's spotter and tyre calls are off there (iRacing has its own
    spotter), and one-click setup apply doesn't write iRacing setup files.)
 
   Not supported (no public telemetry feed): NASCAR 25, NASCAR Heat 5, Project Motor Racing,
-  WRC Generations, KartKraft, BeamNG.drive, CarX Street. If one of these is running, SimCoach tells you
+  WRC Generations, KartKraft, BeamNG.drive. If one of these is running, SimCoach tells you
   why it can't read telemetry rather than staying on "Waiting for a sim".
 
 
@@ -43,16 +43,18 @@ One-time game settings
 ----------------------
   - Automobilista 2: Options > System > Shared Memory = "Project CARS 2"
   - F1 25: Settings > Telemetry: UDP On, port 20777, format 2025
-  - EA SPORTS WRC, DiRT Rally 2.0, rFactor 2: already configured automatically (EA WRC sends SimHub its
-    feed on 20777 and SimCoach its own on 20790; DiRT Rally 2.0 sends on 20777).
+  - rFactor 2: enable the rFactor2SharedMemoryMapPlugin64 plugin in rFactor 2. SimCoach reads the
+    shared memory that plugin provides.
+  - EA SPORTS WRC: set the game's UDP telemetry port to 20790. DiRT Rally 2.0: set it to 20777
+    (SimCoach also listens on 20779 for DiRT Rally 2.0).
   - Assetto Corsa:
     * Weather & live setup link (CSP / Pure / Sol): SimCoach automatically installs a small CSP Lua app
       ("SimCoach Weather Link") into Assetto Corsa's apps\lua folder via Steam. It runs automatically,
       shares rain, track wetness, puddles, and Pure Planner weather transitions, and applies the setup
-      changes you tick on the setup sheet to your car. (If AC was already open when SimCoach installed or
-      updated it, restart AC once to load it.)
+      changes you tick on the setup sheet to your car. Restart AC once after installing or updating
+      SimCoach so it loads the app.
     * Spotter & gaps: uses the CrewChiefEx Python app (Content Manager > Settings > Assetto Corsa > Python
-      apps; SimCoach enables it for you).
+      apps). Make sure CrewChiefEx is ticked there; SimCoach does not switch it on for you.
   - ACC, AC Rally, LMU, RaceRoom: nothing needed. (RaceRoom cars are named from SimCoach's built-in list of
     360 cars; a car added to RaceRoom after this version shows as "car <number>" until SimCoach is updated.)
   - Running SimHub and SimCoach together: no setup needed. SimCoach shares UDP port 20777 with SimHub when
@@ -101,8 +103,8 @@ What's new (latest updates)
       is your stint limit before fuel ("energy's the limit this stint", "energy for three more laps", "two
       laps of energy left", "box this lap"), advises lift-and-coast when slightly short to the flag, and
       factors virtual energy into "should I pit?" and "how much fuel / energy?" calls.
-    * Engine temperatures (LMU, rFactor 2, AMS2, RaceRoom, ACC, F1 25): learns your car's normal water and
-      oil temperatures over the first three green laps, then warns when temperatures climb or become
+    * Engine temperatures (LMU, rFactor 2, AMS2, RaceRoom, ACC, F1 25): learns your car's normal water
+      temperature (and oil, where the sim reports it) over the first three laps that aren't pit laps, then warns when temperatures climb or become
       critical without nagging cars that naturally run warm. Ask "engine temps?" anytime.
     * LMU track limits: calls each new track-limits strike in qualifying and races before it becomes a
       penalty.
@@ -112,8 +114,9 @@ What's new (latest updates)
     * Weather radar warnings ("rain within half an hour", "rain expected in the next ten minutes", or "rain
       on the way") work in ACC, F1 25, and Assetto Corsa (timed from Pure Planner's transition rate).
   - Race control flags, spotter & gaps:
-    * Yellow flags, full-course yellows, virtual safety car, safety car, blue flags (in races), and "Green
-      flag" calls work across AC, ACC, LMU, rFactor 2, AMS2, RaceRoom, and F1 25.
+    * Yellow and blue flags (blue in races) work across AC, ACC, LMU, rFactor 2, AMS2, RaceRoom, and F1 25.
+      Full-course yellows work in LMU and rFactor 2. Safety car and virtual safety car calls work in F1 25,
+      and the "Green flag" call (when a caution ends) works in LMU, rFactor 2, and F1 25.
     * Built-in spotter ("Car left / Car right / Three wide / Clear / Still there") and live gaps to cars
       ahead and behind work natively in ACC, LMU, rFactor 2, AMS2, RaceRoom, F1 25, and AC (via
       CrewChiefEx), with automatic tyre-radius calibration for lock-up and wheelspin detection across all
@@ -200,28 +203,31 @@ Race crew (Engineer, Strategist & Spotter)
       stop strategy, tyre compound/pressures, brake ducts/bias, aero wing/rake, anti-roll bars, diff
       preload, and TC/ABS, and publish the interactive checklist to the Setup Sheet window where clicking
       any box applies that setting in the sim.
-    * Post-lap reports: after every lap (or every 2 laps / important calls only), the Engineer reports fuel,
-      virtual energy, tyre temps/pressures/wear, and damage, while the Strategist reports position, laps to
-      go, fuel plan, and gaps.
-    * Live race alerts: immediate calls for position changes, pit window open/closing, undercut
-      opportunities in traffic, low fuel/energy, new or worsening damage, high tyre wear, rain/drying
-      track, flags, and final lap.
+    * Post-lap reports: after every lap or every 2 laps, the Engineer reports fuel, virtual energy, tyre
+      temps/pressures/wear, and damage, while the Strategist reports position, laps to go, fuel plan, and
+      gaps. With the default Important-only crew lap reports, the Engineer gives no routine lap report, but
+      the Strategist still gives the fuel plan each lap.
+    * Live race alerts: urgent calls play at once. Other alerts play at the next quiet moment (within 6
+      seconds at most): position changes, pit window open/closing, undercut opportunities in traffic,
+      low fuel/energy, new or worsening damage, high tyre wear, rain/drying track, flags, and final lap.
     * Crew chatter: natural reactions to overtakes, contact, personal bests, final lap, and chequered flag,
       plus light banter on quiet straights (configurable as Off / Normal / Lots, and Clean or Salty).
-      Chatter never talks over corner cues, race alerts, or the spotter.
+      Chatter never talks over the spotter or urgent alerts, and corner cues that arrive during chatter are
+      dropped if they go stale rather than played late.
     * Spotter: cuts in immediately over all other audio for cars alongside. If left/right is reversed in a
       sim, tick that game under "Swap left/right in" on the Settings tab.
 
 
 In-game overlay (Overlay button, top right)
 -------------------------------------------
-  - Borderless, always-on-top panel for windowed or borderless-fullscreen sims. Drag it anywhere (position
-    is saved). Right-click to show/hide pedal gauges, reset position, lock it, or close it.
-  - Lock overlay ("Lock overlay" on the main window or right-click menu): makes the overlay click-through
-    so mouse clicks pass straight to the sim and it never steals focus.
+  - Borderless, always-on-top panel. Drag it anywhere (position is saved). Right-click to show/hide pedal
+    gauges, reset position, lock it, or close it.
+  - Lock overlay (the "Lock overlay" button on the main window, or "Lock (clicks go through to the game)"
+    in the right-click menu; Windows only): makes the overlay click-through so mouse clicks pass straight
+    to the sim and it never steals focus.
   - Displays live delta to your best lap, the latest coach/crew message, live BRAKE and THROTTLE pressure
     gauges with target bands from your reference lap (TOO MUCH / ENOUGH / TOO LITTLE, plus LOCK-UP and
-    WHEELSPIN flash alerts), and a scrolling 4-second pedal trace against your best lap.
+    WHEELSPIN flash alerts), and a scrolling pedal trace of about four seconds against your best lap.
 
 
 Tabs & settings
@@ -245,8 +251,9 @@ Tabs & settings
   - Radio check: test push-to-talk, microphone level meter, speech recognition, coach reply, voice output,
     and total round-trip time before launching a sim, or send a typed question. The microphone row names the
     host API that opened your mic (WASAPI shared mode is preferred; it never takes the mic exclusively) and
-    shows the half-second already recorded before you pressed.
-  - Laps & corners: live session lap table and turn-by-turn loss, minimum speed, and issue breakdown.
+    shows the 0.4 seconds already recorded before you pressed.
+  - Laps & corners: live session lap table and turn-by-turn loss, minimum speed, and the latest issue in
+    each corner.
   - Settings:
     * Voice & audio: driver name, coach voice, speaking speed, volume, speaker/headset (including VR
       headsets), microphone, mic input (host API), mic boost, and speech recognition (offline recognition runs
@@ -262,14 +269,14 @@ Tabs & settings
       braking tones, split deltas, auto-start, F1 UDP port, and SimHub port sharing. At Normal, the lap
       debrief is short (lap time, gap to your best, one coaching point, fuel warnings) and corner callouts
       cover your focus corners and big losses; Chatty adds everything else. Laps spoiled by traffic, a
-      yellow flag or cold tyres are never roasted or blamed. New installs start with the Composed coach and
+      yellow flag, and the first lap after a pit stop, are never roasted or blamed. New installs start with the Composed coach and
       Important-only crew lap reports.
     * Phone / tablet screen: click "Phone screen" at the top of the SimCoach window. It switches the live
       page on and shows a QR code and an address: connect the phone or tablet to the same Wi-Fi as the PC,
       scan the code with its camera (or type the address into its browser) for a big live delta, lap times,
       position, gaps, fuel and the coach's last call. "Test on this PC" opens the same page in your browser.
-      The same switch is the "Phone / tablet live screen" tick box in Settings. Read-only: nothing on the page can change SimCoach. Windows may ask once to allow SimCoach
-      on private networks. Crew banter never holds up urgent calls: an urgent call cuts it short.
+      The same switch is the "Phone / tablet live screen" tick box in Settings. Read-only: nothing on the
+      page can change SimCoach. Crew banter never holds up urgent calls: an urgent call cuts it short.
     * SimHub dashboard: "Send coaching to SimHub dashboards" (Settings, on by default) feeds SimCoach's
       plugin for SimHub. Install it once with simhub\install.ps1 in SimCoach's folder (it copies the
       plugin and the SimCoach dashboard into SimHub), then restart SimHub. The dashboard has four screens:
@@ -285,7 +292,7 @@ Tabs & settings
     * Updates: "Tell me when an update is out" (on by default) checks GitHub for a newer SimCoach at start-up
       and every 12 hours. A banner offers Install update (downloads the new SimCoach-Setup.exe, checks it
       against the checksum GitHub publishes for the release, and runs it;
-      it closes SimCoach, saves your session and keeps your settings), What's new, or Not now (skips that
+      it closes SimCoach and saves your session), What's new, or Not now (skips that
       version). If you run SimCoach from the zip folder instead of the installer, it offers Download.
       "Check now" checks straight away.
     * Conversation (AI): pick the AI provider (OpenAI, Google Gemini, DeepSeek or Anthropic), paste its API key and
