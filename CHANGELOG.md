@@ -2,13 +2,11 @@
 
 Every release, newest first. The README has the latest one.
 
-## What's new in 6.25 (unreleased)
+## What's new in 6.24
 * **ElevenLabs cloud voices:** pick *ElevenLabs (your voice ID below)* as the coach voice in Settings, paste your
   ElevenLabs API key and a voice ID from your ElevenLabs voice library. Speaking speed follows the Settings slider.
   If ElevenLabs is unavailable (no key, refused request, no connection), the coach plays the Microsoft voice and
   the log says why.
-
-## What's new in 6.24
 * **Anthropic (Claude) as an AI provider:** pick *Anthropic (Claude)* in Settings and paste an Anthropic API key. It uses the official `anthropic` SDK, defaults to `claude-opus-5-5` (Sonnet and Haiku 5.5 are in the list too; Haiku is the cheapest for frequent banter) and works with the same jobs, fallback and key encryption as the others.
 
 ## What's new in 6.23
