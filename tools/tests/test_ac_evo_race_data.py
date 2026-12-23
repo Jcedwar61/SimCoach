@@ -151,14 +151,48 @@ check(f.race_laps == 0 and f.time_left is not None, "and when the clock starts w
 # a timed race to the end: clock at zero (and below), chequered flag, finish at the next line crossing
 d = Drive()
 f = d.step(total_lap=0, left_ms=60_000, laps=7)
+f = d.step(dt=59.8, total_lap=0, left_ms=200, laps=7)
 f = d.step(total_lap=0, left_ms=0, laps=7)
-check(f.time_left == 0.0 and not f.race_over, "the clock at zero reads as zero, not as unknown")
+check(f.time_left is None and f.race_laps == 0 and not f.race_over, "the clock at zero: still a timed race, not over")
 f = d.step(total_lap=0, left_ms=-4000, laps=7)
-check(f.time_left == 0.0 and f.race_laps == 0 and not f.race_over, "a clock below zero is still a timed race at zero")
-f = d.step(total_lap=0, left_ms=-9000, laps=7, flag=8)
+check(f.time_left is None and f.race_laps == 0 and not f.race_over, "a clock below zero is still a timed race")
+f = d.step(total_lap=0, left_ms=-9000, laps=8)
+check(not f.race_over, "crossing the line after zero with no flag out (the leader is still behind): one more lap")
+f = d.step(total_lap=0, left_ms=-9500, laps=8, flag=8)
 check(not f.race_over, "the chequered flag is out, but this lap still has to be finished")
-f = d.step(total_lap=0, left_ms=-20000, laps=8, flag=8)
+f = d.step(total_lap=0, left_ms=-20000, laps=9, flag=8)
 check(f.race_over, "the race is over at the line")
+
+# no flag ever shown: the leader is done at the first crossing after zero, anyone else at the second
+d = Drive()
+d.step(total_lap=0, left_ms=400, laps=7, pos=1)
+d.step(total_lap=0, left_ms=-1, laps=7, pos=1)
+check(d.step(total_lap=0, left_ms=-1, laps=8, pos=1).race_over, "with no flag the leader finishes at the first crossing")
+d = Drive()
+d.step(total_lap=0, left_ms=400, laps=7)
+d.step(total_lap=0, left_ms=-1, laps=7)
+check(not d.step(total_lap=0, left_ms=-1, laps=8).race_over and d.step(total_lap=0, left_ms=-1, laps=9).race_over,
+      "with no flag anyone else finishes at the second crossing")
+
+# a race left on its first lap doesn't decide the next one
+d = Drive()
+d.step(total_lap=0, left_ms=1_200_000, laps=0)
+d.step(total_lap=0, left_ms=1_195_000, laps=0)
+f = d.step(total_lap=10, left_ms=0, laps=0)
+check(f.race_laps == 10 and f.time_left is None, "a timed race left on lap 1, then a 10-lap race: it reads as 10 laps")
+f = d.step(total_lap=10, left_ms=0, laps=1)
+check(not f.race_over, "and it doesn't end after one lap")
+d = Drive()
+for _ in range(8):
+    d.step(total_lap=10, left_ms=600_000, laps=0)
+f = d.step(total_lap=8, left_ms=1_800_000, laps=0)
+f = d.step(total_lap=8, left_ms=1_798_000, laps=0)
+check(f.race_laps == 0 and f.time_left == 1798.0, "a lap race left on lap 1, then a timed race: it reads as timed")
+d = Drive()
+d.step(total_lap=0, left_ms=1_200_000, laps=0)
+d.rd.m = blocks(total_lap=0, left_ms=1_200_000)
+g = bytearray(d.rd.m[1]); struct.pack_into("<i", g, 4, 0); d.rd.m = (d.rd.m[0], bytes(g), d.rd.m[2])
+check(d.rd.read() is None and d.rd._timed is None, "back in the menus the race format is forgotten")
 
 # the flag appears as the leader takes the line: over at once
 d = Drive()

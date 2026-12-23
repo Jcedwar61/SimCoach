@@ -418,4 +418,86 @@ check(rf2_flag(1, [1, 0, 0]) == "yellow" and rf2_flag(2, [0, 1, 0]) == "yellow" 
 check(rf2_flag(1, [0, 1, 1]) is None and rf2_flag(0, [1, 1, 0]) is None, "...and one in another sector isn't")
 check(rf2_flag(1, [1, 0, 0], phase=8) is None, "...nor is a leftover flag once the session isn't green")
 
+# --- round four --------------------------------------------------------------------------------------------------------
+def item(area, setting, change):
+    r = sc.SetupApplier.parse_item(area, setting, change)
+    return r["key"], r["op"], r["val"]
+
+
+for row, want in (
+        (("Suspension", "Rear ARB", "+1 click"), ("arb_rear", "delta", 1)),
+        (("Suspension", "Rear ARB", "Soften 1 click"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Rear dampers", "-2 clicks"), ("dampers_rear", "delta", -2)),
+        (("Suspension", "Rear ride height", "Lower 2 mm"), ("rake_mm", "delta", -2.0)),
+        (("Suspension", "Front ride height", "+2 mm"), ("rake_mm", "delta", 2.0)),
+        (("Aero", "Front ride height", "-2 mm"), ("rake_mm", "delta", -2.0)),
+        (("Electronics", "TC", "Drop 1 click"), ("tc", "delta", -1)),
+        (("Electronics", "ABS", "1 click less"), ("abs", "delta", -1)),
+        (("Electronics", "TC", "+1 click"), ("tc", "delta", 1)),
+        (("Aero", "Rear wing", "Reduce 2 clicks"), ("rear_wing", "delta", -2)),
+        (("Aero", "Rear wing", "2 clicks off"), ("rear_wing", "delta", -2)),
+        (("Aero", "Rear wing", "+2 clicks"), ("rear_wing", "delta", 2)),
+        (("Tyres", "Pressures", "1 psi lower"), ("press_all", "delta", -1.0)),
+        (("Tyres", "Pressures", "Reduce by 0.5 psi"), ("press_all", "delta", -0.5)),
+        (("Tyres", "Pressures", "27.5 psi"), ("press_all", "set", 27.5)),
+        (("Fuel", "Fuel load", "Add 5 litres"), ("fuel_load", "delta", 5.0)),
+        (("Fuel", "Fuel load", "+5 litres"), ("fuel_load", "delta", 5.0)),
+        (("Fuel", "Fuel load", "3 litres less"), ("fuel_load", "delta", -3.0)),
+        (("Fuel", "Fuel load", "45 litres"), ("fuel_load", "set", 45.0)),
+        (("Electronics", "ABS", "+2 for the wet"), ("abs", "delta", 2)),
+        (("Suspension", "Anti-roll bars", "Soften both for the wet"), ("arb_both", "delta", -1)),
+        (("Tyres", "Compound", "Slicks (wets if heavy rain is close)"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "Wets"), ("tyre_compound", "set", "wet")),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Tyres", "Pressures", "Lower slightly"), ("Brakes", "Brake pressure", "95%"), ("Fuel", "Fuel load", "Full tank"),
+            ("Other", "Driving", "Brake earlier into turn 1"), ("Suspension", "Camber", "-3.2 front"),
+            ("Suspension", "Front springs", "1 click softer"), ("Electronics", "Engine map", "Map 2"),
+            ("Electronics", "Engine brake", "Level 4"), ("Brakes", "Brake pads", "Compound 2"),
+            ("Aero", "Front splitter", "-1 click")):
+    check(item(*row)[0] == "custom", f"setup item {row} is a note, not a change to another setting (got {item(*row)})")
+
+check(sc.tidy_speech("radio check. radio check.").lower().count("radio check") == 1, "a sentence heard twice is kept once")
+check(sc.car_class("AC", "mclaren_mp412c") != "f1" and sc.car_class("AC", "McLaren MP4-12C") != "f1"
+      and sc.car_class("AC", "McLaren MP4/4") == "f1", "the McLaren 12C road car isn't a Formula 1 car; the MP4/4 is")
+check(sc.known_class("AC", "Dodge Challenger SRT") != "cup" and sc.known_class("AC", "Ferrari 488 Challenge Evo") == "cup",
+      "a Challenger isn't a Challenge cup car")
+check(sc.class_gap("AMS2", "McLaren 720S GT3", "Ligier JS P4")[0] is None and sc.class_gap("AMS2", "McLaren 720S GT3", "Radical SR3")[0] is None,
+      "small prototypes aren't called a faster class")
+
+# round five: the reason for a change never decides its direction, and a total is never read as a change
+for row, want in (
+        (("Aero", "Rear wing", "Add 1 click (reduce high-speed oversteer)"), ("rear_wing", "delta", 1)),
+        (("Aero", "Rear wing", "Increase by 1 click to reduce oversteer"), ("rear_wing", "delta", 1)),
+        (("Aero", "Rear wing", "1 click more for stability when you lift off"), ("rear_wing", "delta", 1)),
+        (("Electronics", "TC", "Raise 2 clicks, less wheelspin"), ("tc", "delta", 2)),
+        (("Electronics", "ABS", "Up 1 click to reduce lock-ups"), ("abs", "delta", 1)),
+        (("Suspension", "Rear ride height", "Raise 3 mm so it doesn't bottom down the hill"), ("rake_mm", "delta", 3.0)),
+        (("Suspension", "Ride height", "2 mm higher at the rear (less understeer)"), ("rake_mm", "delta", 2.0)),
+        (("Fuel", "Fuel load", "No-stop - 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel load", "60 - 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel load", "62 litres (extra 4 litres for the formation lap)"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel load", "62 litres, 2 litres more than last race"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel load", "More fuel: 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel load", "45 litres (less weight than a full 60 litres)"), ("fuel_load", "set", 45.0)),
+        (("Fuel", "Fuel load", "\u22125 litres"), ("fuel_load", "delta", -5.0)),
+        (("Tyres", "Front pressures", "26 psi up front"), ("press_front", "set", 26.0)),
+        (("Tyres", "Pressures", "27 psi (1 psi lower than usual)"), ("press_all", "set", 27.0)),
+        (("Tyres", "Starting pressures", "Raise starting pressures 1.0 PSI"), ("press_all", "delta", 1.0)),
+        (("Tyres", "Rear pressures", "Drop rear cold pressures 0.4 PSI"), ("press_rear", "delta", -0.4)),
+        (("Brakes", "Brake bias", "Reduce 1 %"), ("brake_bias_pct", "delta", -1.0)),
+        (("Brakes", "Brake bias", "+0.5%"), ("brake_bias_pct", "delta", 0.5)),
+        (("Brakes", "Front brakes", "1 % forward, the fronts run cool temps"), ("brake_bias_pct", "delta", 1.0)),
+        (("Other", "Rubber", "Full wet"), ("tyre_compound", "set", "wet")),
+        (("From the radio", "", "Bolt on the wet compound"), ("tyre_compound", "set", "wet")),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Other", "Tyre wear", "Expect high rear wear, look after them"), ("Other", "Tyre temps", "Keep the fronts under 90 C"),
+            ("Tyres", "Tyre set", "New set")):
+    check(item(*row)[0] == "custom", f"setup item {row} is a note, not a tyre change (got {item(*row)})")
+
+check(sc.class_gap("RaceRoom", "BMW Alpina B6 GT3", "Radical SR9 AER")[0] == -1
+      and sc.class_gap("RaceRoom", "BMW Alpina B6 GT3", "Radical SR3")[0] is None,
+      "the Radical SR9 is a Le Mans prototype; the SR3 isn't ranked")
+
 done()
