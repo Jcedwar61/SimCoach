@@ -1283,4 +1283,59 @@ check(item("Aero", "Rear wing", "Lower temps expected, increase it")[2] >= 0, "i
 
 check(item("Tyres", "Target hot pressure", "27.4 psi by lap 3")[0] == "custom", "target hot pressure is a note")
 
+# round twenty-eight (the reviewer's rows, with the result each must give)
+for a_, s_, c_, e_ in (
+        ('Tyres', 'Starting pressures', 'Rears: -0.3 psi', 'press_rear/d/-0.3'),
+        ('Tyres', 'Starting pressures', 'Fronts: +0.2 psi', 'press_front/d/0.2'),
+        ('Tyres', 'Pressures', 'Rears: drop 0.3 psi', 'press_rear/d/-0.3'),
+        ('Tyres', 'Pressures', '-0.3 psi, rear only', 'press_rear/d/-0.3'),
+        ('Tyres', 'Pressures', '-0.3 psi - rears', 'press_rear/d/-0.3'),
+        ('Tyres', 'Pressures', 'Front only, +0.3 psi', 'press_front/d/0.3'),
+        ('Suspension', 'Anti-roll bars', '+1 click, rear only', 'arb_rear/d/1'),
+        ('Suspension', 'Anti-roll bars', 'Soften 1 click - rear', 'arb_rear/d/-1'),
+        ('Suspension', 'Anti-roll bars', '1 click softer, rear only', 'arb_rear/d/-1'),
+        ('Suspension', 'Anti-roll bars', 'Rear only, soften 1 click', 'arb_rear/d/-1'),
+        ('Suspension', 'Anti-roll bars', 'Rears: 1 click softer', 'arb_rear/d/-1'),
+        ('Suspension', 'Dampers', 'Fronts: +1 click', 'dampers_front/d/1'),
+        ('Suspension', 'Dampers', '+1 click - front', 'dampers_front/d/1'),
+        ('Suspension', 'Anti-roll bars', 'Just the rear, 1 click softer', 'arb_rear/d/-1'),
+        ('Aero', 'Rear wing', 'Lower the wing: more top speed', 'rear_wing/d/-1'),
+        ('Aero', 'Rear wing', 'Add wing: less oversteer', 'rear_wing/d/1'),
+        ('Aero', 'Rear wing', 'Drop a click: more top speed', 'rear_wing/d/-1'),
+        ('Suspension', 'Rear anti-roll bar', 'Soften the bar: more traction', 'arb_rear/d/-1'),
+        ('Suspension', 'Rear anti-roll bar', 'Soften a click: more traction', 'arb_rear/d/-1'),
+        ('Suspension', 'Rear anti-roll bar', 'Stiffen the bar: less understeer', 'arb_rear/d/1'),
+        ('Suspension', 'Anti-roll bars', 'Soften the rear: more traction', 'arb_rear/d/-1'),
+        ('Differential', 'Preload', 'Drop the preload: more rotation', 'diff_preload/d/-1'),
+        ('Brakes', 'Brake bias', 'Shift bias rearward: more rotation', 'brake_bias_pct/d/-0.5'),
+        ('Brakes', 'Brake bias', 'Move it to the rear: more rotation', 'brake_bias_pct/d/-0.5'),
+        ('Electronics', 'TC', 'Turn it down: more drive', 'tc/d/-1'),
+        ('Suspension', 'Ride height', 'Lower the car: more grip', 'rake_mm/d/-1'),
+        ('Tyres', 'Hot tyre pressures', '27.5 psi', 'note'),
+        ('Tyres', 'Hot tyre pressures', '27.0 to 27.4 psi on slicks', 'note'),
+        ('Tyres', 'Pressures', '27.5 psi once the tyres are hot', 'note'),
+        ('Tyres', 'Pressures', 'Target 27.3 psi when the tyres are hot', 'note'),
+        ('Tyres', 'Pressures', '27.5 psi on hot tyres', 'note'),
+        ('Tyres', 'Pressures', 'Target 27.5 psi after 3 hot laps', 'note'),
+        ('Electronics', 'TC', 'Add a click - less wheelspin out of turn 2', 'tc/d/1'),
+        ('Electronics', 'TC', 'Add a click, less wheelspin out of turn 2', 'tc/d/1'),
+        ('Electronics', 'TC', 'Raise a click, more stability in turns 3 and 4', 'tc/d/1'),
+        ('Electronics', 'ABS', 'Lower a click - more feel into turn 1', 'abs/d/-1'),
+        ('Aero', 'Rear wing', 'Take a click off - more top speed on lap 1', 'rear_wing/d/-1'),
+        ('Differential', 'Preload', 'Lower it a click - less wheelspin out of turn 2', 'diff_preload/d/-1'),
+        ('Brakes', 'Brake bias', 'Forward a touch - less rear locking into turn 4', 'brake_bias_pct/d/0.5'),
+        ('Suspension', 'Ride height', 'Raise it a touch - less bottoming at turn 3', 'rake_mm/d/1'),
+        ('Tyres', 'Pressures', 'Cold - 26.5 psi', 'press_all/s/26.5'),
+        ('Tyres', 'Starting pressures', 'Fronts - 26.5 psi', 'press_front/s/26.5'),
+        ('Tyres', 'Starting pressures', 'Wet track - 28.0 psi', 'press_all/s/28'),
+        ('Tyres', 'Starting pressures', 'Cold track - 0.2 psi higher', 'press_all/d/0.2'),
+):
+    r_ = item(a_, s_, c_)
+    got_ = 'note' if r_[0] == 'custom' else f"{r_[0]}/{'d' if r_[1] == 'delta' else 's'}/{r_[2]:g}" if isinstance(r_[2], (int, float)) else f"{r_[0]}/s/{r_[2]}"
+    check(got_ == e_, f"setup item {(a_, s_, c_)} -> {e_} (got {got_})")
+
+check(item("Differential", "Preload", "To add stability: lower it") == ("diff_preload", "delta", -1), "reason with a verb, then a bare instruction")
+check(item("Electronics", "TC", "To add stability: down a click") == ("tc", "delta", -1), "reason with a verb, then down a click")
+check(item("Other", "Driving", "Lift and coast into turn 1 to save 2 litres")[0] == "custom", "a driving note is not a fuel load")
+
 done()
