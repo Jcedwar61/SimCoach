@@ -2145,8 +2145,17 @@ class ACEvoReader(Reader):
     name = "AC EVO"
     CAP_BLOCKS = (("physics", "m", 0), ("graphics", "m", 1), ("static", "m", 2))
 
+    _clock = staticmethod(time.monotonic)
+
     def __init__(self):
         self.m = None
+        self._new_race()
+
+    def _new_race(self):
+        """Nothing is known yet about this race: whether it runs to time or to laps, or the chequered flag."""
+        self._timed = None                      # True: runs to the clock. False: to a lap count. None: not seen yet
+        self._clk = None                        # (when, clock ms) at the first look, to see whether the clock runs
+        self._chk_lap, self._laps_seen, self._laps_changed = None, None, -99.0
 
     def close(self):
         if self.m:
@@ -2154,6 +2163,7 @@ class ACEvoReader(Reader):
                 if x:
                     x.close()
             self.m = None
+        self._new_race()
 
     def _open(self):
         if self.m is None and running("assettocorsaevo"):
@@ -2193,8 +2203,50 @@ class ACEvoReader(Reader):
         self._race_state(fr, g, st)
         return fr
 
-    @staticmethod
-    def _race_state(fr, g, st):
+    def _race_length(self, fr, total, left_ms, flag):
+        """Whether the race runs to the clock or to a lap count, and when it is over.
+
+        The game has a lap count and a clock for the session and may fill in both. A lap count taken from a timed
+        race would end the race early, so the clock decides: if it is counting down, the race is timed, whatever
+        the lap count says. The finish itself comes from the chequered flag, as in Assetto Corsa: the race is
+        over at the first line crossing after the flag is shown."""
+        now, laps_done = self._clock(), fr.laps_done
+        if laps_done != self._laps_seen:
+            if self._laps_seen is not None:
+                if laps_done > self._laps_seen:
+                    self._laps_changed = now
+                else:
+                    self._new_race()            # the lap count went back: the race was restarted
+            self._laps_seen = laps_done
+        if self._timed is None:
+            if left_ms <= 0:
+                self._timed = False if 0 < total < 1000 else None      # no clock: laps, if there is a count
+            elif not 0 < total < 1000:
+                self._timed = True                                      # a clock and no lap count
+            elif self._clk is None:
+                self._clk = (now, left_ms)
+            elif self._clk[1] - left_ms >= 1500:
+                self._timed = True                                      # both, and the clock is counting down
+            elif now - self._clk[0] >= 3.0 and fr.speed > 20.0:
+                self._timed = False                                     # both, racing, and the clock stands still
+        elif self._timed is False and left_ms > 0 and self._clk is not None and self._clk[1] - left_ms >= 1500:
+            self._timed = True                  # the clock started after all (it stood still on the grid)
+        if self._timed is False and self._clk is None and left_ms > 0:
+            self._clk = (now, left_ms)
+        if self._timed:
+            fr.race_laps, fr.time_left = 0, max(0.0, left_ms / 1000.0) if left_ms < 48 * 3600 * 1000 else None
+        elif self._timed is False:
+            fr.race_laps, fr.time_left = (total if 0 < total < 1000 else 0), None
+        if flag == 8:                           # chequered
+            if self._chk_lap is None:
+                took_it = now - self._laps_changed < (0.4 if fr.position == 1 else 0.12)
+                self._chk_lap = laps_done - 1 if took_it else laps_done
+        elif laps_done == 0:
+            self._chk_lap = None
+        fr.race_over = bool((self._chk_lap is not None and laps_done > self._chk_lap)
+                            or (fr.race_laps > 0 and laps_done >= fr.race_laps))
+
+    def _race_state(self, fr, g, st):
         """Session, place, flags, fuel tank, engine temperatures and the cars around (SPageFileGraphicEvo /
         SPageFileStaticEvo, pack 4). Every value is range-checked: a field the game leaves empty stays unknown."""
         ses = _i(st, 32)                                    # 0 time attack, 1 race, 2 hot stint, 3 cruise
@@ -2202,11 +2254,12 @@ class ACEvoReader(Reader):
         pos, cars = _U_I(g, 2388)[0], _U_I(g, 2392)[0]
         if 1 <= pos <= 60 and pos <= cars <= 60:
             fr.position, fr.cars = pos, cars
+        flag, everywhere = _i(g, 2404), _i(g, 2408)         # 4 blue, 5 yellow, 8 chequered
         if fr.session == "race":
-            total, left_ms = _i(g, 2544), _i(g, 2524)       # session_state.total_lap / time_left_ms
-            fr.race_laps = total if 0 < total < 1000 else 0
-            fr.time_left = left_ms / 1000.0 if not fr.race_laps and 0 < left_ms < 48 * 3600 * 1000 else None
-        flag, everywhere = _i(g, 2404), _i(g, 2408)         # 4 blue, 5 yellow
+            # session_state.total_lap / time_left_ms
+            self._race_length(fr, _i(g, 2544), _i(g, 2524), 8 if 8 in (flag, everywhere) else 0)
+        elif self._timed is not None or self._laps_seen is not None or self._clk is not None:
+            self._new_race()
         fr.flag = "yellow" if 5 in (flag, everywhere) else ("blue" if flag == 4 else None)
         cap = _f(g, 3928)
         if 2.0 < cap < 500.0:

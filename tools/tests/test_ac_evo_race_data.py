@@ -8,16 +8,16 @@ sc = load()
 
 
 def blocks(session=1, pos=3, cars=12, total_lap=20, left_ms=0, flag=0, gflag=0, cap=60.0, coords=None, me=1,
-           active=None):
+           active=None, laps=5, speed=180.0):
     p, g, st = bytearray(800), bytearray(4900), bytearray(208)
     struct.pack_into("<i", g, 4, 2)                              # live
     st[136:140] = b"spa\x00"
     g[3086:3086 + 12] = b"Ferrari 296\x00"
     struct.pack_into("<f", st, 204, 7004.0)
     struct.pack_into("<i", st, 32, session)
-    struct.pack_into("<f", p, 28, 180.0)                         # speed
+    struct.pack_into("<f", p, 28, speed)
     struct.pack_into("<i", p, 16, 4)
-    struct.pack_into("<i", g, 2384, 5)                           # laps done
+    struct.pack_into("<i", g, 2384, laps)
     struct.pack_into("<f", g, 1244, 0.4)
     struct.pack_into("<i", g, 188, 40_000)
     struct.pack_into("<II", g, 2388, pos, cars)
@@ -101,5 +101,80 @@ for i in range(120):
     cr.update(f, now)
     now += 0.05
 check(any(t in ("Car left.", "Car right.") for t in v.out), f"a car alongside is called ({[t for t in v.out if 'Car' in t]})")
+
+# --- timed or laps, and the finish -------------------------------------------------------------------------------------
+class Drive:
+    """One reader fed frame after frame, with its own clock."""
+
+    def __init__(self):
+        self.rd, self.t = sc.ACEvoReader(), 100.0
+        self.rd._clock = lambda: self.t
+
+    def step(self, dt=0.5, **k):
+        self.t += dt
+        self.rd.m = blocks(**k)
+        return self.rd.read()
+
+
+d = Drive()
+f = d.step(total_lap=20, left_ms=0)
+check(f.race_laps == 20 and f.time_left is None and not f.race_over, "a lap count and no clock: a race by laps, at once")
+f = d.step(total_lap=20, left_ms=-1, laps=20)
+check(f.race_over, "a race by laps is over when the laps are done")
+
+d = Drive()
+f = d.step(total_lap=0, left_ms=900_000)
+check(f.race_laps == 0 and f.time_left == 900.0, "a clock and no lap count: a timed race, at once")
+
+# the game fills in both: the clock decides
+d = Drive()
+f = d.step(total_lap=12, left_ms=900_000)
+check(f.race_laps == 0 and f.time_left is None, "both filled in: nothing is claimed until the clock has been watched")
+f = d.step(total_lap=12, left_ms=899_500)
+f = d.step(total_lap=12, left_ms=898_400)
+check(f.race_laps == 0 and abs(f.time_left - 898.4) < 1e-6, "both filled in and the clock counts down: a timed race")
+f = d.step(total_lap=12, left_ms=500_000, laps=12)
+check(not f.race_over and f.race_laps == 0, "a lap count left in a timed race never ends the race early")
+
+d = Drive()
+for _ in range(8):
+    f = d.step(total_lap=12, left_ms=900_000)
+check(f.race_laps == 12 and f.time_left is None, "both filled in and the clock stands still while racing: a race by laps")
+d = Drive()
+for _ in range(20):
+    f = d.step(total_lap=12, left_ms=900_000, speed=0.0, laps=0)
+check(f.race_laps == 0 and f.time_left is None, "on the grid with a still clock nothing is decided yet")
+for i in range(6):
+    f = d.step(total_lap=12, left_ms=900_000 - 500 * (i + 1), laps=0)
+check(f.race_laps == 0 and f.time_left is not None, "and when the clock starts with the race it is a timed race")
+
+# a timed race to the end: clock at zero (and below), chequered flag, finish at the next line crossing
+d = Drive()
+f = d.step(total_lap=0, left_ms=60_000, laps=7)
+f = d.step(total_lap=0, left_ms=0, laps=7)
+check(f.time_left == 0.0 and not f.race_over, "the clock at zero reads as zero, not as unknown")
+f = d.step(total_lap=0, left_ms=-4000, laps=7)
+check(f.time_left == 0.0 and f.race_laps == 0 and not f.race_over, "a clock below zero is still a timed race at zero")
+f = d.step(total_lap=0, left_ms=-9000, laps=7, flag=8)
+check(not f.race_over, "the chequered flag is out, but this lap still has to be finished")
+f = d.step(total_lap=0, left_ms=-20000, laps=8, flag=8)
+check(f.race_over, "the race is over at the line")
+
+# the flag appears as the leader takes the line: over at once
+d = Drive()
+d.step(total_lap=0, left_ms=5000, laps=7, pos=1)
+d.step(total_lap=0, left_ms=0, laps=8, pos=1)
+f = d.step(dt=0.1, total_lap=0, left_ms=-100, laps=8, pos=1, gflag=8)
+check(f.race_over, "the leader, shown the flag on crossing the line, has finished")
+
+# a restart and a new session start clean
+d = Drive()
+d.step(total_lap=0, left_ms=60_000, laps=7)
+d.step(total_lap=0, left_ms=-1, laps=7, flag=8)
+f = d.step(total_lap=10, left_ms=0, laps=0)
+check(not f.race_over and f.race_laps == 10, "after a restart the old flag and the old format are forgotten")
+d.step(session=0)
+f = d.step(total_lap=0, left_ms=300_000, laps=0)
+check(f.time_left == 300.0 and f.race_laps == 0, "a new race after practice is judged afresh")
 
 done()
