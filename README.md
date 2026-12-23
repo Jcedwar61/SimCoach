@@ -102,12 +102,17 @@ the log and data capture, and every advanced setting. Nothing is switched off wh
 
 Assetto Corsa, ACC, AC EVO, AC Rally, Le Mans Ultimate, rFactor 2, Automobilista 2 (*Shared Memory = Project
 CARS 2*), RaceRoom, iRacing, F1 25 (*UDP 20777, format 2025*), EA WRC and DiRT Rally 2.0. Shares port 20777
-with SimHub. iRacing has no spotter or tyre calls (see [README.txt](README.txt)).
+with SimHub. iRacing has no spotter or tyre calls, and the rally games have no spotter (see
+[README.txt](README.txt)).
 
 ## Everything else it does
 
 - **Race crew:** an engineer, strategist and spotter call fuel, energy, temperatures, wear, track limits,
-  weather, flags, gaps and cars alongside. Urgent calls cut in ahead of everything else.
+  penalties, weather, flags, gaps and cars alongside. Urgent calls cut in ahead of everything else.
+- **Multi-class races:** a quicker class catching you is called as traffic to let through, not a fight for
+  position, and a slower class ahead as traffic to clear.
+- **What a pit stop costs:** SimCoach times your race pit stops, pit lane included, remembers the number for
+  each track, and tells you when the gap behind makes the next stop free. Ask "how long is a pit stop?".
 - **Race starts and drills:** a grid reminder and a start review after turn one; focused corner drills on
   request.
 - **Setup help:** a setup briefing and a click-to-apply setup sheet at the start of each session: click a change to apply it in the sim, and
