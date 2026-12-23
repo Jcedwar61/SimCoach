@@ -12818,7 +12818,7 @@ class SetupApplier:
             return min(words)[2]
         return min(words, key=lambda w: (min(abs(w[0] - num.start()), abs(w[1] - num.start())), w[0]))[2]
 
-    _RE_CLICKS = re.compile(r"(?<![\d.])([+-]?\d+)(?:\s*(?:to|-|–)\s*[+-]?\d+)?\s*(?:extra\s+)?click")
+    _RE_CLICKS = re.compile(r"(?<![\d.])([+-]?\d+)(?:\s*(?:to|-|–)\s*[+-]?\d+)?\s*(?:extra\s+)?(?:click|steps?\b|notch)")
 
     @classmethod
     def parse_item(cls, area: str, setting: str, change: str) -> dict:
@@ -12852,11 +12852,17 @@ class SetupApplier:
             clauses_f = re.split(r",|;|\band\b|\bthen\b", lead_f)
             clause_f = next((x for x in clauses_f if re.search(r"\d", x)), clauses_f[0])     # the part with the first amount
             stop_f = r"(?:pit ?stops?|stops?|stopping|splash\w*|refuel\w*|pit(?:ting)?)\b"
-            if re.search(r"\b(?:at the (?:pit ?)?stop|at lap \d+|refuel\w*|pit ?stops?|splash)\b", f"{s_low} {clause_f}") \
-                    and not re.search(r"\b(?:no|\d)[- ]stop\b|\bno (?:pit ?stops?|refuel\w*)|\bwithout\b"
-                                  r"|\b(?:(?:avoid\w*|skip\w*|sav\w+)\s+(?:a\s+|the\s+|an?other\s+|an\s+extra\s+)?"
-                                  r"|(?:don'?t|not|no need)\s+(?:have\s+|need\s+)?to\s+|instead of\s+(?:a\s+|the\s+)?)" + stop_f,
-                                  f"{s_low} {clause_f}" if not re.search(r"stop|refuel|splash", s_low) else s_low):
+            no_stop_f = (r"\b(?:no|\d)[- ]stop\b|\bno (?:pit ?stops?|refuel\w*)|\bwithout\b"
+                         r"|\b(?:(?:avoid\w*|skip\w*|sav\w+)\s+(?:a\s+|the\s+|an?other\s+|an\s+extra\s+)?"
+                         r"|(?:don'?t|not|no need)\s+(?:have\s+|need\s+)?to\s+|instead of\s+(?:a\s+|the\s+)?)" + stop_f)
+            starts_f = bool(re.search(r"\bstart", s_low) or re.search(r"\bat the start\b", clause_f))
+            # the row is about a stop when its name says so, or the amount goes in at a stop or a lap; a starting load
+            # that only mentions the plan ("45 litres with 1 pit stop") is still the starting load
+            names_f = bool(re.search(r"stop|refuel|splash|\bpit\b", s_low)) and not re.search(r"\bstart", s_low)
+            at_f = re.search(r"\b(?:at|in|during|for|on)\s+(?:the|your|each|every)\s+(?:(?:first|second|third|next|final|last|pit)\s+)*stops?\b"
+                             r"|\bwhen\s+(?:you|we)\s+pit\b|\b(?:at|on)\s+lap\s+\d+|^\s*(?:then\s+)?refuel|\brefuel(?:ling)?\s+(?:with\s+)?\d"
+                             r"|\bsplash\s+of\b|^\s*(?:a\s+)?splash\b", clause_f)
+            if (names_f and not re.search(no_stop_f, s_low)) or (at_f and not starts_f and not re.search(no_stop_f, clause_f)):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}   # fuel for a stop, not the start
             num_f = r"(\d+(?:\.\d+)?)"
             m_tot = re.search(r"(?:\b(?:to make|for a total of|total(?:ling)? of|to reach|up to)|=)\s*" + num_f + unit_f, lead_f)
@@ -12870,10 +12876,11 @@ class SetupApplier:
             m2 = None
             if one_amount and not m:
                 sep_f = (r"(?:^|[,:;]|\s[-\u2013]\s|\bso\b)\s*"
-                         r"(?:(?:please|just|then|also|now|we\s+(?:should|can|could)|you\s+can|i'?d|i\s+would|let'?s|try)\s+)*")
+                         r"(?:(?:please|just|then|also|now|maybe|(?:we|you)\s+(?:should|can|could)|(?:(?:we|you|i)\s+)?(?:need|want|have)\s+to"
+                         r"|i'?d|i\s+would|let'?s|try)\s+)*")
                 m2 = re.search(sep_f + r"(?:an?\s+)?(add|adding|remove|removing|take out|take off|taking out|extra|reduce|reducing|drop|dropping|lower"
                                r"|cut|cutting|top up|up|down|increase|raise|plus|minus)"
-                              r"\s+(?:(?:the\s+)?fuel(?:\s+load)?\s+|it\s+)?(?:by\s+|another\s+|an?\s+extra\s+)?" + num_f + unit_f, lead_f) \
+                              r"\s+(?:(?:the\s+)?fuel(?:\s+load)?\s+|it\s+)?(?:by\s+|another\s+|an?\s+extra\s+)?(?:about\s+|around\s+|roughly\s+)?" + num_f + unit_f, lead_f) \
                     or re.search(sep_f + r"(?:(?:run|use|carry|load|go|with|start(?:\s+with)?)\s+)?(?:an?\s+)?()" + num_f + unit_f
                                  + r"\s+(more|extra|less|up|down)(?:\s*$|\s*[,;(]|\s+(?:than|fuel|in|on|for|to|as|so|because|since)\b)", lead_f) \
                     or re.search(sep_f + r"(?:(?:add|run|use|carry|load|go|with|start(?:\s+with)?)\s+)?(?:an?\s+)?()" + num_f

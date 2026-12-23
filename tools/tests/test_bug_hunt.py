@@ -815,4 +815,26 @@ for row in (("Fuel", "Pit stop fuel", "40 litres to save time"), ("Fuel", "Refue
             ("Fuel", "Fuel load", "Save fuel early, then 40 litres at the stop"), ("Fuel", "Fuel at pit stop", "40 litres so we don't lose track position")):
     check(item(*row)[0] == "custom", f"fuel for a stop stays a note: {row} (got {item(*row)})")
 
+# round fifteen
+for row, want in (
+        (("Fuel", "Starting fuel", "45 litres with 1 pit stop"), ("fuel_load", "set", 45.0)),
+        (("Fuel", "Starting fuel", "45 litres - pit stop window lap 18 to 22"), ("fuel_load", "set", 45.0)),
+        (("Fuel", "Starting fuel", "45 litres to get to the pit stop at lap 20"), ("fuel_load", "set", 45.0)),
+        (("Fuel", "Starting fuel", "45 litres because we refuel mid-race"), ("fuel_load", "set", 45.0)),
+        (("Fuel", "Fuel load", "50 litres with 1 pit stop"), ("fuel_load", "set", 50.0)),
+        (("Fuel", "Fuel load", "50 litres - 1 pit stop"), ("fuel_load", "set", 50.0)),
+        (("Fuel", "Race fuel", "62 litres at the start with a pit stop on lap 20"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel load", "You need to add 3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "You should add 3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "Add about 3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "Remove around 5 litres"), ("fuel_load", "delta", -5.0)),
+        (("Suspension", "Rear anti-roll bar", "Stiffen 3 steps"), ("arb_rear", "delta", 3)),
+        (("Suspension", "Rear dampers", "2 steps softer"), ("dampers_rear", "delta", -2)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Fuel", "Fuel load", "30 litres at the first stop"), ("Fuel", "Fuel load", "30 litres at each stop"),
+            ("Fuel", "Fuel load", "Add 30 litres when you pit"), ("Fuel", "Fuel load", "Add 30 litres on lap 20"),
+            ("Fuel", "Fuel load", "30 litres at the pit stop"), ("Fuel", "Pit stop fuel", "40 litres")):
+    check(item(*row)[0] == "custom", f"fuel for a stop stays a note: {row} (got {item(*row)})")
+
 done()
