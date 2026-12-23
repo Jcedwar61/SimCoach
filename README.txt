@@ -29,7 +29,10 @@ Supported sims (detected automatically)
 ---------------------------------------
   Assetto Corsa, Assetto Corsa Competizione (ACC), AC Rally, AC EVO*, Le Mans Ultimate (LMU),
   rFactor 2, Automobilista 2 (AMS2), RaceRoom, iRacing**, EA SPORTS WRC, F1 25, DiRT Rally 2.0
-  (* AC EVO support is newer than the others; report anything that looks wrong.)
+  (* AC EVO support is newer than the others; report anything that looks wrong. It has the spotter, race
+   position, flags and race length, but not gaps to other cars, tyre wear or damage.)
+  (Rally games - AC Rally, EA SPORTS WRC, DiRT Rally 2.0 - have no spotter, gaps, flags or pit calls: there
+   are no other cars on a stage.)
   (** iRacing: coaching, laps, fuel, gaps, flags and the crew work. iRacing doesn't share other cars'
    positions or live tyre data, so SimCoach's spotter and tyre calls are off there (iRacing has its own
    spotter), and one-click setup apply doesn't write iRacing setup files.)
@@ -66,6 +69,12 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Multi-class calls, pit stop cost, AC EVO race data, F1 25 penalties (6.31):
+    * Multi-class races: a quicker class closing in behind and slower-class traffic ahead are called.
+    * Pit stops are timed (pit lane included) and remembered per track; the Strategist says when the gap
+      behind makes your next stop free. Ask "how long is a pit stop?".
+    * AC EVO: spotter, race position, race length, flags, fuel tank size and engine temperatures.
+    * F1 25: time penalties, drive-through and stop-go penalties, corner-cutting warnings.
   - Assetto Corsa spotter and gaps without CrewChiefEx (6.30):
     * With Custom Shaders Patch, SimCoach's own in-game app shares every car's position: nothing to set up.
       Restart Assetto Corsa once after updating.
@@ -142,7 +151,7 @@ What's new (latest updates)
       and the "Green flag" call (when a caution ends) works in LMU, rFactor 2, and F1 25.
     * Built-in spotter ("Car left / Car right / Three wide / Clear / Still there") and live gaps to cars
       ahead and behind work natively in ACC, LMU, rFactor 2, AMS2, RaceRoom, F1 25, and AC (with
-      Custom Shaders Patch), with automatic tyre-radius calibration for lock-up and wheelspin detection across all
+      Custom Shaders Patch); AC EVO has the spotter and flags but no gaps. All with automatic tyre-radius calibration for lock-up and wheelspin detection across all
       wheel-speed sims.
 
 
@@ -200,6 +209,7 @@ On track: live coaching & voice commands
     * Session & pace: "radio check", "repeat", "last lap", "best lap", "theoretical best", "what's my
       pace", "after-race debrief", "write report", "reset reference"
     * Strategy & car status: "how much fuel", "how much fuel do I need", "how much energy", "should I pit",
+      "how long is a pit stop",
       "how are my tyres", "damage check", "engine temps", "cars around me", "who's ahead", "who's behind"
     * Setup: "suggest a setup", "apply the setup", "show the setup sheet", "close the setup sheet"
     * Briefing: "full briefing", "skip the briefing"
@@ -233,6 +243,18 @@ Race crew (Engineer, Strategist & Spotter)
     * Live race alerts: urgent calls play at once. Other alerts play at the next quiet moment (within 6
       seconds at most): position changes, pit window open/closing, undercut opportunities in traffic,
       low fuel/energy, new or worsening damage, high tyre wear, rain/drying track, flags, and final lap.
+    * Multi-class races: when a car of a quicker class (a prototype behind your GT3, say) closes to within
+      two seconds, the Strategist says so once and tells you it isn't your race; a slower class ahead is
+      called as traffic. The class comes from the car's name, so a car SimCoach can't place is never called.
+      Works where the sim tells SimCoach what the cars around you are: LMU, rFactor 2, AMS2, RaceRoom,
+      iRacing and AC (with Custom Shaders Patch). Not in ACC or AC EVO.
+    * What a pit stop costs: every race pit stop is timed from pit entry to pit exit, the time that stretch
+      takes at racing speed is taken off, and the Strategist tells you the result at the pit exit ("Stop
+      done. That cost about 28 seconds with the pit lane."). The number is kept for that sim and track.
+      From then on, when your pit window opens the Strategist tells you whether the gap behind covers a
+      stop ("It's a free stop") or you'll come out behind. Ask "how long is a pit stop?" at any time.
+    * Penalties (F1 25): the Engineer calls each new time penalty with the running total, drive-through and
+      stop-go penalties, and corner-cutting warnings.
     * Crew chatter: natural reactions to overtakes, contact, personal bests, final lap, and chequered flag,
       plus light banter on quiet straights (configurable as Off / Normal / Lots, and Clean or Salty).
       Chatter never talks over the spotter or urgent alerts, and corner cues that arrive during chatter are

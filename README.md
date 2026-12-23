@@ -19,7 +19,7 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.30)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.31)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -102,12 +102,17 @@ the log and data capture, and every advanced setting. Nothing is switched off wh
 
 Assetto Corsa, ACC, AC EVO, AC Rally, Le Mans Ultimate, rFactor 2, Automobilista 2 (*Shared Memory = Project
 CARS 2*), RaceRoom, iRacing, F1 25 (*UDP 20777, format 2025*), EA WRC and DiRT Rally 2.0. Shares port 20777
-with SimHub. iRacing has no spotter or tyre calls (see [README.txt](README.txt)).
+with SimHub. iRacing has no spotter or tyre calls, and the rally games have no spotter (see
+[README.txt](README.txt)).
 
 ## Everything else it does
 
 - **Race crew:** an engineer, strategist and spotter call fuel, energy, temperatures, wear, track limits,
-  weather, flags, gaps and cars alongside. Urgent calls cut in ahead of everything else.
+  penalties, weather, flags, gaps and cars alongside. Urgent calls cut in ahead of everything else.
+- **Multi-class races:** a quicker class catching you is called as traffic to let through, not a fight for
+  position, and a slower class ahead as traffic to clear.
+- **What a pit stop costs:** SimCoach times your race pit stops, pit lane included, remembers the number for
+  each track, and tells you when the gap behind makes the next stop free. Ask "how long is a pit stop?".
 - **Race starts and drills:** a grid reminder and a start review after turn one; focused corner drills on
   request.
 - **Setup help:** a setup briefing and a click-to-apply setup sheet at the start of each session: click a change to apply it in the sim, and
@@ -128,6 +133,22 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in 6.31
+
+- **Multi-class races:** when a quicker class closes in behind (a prototype behind your GT3, say), the Strategist says
+  so once and tells you it isn't your race; a slower class ahead is called as traffic. Works in LMU, rFactor 2, AMS2,
+  RaceRoom, iRacing and Assetto Corsa (with Custom Shaders Patch).
+- **What a pit stop costs:** SimCoach times each race pit stop, pit lane included, tells you the result at the pit exit
+  and remembers it for the track. When your pit window opens it tells you whether the gap behind makes the stop free.
+  Ask "how long is a pit stop?" at any time.
+- **AC EVO:** now has the spotter, race position, race length, flags, fuel tank size and engine temperatures. If "Car left"
+  and "Car right" come out reversed, tick AC EVO under the spotter's swap setting. Gaps, tyre wear and damage are not
+  available there yet.
+- **Penalties in F1 25:** the Engineer calls each new time penalty with the running total, drive-through and stop-go
+  penalties, and corner-cutting warnings.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
 ### What's new in 6.30
 
