@@ -1816,4 +1816,27 @@ for row in (("From the radio", "", "The cooler track means 0.5 PSI less build-up
             ("From the radio", "", "The pressures built 1 PSI more than we planned")):
     check(item(*row)[0] == "custom", f"only an observation: {row} (got {item(*row)})")
 
+# round forty-four
+for line_, want_ in (
+        ("Twenty laps in the dry, you'll need 62 litres plus a lap of margin.", [("fuel_load", "set", 62.0)]),
+        ("Twenty laps in the dry, you'll need 62 litres for the finish.", [("fuel_load", "set", 62.0)]),
+        ("Twenty laps in the dry, you should start with 62 litres for a lap in hand.", [("fuel_load", "set", 62.0)]),
+        ("Pack 62 litres, you should finish with 3 litres.", [("fuel_load", "set", 62.0)]),
+        ("Pack 62 litres, you'll have 5 litres left at the flag.", [("fuel_load", "set", 62.0)]),
+        ("Soften the front anti-roll bar two clicks and the rear one click to calm the car over kerbs.", [("arb_front", "delta", -2), ("arb_rear", "delta", -1)]),
+        ("Drop the front pressures 0.3 PSI and the rears 0.2 PSI to keep them in the window.", [("press_front", "delta", -0.3), ("press_rear", "delta", -0.2)]),
+        ("Start the cold pressures 0.3 PSI lower than last time because the hots ran 0.5 PSI higher than target.", [("press_all", "delta", -0.3)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+for row, want in (
+        (("Tyres", "Cold pressures", "0.3 psi lower than the baseline, hots were 0.5 psi higher than target"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Starting pressures", "0.4 psi higher than usual, pressures were 0.5 psi lower than target in the cold"), ("press_all", "delta", 0.4)),
+        (("Tyres", "Front pressures", "0.3 psi higher than the rears, the fronts ran 0.4 psi lower than target"), ("press_front", "delta", 0.3)),
+        (("Tyres", "Pressures", "Hots are 0.5 psi higher than target, drop 0.3 psi"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Pressures", "Fronts run 0.5 psi higher than the rears, drop 0.3 psi"), ("press_front", "delta", -0.3)),
+        (("Tyres", "Starting pressures", "The pressures ran 0.5 psi higher than target, so start 0.3 psi lower"), ("press_all", "delta", -0.3)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
 done()

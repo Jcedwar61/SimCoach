@@ -12467,7 +12467,7 @@ def _radio_steps(text):
                     # (the cue has to stand in the statement itself, not in its purpose: "you'll need 62 litres to finish")
                     or re.search(r"(?i)\b(?:finish\w*|left|burn\w*|us(?:e|ing)\s+(?:about\s+|around\s+|roughly\s+)?\d|in\s+hand"
                                  r"|at\s+the\s+(?:flag|end|finish)|cross\w*\s+the\s+line|margin|spare|see|feel|notice|find|be\s+able)\b",
-                                 re.split(r"(?i)\s+(?:to|so|which|with\s+a)\s+", chunk)[0])):
+                                 re.split(r"(?i)\s+(?:to|so|which|with\s+a)\s+|(?<=\d)\s*(?:litres?|liters?|kilos?|kg)\b", chunk)[0])):
                 continue                            # "... and expect to finish with 3 litres": a prediction, not a step
             if "," not in sep and re.match(r"(?i)(?:the\s+)?(?:fronts?|rears?|tc|abs|traction\s+control|brake\s+bias)\b|"
                                            + amt_w + r".*\bon\s+the\s+(?:front|rear)\b", chunk):
@@ -12484,9 +12484,11 @@ def _radio_steps(text):
                 elif done_w and says_w:
                     continue
                 elif done_w and re.match(r"(?i)(?:the\s+)?(?:fronts?|rears?)\s+(?:(?:anti-roll\s+bars?|arbs?|pressures?|ride\s+height)\s+)?"
-                                         r"(?:\d+(?:\.\d+)?|one|two|three|four|half|a)\b[^,;]{0,24}$", chunk.strip(" .!?")):
+                                         r"(?:\d+(?:\.\d+)?|one|two|three|four|half|a)\b[^,;]{0,24}$",
+                                         re.split(r"(?i)\s+(?:to|so|for|because|since|as)\s+", chunk.strip(" .!?"))[0]):
                     # "Soften the front anti-roll bar two clicks and the rear one click": the verb and the part carry over
-                    m_c = re.match(r"(?i)(?:the\s+)?(fronts?|rears?)\s+((?:anti-roll\s+bars?|arbs?|pressures?|ride\s+height)\s+)?(.*)$", chunk.strip(" .!?"))
+                    m_c = re.match(r"(?i)(?:the\s+)?(fronts?|rears?)\s+((?:anti-roll\s+bars?|arbs?|pressures?|ride\s+height)\s+)?(.*)$",
+                                   re.split(r"(?i)\s+(?:to|so|for|because|since|as)\s+", chunk.strip(" .!?"))[0])
                     m_v = re.match(r"(?i)\s*(drop|lower|reduce|decrease|raise|increase|soften|stiffen|trim|bump)\s+(?:the\s+)?(?:fronts?|rears?)\s+"
                                    r"((?:anti-roll\s+bars?|arbs?|pressures?|ride\s+height)\s+)?", parts[-1])
                     rest_c = m_c.group(3)
@@ -13349,9 +13351,14 @@ class SetupApplier:
                                    lead_p[:m_after.start()])
                 seen_t = re.match(r"\s+(?:than\s+(?:target|expected|ideal|planned|we\s+want\w*|we\s+planned|the\s+target)|build-?up|growth|gain|rise)\b", rest_p)
                 m_later = re.search(re_after, rest_p)
-                if (seen_v or seen_t or re.match(r"\s+than\b", rest_p)) and (m_later or re.search(
-                        r"\b(?:up|raise|add|bump|increase|down|drop|bleed|lower|reduce|decrease|remove)\s+(?:(?:by|them|it|the\s+\w+)\s+)?"
-                        r"\d(?:\.\d+)?" + rng + r"\s*psi", rest_p)):
+                re_seen_v = (r"\b(?:ran|were|was|are|is|came\s+in|peaked|rose|climbed|went|got|finished|sat|been|currently|ended\s+up|went\s+up"
+                             r"|(?:were|was|are|is|been)\s+running|gives?(?:\s+you)?|gained|built)\s+$")
+                re_seen_t = r"\s+(?:than\s+(?:target|expected|ideal|planned|we\s+want\w*|we\s+planned|the\s+target)|build-?up|growth|gain|rise)\b"
+                does_later = re.search(r"\b(?:up|raise|add|bump|increase|down|drop|bleed|lower|reduce|decrease|remove)\s+(?:(?:by|them|it|the\s+\w+)\s+)?"
+                                       r"\d(?:\.\d+)?" + rng + r"\s*psi", rest_p)
+                if m_later and (re.search(re_seen_v, rest_p[:m_later.start()]) or re.match(re_seen_t, rest_p[m_later.end():])):
+                    m_later = None                   # "0.3 psi lower than last time, hots ran 0.5 psi higher": the later one is what was seen
+                if (seen_v or seen_t or re.match(r"\s+than\b", rest_p)) and (m_later or does_later):
                     m_after, c_ins = m_later, c_low[m_after.end():]
                 elif seen_v or seen_t:
                     if not re.search(r"\d(?:\.\d+)?\s*psi", rest_p):
