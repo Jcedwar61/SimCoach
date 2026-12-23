@@ -1967,4 +1967,38 @@ for row, want in (
 
 check(item("Tyres", "Compound", "Track is dry but rain is coming: wets ready, start on slicks") == ("tyre_compound", "set", "slick"), "wets ready, start on slicks")
 
+# round forty-eight
+for line_, want_ in (
+        ("TC is too high and I'd lower it.", [("tc", "delta", -1)]),
+        ("The rear wing is too low and needs two more clicks.", [("rear_wing", "delta", 2)]),
+        ("TC is too high.", []),
+        ("The rears peaked at 28.0 PSI. Drop the rear pressures 0.4 PSI.", [("press_rear", "delta", -0.4)]),
+        ("Pressures were 28.1 PSI last stint. Drop them 0.4 PSI.", [("press_all", "delta", -0.4)]),
+        ("Set cold pressures to 26.5 PSI.", [("press_all", "set", 26.5)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+for row, want in (
+        (("Suspension", "Rake", "More rake: lower the front 1 mm"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "To cure the understeer, lower the front 1 mm"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "Just lower the front 1 mm"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "Less rake: raise the front 1 mm"), ("rake_mm", "delta", -1.0)),
+        (("Suspension", "Rake", "+1 mm, lower the front"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "+1 mm to lower the front"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "1 mm out of the front"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "Take 1 mm from the front"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "Lower the front 1 mm"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "+1 mm"), ("rake_mm", "delta", 1.0)),
+        (("Tyres", "Compound", "Dry start, wets later"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "Wet start, slicks at the stop"), ("tyre_compound", "set", "wet")),
+        (("Tyres", "Compound", "Light rain, slicks not wets"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "Damp track, inters not slicks"), ("tyre_compound", "set", "wet")),
+        (("Tyres", "Compound", "Track is dry, rain coming: wets"), ("tyre_compound", "set", "wet")),
+        (("Tyres", "Pressures", "The rears peaked at 28.0 psi, drop the rears 0.4 psi"), ("press_rear", "delta", -0.4)),
+        (("Tyres", "Pressures", "26.5 psi"), ("press_all", "set", 26.5)),
+        (("Tyres", "Pressures", "Baseline was 27.0 psi, set 26.5 psi"), ("press_all", "set", 26.5)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+check(item("Tyres", "Pressures", "Hots peaked at 28.1 psi")[0] == "custom", "a reading is not a target")
+
 done()
