@@ -782,6 +782,7 @@ class ACReader(Reader):
         self._cur_game = None
         self._proc_snap = None
         self.ccx, self._ccx_retry = None, 0.0
+        self.cspc, self._cspc_retry, self._cspc_seq, self._cspc_seen, self._cspc_ok = None, 0.0, None, 0.0, False
         self.cspw, self._cspw_retry = None, 0.0
         self._cspw_seq, self._cspw_seen, self._cspw_seg, self._cspw_hist = None, 0.0, None, deque(maxlen=240)
         self._cspw_ok = False
@@ -818,6 +819,10 @@ class ACReader(Reader):
         if getattr(self, "ccx", None) is not None:
             self.ccx.close()
             self.ccx = None
+        if getattr(self, "cspc", None) is not None:
+            self.cspc.close()
+            self.cspc = None
+        self._cspc_seq, self._cspc_ok = None, False
         self._cspw_seq, self._cspw_seen, self._cspw_seg, self._cspw_ok = None, 0.0, None, False
         self._cspw_hist.clear()
         if getattr(self, "cspw", None) is not None:
@@ -1058,23 +1063,61 @@ class ACReader(Reader):
                 others.append((x, y, z))
         fr.others = others
 
-    def _crewchief(self, fr, best_ms, last_ms):
-        """Other cars come from the CrewChiefEx AC app (apps/python/CrewChiefEx, on in Content Manager > Settings >
-        Assetto Corsa > Python apps): it shares every car's position 40 times a second as 'acpmf_crewchief'.
-        Layout from its shared_mem.py (pack 4): numVehicles @0, focusVehicle @4, vehicleInfo[128] @520, 228 bytes
-        each: driverName @4 (64B), carModel @68 (64B), lapCount @140, worldPosition @156, isCarInPit @172,
-        realtime position (0-based) @180, spline position @184, isConnected @188."""
+    def _csp_cars(self):
+        """Every car on track from SimCoach's own AC helper (the Lua app SimCoach installs with Custom Shaders Patch),
+        so the spotter and gaps need no other app. Local\\SimCoach.CSPCars.v1: version @0, seq @4 (odd mid-write),
+        count @8, focused car @12, then 64 of each: state @16 (1 connected, 2 in the pits), race position @272
+        (1-based), laps @528, spline @784, x @1040, y @1296, z @1552 (floats), driver names @1808 and car folder
+        names @4880 (48 bytes each). Returns (cars, focused car, names(k)) or None when it isn't running."""
+        now = time.monotonic()
+        w = self.cspc
+        if w is None:
+            if now < self._cspc_retry:
+                return None
+            self._cspc_retry = now + 5.0
+            w = self.cspc = SharedMem.open(CSP_CARS_MMF)
+            if w is None:
+                return None
+        raw = w[0:7952]
+        ver, seq, n, me = _U_4i(raw, 0)
+        if ver != 1 or seq & 1 or _i(w[0:8], 4) != seq or not 0 < n <= 64:
+            return None
+        if seq != self._cspc_seq:
+            self._cspc_seq, self._cspc_seen = seq, now
+        elif now - self._cspc_seen > 3.0:
+            return None                              # the game has gone: fall back, and stop calling stale cars
+        if not 0 <= me < n:
+            me = 0
+        cars = []
+        for k in range(n):
+            st = _i(raw, 16 + 4 * k)
+            if not st & 1:
+                continue
+            pos = (_f(raw, 1040 + 4 * k), _f(raw, 1296 + 4 * k), _f(raw, 1552 + 4 * k))
+            cars.append((k, pos, _i(raw, 528 + 4 * k) + _f(raw, 784 + 4 * k), _i(raw, 272 + 4 * k) - 1, st & 2, k))
+        if not self._cspc_ok:
+            self._cspc_ok = True
+            file_log(f"AC cars from SimCoach's own helper: connected ({len(cars)} cars)")
+        return cars, me, lambda k: (_cstr(raw, 1808 + 48 * k, 48), _cstr(raw, 4880 + 48 * k, 48))
+
+    def _ccx_cars(self):
+        """The same from the CrewChiefEx AC app (apps/python/CrewChiefEx, on in Content Manager > Settings > Assetto
+        Corsa > Python apps), for AC without Custom Shaders Patch: it shares every car's position 40 times a second
+        as 'acpmf_crewchief'. Layout from its shared_mem.py (pack 4): numVehicles @0, focusVehicle @4,
+        vehicleInfo[128] @520, 228 bytes each: driverName @4 (64B), carModel @68 (64B), lapCount @140,
+        worldPosition @156, isCarInPit @172, realtime position (0-based) @180, spline position @184,
+        isConnected @188."""
         now = time.monotonic()
         if self.ccx is None:
             if now < self._ccx_retry:
-                return
+                return None
             self._ccx_retry = now + 5.0
             self.ccx = SharedMem.open("Local\\acpmf_crewchief")
             if self.ccx is None:
-                return
+                return None
         n, me = _U_2i(self.ccx[0:8], 0)
         if not 0 < n <= 128 or not 0 <= me < n:
-            return
+            return None
         blk = self.ccx[520:520 + n * 228]
         cars = []
         for k in range(n):
@@ -1083,6 +1126,15 @@ class ACReader(Reader):
                 continue
             cars.append((k, _U_3f(blk, o + 156), _i(blk, o + 140) + _f(blk, o + 184),
                          _i(blk, o + 180), _i(blk, o + 172), o))
+        return cars, me, lambda o: (_cstr(blk, o + 4, 64), _cstr(blk, o + 68, 64))
+
+    def _crewchief(self, fr, best_ms, last_ms):
+        """Other cars: the spotter's positions and the gaps to the cars ahead and behind. From SimCoach's own helper
+        when Custom Shaders Patch is there, otherwise from the CrewChiefEx app if that's running."""
+        got = self._csp_cars() or self._ccx_cars()
+        if not got:
+            return
+        cars, me, names = got
         mine = next((c for c in cars if c[0] == me), None)
         if mine is None:
             return
@@ -1096,8 +1148,9 @@ class ACReader(Reader):
                     others_pos.append(cp)
                 if ddx <= 25.0 and ddz <= 25.0:
                     co = c[5]
-                    others_meta.append({"pos": cp, "name": _cstr(blk, co + 4, 64), "position": c[3] + 1 if c[3] >= 0 else 0,
-                                        "car": nice_name(_cstr(blk, co + 68, 64))})
+                    who = names(co)
+                    others_meta.append({"pos": cp, "name": who[0], "position": c[3] + 1 if c[3] >= 0 else 0,
+                                        "car": nice_name(who[1])})
         fr.others = others_pos
         if others_meta:
             fr.others_meta = others_meta
@@ -1111,8 +1164,8 @@ class ACReader(Reader):
             dist_m = dpct * tlen if 0 < dpct < 1 else math.hypot(ahead[1][0] - mx, ahead[1][2] - mz)
             if lap_s > 10 and 0 < dpct < 1:
                 fr.gap_ahead = dpct * lap_s
-            fr.car_ahead = {"name": _cstr(blk, ao + 4, 64), "position": ahead[3] + 1,
-                            "car": nice_name(_cstr(blk, ao + 68, 64)),
+            who = names(ao)
+            fr.car_ahead = {"name": who[0], "position": ahead[3] + 1, "car": nice_name(who[1]),
                             "distance_m": round(max(1.0, dist_m)), "gap_s": fr.gap_ahead}
         if behind is not None:
             bo = behind[5]
@@ -1120,8 +1173,8 @@ class ACReader(Reader):
             dist_m = dpct * tlen if 0 < dpct < 1 else math.hypot(behind[1][0] - mx, behind[1][2] - mz)
             if lap_s > 10 and 0 < dpct < 1:
                 fr.gap_behind = dpct * lap_s
-            fr.car_behind = {"name": _cstr(blk, bo + 4, 64), "position": behind[3] + 1,
-                             "car": nice_name(_cstr(blk, bo + 68, 64)),
+            who = names(bo)
+            fr.car_behind = {"name": who[0], "position": behind[3] + 1, "car": nice_name(who[1]),
                              "distance_m": round(max(1.0, dist_m)), "gap_s": fr.gap_behind}
 
 
@@ -1233,12 +1286,13 @@ def _span(m, a, n):
 
 
 CSP_WEATHER_MMF = "Local\\SimCoach.CSPWeather.v1"
+CSP_CARS_MMF = "Local\\SimCoach.CSPCars.v1"
 CSP_WEATHER_APP_DIR = "SimCoachWeather"
 CSP_WEATHER_MANIFEST = r"""[ABOUT]
 NAME = SimCoach Weather Link
 AUTHOR = SimCoach
-VERSION = 1.1
-DESCRIPTION = Shares the CSP / Pure weather with SimCoach and applies the setup changes you tick on SimCoach's setup sheet. Runs by itself.
+VERSION = 1.2
+DESCRIPTION = Shares the CSP / Pure weather and the other cars' positions with SimCoach, and applies the setup changes you tick on SimCoach's setup sheet. Runs by itself.
 
 [CORE]
 LAZY = NONE
@@ -1307,6 +1361,78 @@ local RESULT_LAYOUT = [[
   float after[16];
 ]]
 local cmdMem, resMem, lastSetupSeq, setupRetryAt, beat = nil, nil, 0, 0, 0
+
+-- Cars link: every car's place on track, for SimCoach's spotter and its gaps to the cars ahead and behind
+-- (SimCoach.CSPCars.v1). Positions every frame, names every two seconds.
+local CARS_MAX, TEXT_LEN = 64, 48
+local CARS_LAYOUT = [[
+  int32_t version;
+  int32_t seq;
+  int32_t count;
+  int32_t focus;
+  int32_t state[64];
+  int32_t place[64];
+  int32_t laps[64];
+  float spline[64];
+  float x[64];
+  float y[64];
+  float z[64];
+  uint8_t names[3072];
+  uint8_t cars[3072];
+]]
+local carsMem, carsRetryAt, carsSeq, namesAt, namesCount = nil, 0, 0, -1, -1
+
+local function putText(arr, slot, s)
+  s = tostring(s or '')
+  local base, n = slot * TEXT_LEN, math.min(#s, TEXT_LEN - 1)
+  for k = 1, n do arr[base + k - 1] = string.byte(s, k) end
+  arr[base + n] = 0
+end
+
+-- a car flag by name; a Custom Shaders Patch build that doesn't have it gives the fallback instead of an error
+local function carFlag(c, name, fallback)
+  local ok, v = pcall(function() return c[name] end)
+  if ok and v ~= nil then return v end
+  return fallback
+end
+
+local function carsLink(clock, sim)
+  if carsMem == nil then
+    if clock < carsRetryAt then return end
+    carsRetryAt = clock + 5
+    local ok, m = pcall(ac.writeMemoryMappedFile, 'SimCoach.CSPCars.v1', CARS_LAYOUT)
+    if not ok or m == nil then return end
+    carsMem = m
+  end
+  local n = math.max(0, math.min(math.floor(num(sim.carsCount, 0)), CARS_MAX))
+  local names = n ~= namesCount or clock >= namesAt
+  if carsSeq % 2 == 1 then carsSeq = carsSeq + 1 end
+  carsSeq = carsSeq + 1                        -- odd while writing, even once a full set is in
+  carsMem.seq = carsSeq
+  carsMem.version = 1
+  carsMem.count = n
+  carsMem.focus = math.floor(num(sim.focusedCar, 0))
+  for i = 0, n - 1 do
+    local c = ac.getCar(i)
+    local p = c and c.position
+    if c ~= nil and p ~= nil then
+      carsMem.state[i] = (carFlag(c, 'isConnected', true) and 1 or 0) + (carFlag(c, 'isInPit', false) and 2 or 0)
+      carsMem.place[i] = math.floor(num(c.racePosition, 0))
+      carsMem.laps[i] = math.floor(num(c.lapCount, 0))
+      carsMem.spline[i] = num(c.splinePosition, 0)
+      carsMem.x[i], carsMem.y[i], carsMem.z[i] = num(p.x, 0), num(p.y, 0), num(p.z, 0)
+      if names then
+        putText(carsMem.names, i, ac.getDriverName and ac.getDriverName(i) or '')
+        putText(carsMem.cars, i, ac.getCarID and ac.getCarID(i) or '')
+      end
+    else
+      carsMem.state[i] = 0
+    end
+  end
+  if names then namesAt, namesCount = clock + 2, n end
+  carsSeq = carsSeq + 1
+  carsMem.seq = carsSeq
+end
 -- kind -> the car's setup item (as in its setup file); 7 = rear wing and 19 = tyre compound are worked out below
 local SETUP_KINDS = { [1] = 'FUEL', [2] = 'PRESSURE_LF', [3] = 'PRESSURE_RF', [4] = 'PRESSURE_LR', [5] = 'PRESSURE_RR',
   [6] = 'FRONT_BIAS', [8] = 'ARB_FRONT', [9] = 'ARB_REAR', [10] = 'DAMP_BUMP_LF', [11] = 'DAMP_BUMP_RF',
@@ -1498,6 +1624,7 @@ function script.update(dt)
   seq = seq + 1
   mem.seq = seq
   pcall(setupLink, clock)
+  pcall(carsLink, clock, sim)
 end
 
 local NAMES = { [0] = 'Light thunderstorm', 'Thunderstorm', 'Heavy thunderstorm', 'Light drizzle', 'Drizzle',
@@ -10245,8 +10372,8 @@ class Crew:
             if f.others is not None:
                 self.say("spotter", "Spotter's up in the stand. I'll call cars alongside.", now)
             elif f.game == "AC":
-                self.say("spotter", "Spotter here, but the game isn't showing me the other cars. "
-                                    "Switch on the CrewChiefEx app in Content Manager and I'm on it.", now)
+                self.say("spotter", "Spotter here, but the game isn't showing me the other cars. I need Custom "
+                                    "Shaders Patch for that. If you've just installed it, restart the game.", now)
         if f.session != "race":
             self.chatter(random.choice(["engineer", "strategist"]), "start", fx, now, force=True)
 
@@ -16211,7 +16338,7 @@ class App:
         tb = ttk.Frame(rc, style="Card.TFrame")
         tb.pack(anchor="w", pady=(8, 0))
         ttk.Button(tb, text="Hear the crew", command=self.test_crew).pack(side="left")
-        ttk.Label(rc, text="Spotter works in AC (with the CrewChiefEx app on), ACC, LMU, rFactor 2, AMS2, RaceRoom "
+        ttk.Label(rc, text="Spotter works in AC (with Custom Shaders Patch), ACC, LMU, rFactor 2, AMS2, RaceRoom "
                            "and F1 25.",
                   style="Mut.TLabel", wraplength=480, justify="left").pack(anchor="w", pady=(4, 0))
 
