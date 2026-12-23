@@ -429,8 +429,8 @@ for row, want in (
         (("Suspension", "Rear ARB", "Soften 1 click"), ("arb_rear", "delta", -1)),
         (("Suspension", "Rear dampers", "-2 clicks"), ("dampers_rear", "delta", -2)),
         (("Suspension", "Rear ride height", "Lower 2 mm"), ("rake_mm", "delta", -2.0)),
-        (("Suspension", "Front ride height", "+2 mm"), ("rake_mm", "delta", 2.0)),
-        (("Aero", "Front ride height", "-2 mm"), ("rake_mm", "delta", -2.0)),
+        (("Suspension", "Ride height", "+2 mm"), ("rake_mm", "delta", 2.0)),
+        (("Aero", "Rear ride height", "-2 mm"), ("rake_mm", "delta", -2.0)),
         (("Electronics", "TC", "Drop 1 click"), ("tc", "delta", -1)),
         (("Electronics", "ABS", "1 click less"), ("abs", "delta", -1)),
         (("Electronics", "TC", "+1 click"), ("tc", "delta", 1)),
@@ -499,5 +499,52 @@ for row in (("Other", "Tyre wear", "Expect high rear wear, look after them"), ("
 check(sc.class_gap("RaceRoom", "BMW Alpina B6 GT3", "Radical SR9 AER")[0] == -1
       and sc.class_gap("RaceRoom", "BMW Alpina B6 GT3", "Radical SR3")[0] is None,
       "the Radical SR9 is a Le Mans prototype; the SR3 isn't ranked")
+
+# round six: the reason after the instruction never decides, and nothing is moved that wasn't asked for
+for row, want in (
+        (("Electronics", "TC", "1 click to reduce wheelspin"), ("tc", "delta", 1)),
+        (("Electronics", "ABS", "1 click, less front locking"), ("abs", "delta", 1)),
+        (("Aero", "Rear wing", "2 clicks to reduce oversteer"), ("rear_wing", "delta", 2)),
+        (("Aero", "Rear wing", "More top speed: drop 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "Pick up top speed with 1 click less"), ("rear_wing", "delta", -1)),
+        (("Suspension", "Rear ride height", "2 mm to reduce understeer"), ("rake_mm", "delta", 2.0)),
+        (("Suspension", "Front ARB", "Raise 1 click"), ("arb_front", "delta", 1)),
+        (("Suspension", "Front ARB", "1 click softer for the wet"), ("arb_front", "delta", -1)),
+        (("Suspension", "Front bump", "Reduce 2 clicks"), ("dampers_front", "delta", -2)),
+        (("Suspension", "Rear rebound", "Down 1 click"), ("dampers_rear", "delta", -1)),
+        (("Brakes", "Brake bias", "0.8 % forward, the rears are locking"), ("brake_bias_pct", "delta", 0.8)),
+        (("Brakes", "Brake bias", "1 % forward to stop the rears locking"), ("brake_bias_pct", "delta", 1.0)),
+        (("Brakes", "Brake bias", "+0.5 % (rears locking)"), ("brake_bias_pct", "delta", 0.5)),
+        (("Brakes", "Brake bias", "-1 % (more front rotation)"), ("brake_bias_pct", "delta", -1.0)),
+        (("Brakes", "Brake bias", "Move back 1 %"), ("brake_bias_pct", "delta", -1.0)),
+        (("Brakes", "Brake bias", "1 % to the rear"), ("brake_bias_pct", "delta", -1.0)),
+        (("Fuel", "Fuel load", "Reduce by 5 litres"), ("fuel_load", "delta", -5.0)),
+        (("Fuel", "Fuel load", "Take 5 litres out"), ("fuel_load", "delta", -5.0)),
+        (("Fuel", "Fuel load", "5 more litres"), ("fuel_load", "delta", 5.0)),
+        (("Fuel", "Fuel load", "An extra 5 litres"), ("fuel_load", "delta", 5.0)),
+        (("Fuel", "Fuel load", "Top up 5 litres"), ("fuel_load", "delta", 5.0)),
+        (("Fuel", "Fuel load", "Add 5 litres to make 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Tyres", "Pressures", "1-2 psi lower"), ("press_all", "delta", -1.0)),
+        (("Tyres", "Pressures", "Up 1 to 2 psi"), ("press_all", "delta", 1.0)),
+        (("Tyres", "Rear pressures", "Reduce by 1 psi, the rears are running hot"), ("press_rear", "delta", -1.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Suspension", "Front ride height", "Lower 2 mm"), ("From the radio", "", "Drop the front ride height 2 mm"),
+            ("Suspension", "Rear ride height", "68 mm"), ("Electronics", "TC", "Set TC to 5 to reduce wheelspin"),
+            ("Fuel", "Pit stop", "+30 litres at lap 15"), ("Strategy", "Fuel", "Add 30 litres at the stop")):
+    check(item(*row)[0] == "custom", f"setup item {row} is a note (got {item(*row)})")
+
+for row, want in (
+        (("From the radio", "", "Go up on top speed by trimming the rear wing 1 click"), ("rear_wing", "delta", -1)),
+        (("Other", "Tyres", "Wet weather tyres"), ("tyre_compound", "set", "wet")),
+        (("Tyres", "Set", "Fresh softs"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Cold pressures", "26.5"), ("press_all", "set", 26.5)),
+        (("Fuel", "Starting fuel", "Add 62 litres"), ("fuel_load", "set", 62.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
+check(item("Other", "Driving", "Stay on the inters until the line is dry")[0] == "custom", "driving advice isn't a tyre choice")
+check(item("Tyres", "Pressures", "Take 1 psi out") == ("press_all", "delta", -1.0) and item("Tyres", "Pressures", "-0.5") == ("press_all", "delta", -0.5)
+      and item("Tyres", "Pressures", "Up 0.5") == ("press_all", "delta", 0.5), "short pressure changes are changes")
 
 done()
