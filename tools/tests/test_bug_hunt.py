@@ -2056,4 +2056,19 @@ check(item("Tyres", "Starting pressures", "So they were at 28.3 psi last stint")
 check(item("Tyres", "Starting pressures", "So the rears were at 28.0 psi, drop 0.4 psi") == ("press_rear", "delta", -0.4), "the reading names the end")
 check(item("Tyres", "Pressures", "The rears peaked at 28.0 psi, drop all four 0.4 psi") == ("press_all", "delta", -0.4), "all four after a rear reading")
 
+# round fifty-one
+for row, want in (
+        (("Tyres", "Compound", "Wets with slicks on standby"), "wet"),
+        (("Tyres", "Compound", "Start on wets and keep slicks ready"), "wet"),
+        (("Tyres", "Compound", "Inters and slicks ready"), "wet"),
+        (("Tyres", "Compound", "Replace the wets with slicks"), "slick"),
+        (("Tyres", "Compound", "No wets and slicks"), "slick"),
+        (("Tyres", "Compound", "Rain coming, slicks and wets ready"), "slick"),
+        (("Tyres", "Compound", "Slicks and wets ready"), "slick"),
+):
+    check(item(*row) == ("tyre_compound", "set", want), f"setup item {row} -> {want} (got {item(*row)})")
+for ch in ("Lower the front approx. 1 mm", "Lower the front \u2013 1 mm", "Lower the front of the car 1 mm", "Lower the front approximately 1 mm"):
+    check(item("Suspension", "Rake", ch) == ("rake_mm", "delta", 1.0), f"rake {ch!r} (got {item('Suspension', 'Rake', ch)})")
+check([r for _st, r in steps_("Start on wets with slicks on standby.") if r[0] != "custom"] == [("tyre_compound", "set", "wet")], "spoken wets with slicks on standby")
+
 done()

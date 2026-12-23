@@ -13354,6 +13354,8 @@ class SetupApplier:
                     and re.search(r"\b(?:dry|drying|dries|rain\w*|damp|track|weather|line|surface|conditions?|wet)\b", now[0]):
                 now.insert(0, named_t[0])           # "Light rain, slicks", "Track is dry, rain coming: wets": the tyre, not the weather
             lead = (now or later or [c_low.split("(")[0]])[0]
+            if not re.search(r"^\s*(?:no|not)\b|\b(?:replace|swap|change|switch|instead)", lead):
+                lead = cut_t(lead)                  # "Wets with slicks on standby": wets
             if now and not re.search(r"wet|rain|inter|soft|medium|hard", lead):      # "Dry race, mediums": which dry tyre
                 lead = next((x for x in now[1:] if re.search(r"soft|medium|hard", x)), lead)
             if re.search(r"\b(?:wets?|rain|inters?|intermediates?)\b", lead) and "slick" not in lead and not (
@@ -13570,7 +13572,7 @@ class SetupApplier:
             less = cls._dir(c_low) < 0
             nose_w = r"(?:front|nose|splitter)(?:\s+ride\s+height|\s+end|\s+axle)?"
             nose_v = re.search(r"(?:^\s*(?:(?:just|slightly|then|and)\s+)?|[:,;]\s*(?:(?:just|then|and)\s+)?|\s[-\u2013\u2014]\s+)(lower|raise|drop|lift|increase|reduce|decrease)\s+(?:the\s+)?"
-                               + nose_w + r"(?:\s+(?:slightly|a\s+(?:touch|little|bit)))?\s*(?:$|by\b|(?:\s*[,:(~]|\s+-|\s*\b(?:about|around|roughly|approx\w*\.?|another|a\s+further|just|only|maybe|some|at\s+least)\b)*\s*[-+]?\d|for\b|to\b)", c_low)
+                               + nose_w + r"(?:\s+of\s+the\s+car)?(?:\s+(?:slightly|a\s+(?:touch|little|bit)))?\s*(?:$|by\b|(?:\s*[,:(~]|\s+[-\u2013\u2014]|\s*\b(?:about|around|roughly|approx(?:imately|\.|\b)|another|a\s+further|just|only|maybe|some|at\s+least)(?!\w))*\s*[-+]?\d|for\b|to\b)", c_low)
             if nose_v and not re.match(r"\s*(?:(?:just|slightly|then|and)\s+)?(?:lower|raise|drop|lift|increase|reduce|decrease)\b", c_low) \
                     and not re.search(r"\d", c_low[nose_v.start():]):
                 nose_v = None                        # "+1 mm, lower the front": how the rake is added, the amount is the rake's
