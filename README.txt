@@ -69,6 +69,30 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - AC EVO race end, setup sheet and spoken setup calls read as written (6.32):
+    * AC EVO race end: a timed race now ends on the chequered flag and gets its finish call; a lap
+      count the game fills in for a timed race can no longer end it early, and a race you left on
+      lap one no longer decides the next one.
+    * Setup sheet rows are read the way they are written: a row changes the setting it names; the
+      reason after an instruction ("... to reduce oversteer") never changes the direction, the
+      amount, the setting or which end of the car; "No change" rows change nothing. Fuel rows cope
+      with ranges, margins and fuel for a stop; pressure rows with hot targets, windows and
+      readings; plus more ways of writing brake duct, pit-stop, differential, anti-roll bar and rake
+      changes.
+    * Tyre choice: a row that describes the weather, keeps a second tyre ready, rules one out
+      ("Softs won't last, mediums") or lists stints picks the tyre you start on; "Slicks (medium)"
+      picks the medium.
+    * Spoken setup calls: a radio line with two instructions becomes two steps; reasons, predictions
+      and remarks ("good traction out of the chicane") are no longer applied as changes.
+    * Unticking a setup item: puts back exactly what was there before, keeps what the other ticked
+      items ask for, and in Assetto Corsa takes off only that item's change.
+    * Smaller fixes: the Assetto Corsa cars link no longer resets the spotter on a half-written
+      read; no microphone logs one line instead of one a second; quiet mode survives saving
+      settings; lap numbers in the analysis after 60 laps.
+    * Known limits: the tyre row is free text, and rare wordings that name two tyres without a clear
+      choice ("Soft / Medium", "Softs. Mediums are the backup") can pick the wrong one; check the
+      tick's badge. Spoken soft/medium/hard choices are not applied. "Single stop on lap 18" without
+      a stop count reads as no stop.
   - Multi-class calls, pit stop cost, AC EVO race data, F1 25 penalties (6.31):
     * Multi-class races: a quicker class closing in behind and slower-class traffic ahead are called.
     * Pit stops are timed (pit lane included) and remembered per track; the Strategist says when the gap
