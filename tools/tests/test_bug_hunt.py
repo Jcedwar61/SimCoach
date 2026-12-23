@@ -1769,4 +1769,51 @@ for line_, want_ in (
     got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
     check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
 
+# round forty-three
+for line_, want_ in (
+        ("Twenty laps in the dry, you'll need 62 litres to finish.", [("fuel_load", "set", 62.0)]),
+        ("Twenty laps in the dry, you'll need 62 litres with a lap of margin.", [("fuel_load", "set", 62.0)]),
+        ("Twenty laps, dry, aim to start on 62 litres.", [("fuel_load", "set", 62.0)]),
+        ("Copy Strategist, you'll want one click less rear wing to find time on the straights.", [("rear_wing", "delta", -1)]),
+        ("Copy Strategist, you should raise TC one click to use the kerbs with confidence.", [("tc", "delta", 1)]),
+        ("Copy Strategist, expect understeer in the fast stuff so soften the front anti-roll bar one click.", [("arb_front", "delta", -1)]),
+        ("Twenty laps in the dry, you'll use 2.9 litres a lap so pack 62 litres.", [("fuel_load", "set", 62.0)]),
+        ("Pack 62 litres and expect to finish with 3 litres.", [("fuel_load", "set", 62.0)]),
+        ("Pack 62 litres, you should finish with 3 litres.", [("fuel_load", "set", 62.0)]),
+        ("Pack 62 litres, you'll burn 58 litres over the distance.", [("fuel_load", "set", 62.0)]),
+        ("Soften the front anti-roll bar two clicks and the rear one click.", [("arb_front", "delta", -2), ("arb_rear", "delta", -1)]),
+        ("Soften the front anti-roll bar one click and the rear two.", [("arb_front", "delta", -1), ("arb_rear", "delta", -2)]),
+        ("Raise the front pressures 0.3 PSI and the rears 0.2 PSI.", [("press_front", "delta", 0.3), ("press_rear", "delta", 0.2)]),
+        ("Soften the front and rear anti-roll bars one click.", [("arb_both", "delta", -1)]),
+        ("Shift brake bias 0.5 percent rearward and expect less ABS.", [("brake_bias_pct", "delta", -0.5)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+for row, want in (
+        (("Tyres", "Pressures", "Hots are 0.5 psi higher than target, drop 0.3 psi"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Pressures", "Pressures rose 0.5 psi more than expected, drop 0.3 psi"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Pressures", "Currently 0.5 psi higher than target, drop 0.3 psi"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Pressures", "Wet track means 1 psi higher"), ("press_all", "delta", 1.0)),
+        (("Tyres", "Pressures", "Fronts were hot so 0.3 psi lower"), ("press_front", "delta", -0.3)),
+        (("Tyres", "Starting pressures", "Run 0.5 psi higher"), ("press_all", "delta", 0.5)),
+        (("Tyres", "Starting pressures", "They ran 0.5 psi higher, drop 0.3 psi"), ("press_all", "delta", -0.3)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Tyres", "Pressures", "They ran 0.5 psi higher than target"), ("From the radio", "", "The rears were 0.3 PSI down")):
+    check(item(*row)[0] == "custom", f"only an observation: {row} (got {item(*row)})")
+
+for row, want in (
+        (("Tyres", "Pressures", "0.3 psi lower, they ran 0.5 psi higher than target"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Starting pressures", "0.3 psi lower because they ran 0.5 psi higher than target"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Pressures", "Start running 0.3 psi lower"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Pressures", "They ran 0.5 psi higher than target, so set 26.5 psi cold"), ("press_all", "set", 26.5)),
+        (("Tyres", "Front pressures", "0.2 psi higher than the rears"), ("press_front", "delta", 0.2)),
+        (("Tyres", "Pressures", "Fronts run 0.5 psi higher than the rears, drop 0.3 psi"), ("press_front", "delta", -0.3)),
+        (("From the radio", "", "Go 0.3 PSI lower on cold pressures because the fronts were running 0.5 PSI higher"), ("press_all", "delta", -0.3)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("From the radio", "", "The cooler track means 0.5 PSI less build-up"), ("From the radio", "", "The heat gives you 0.5 PSI more growth"),
+            ("From the radio", "", "The pressures built 1 PSI more than we planned")):
+    check(item(*row)[0] == "custom", f"only an observation: {row} (got {item(*row)})")
+
 done()

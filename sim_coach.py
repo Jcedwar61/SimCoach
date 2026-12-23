@@ -12457,11 +12457,17 @@ def _radio_steps(text):
             # unless it carries an amount ("... and reduce TC one click")
             amt_w = r"(?:\d|\b(?:one|two|three|four|half|a)\s+(?:clicks?|notch|step|percent|psi|mm))"
             way_w = r"\b(?:stiffer|softer|up|down|higher|lower|more|less|forwards?|rearwards?)\b"
-            if not re.search(r"(?i)\b(?:pit|stop|box)\w*\b|\d{2}(?:\.\d+)?\s*psi\b", chunk) and (
+            says_p = re.match(r"(?i)(?:look\s+for|expect|that\s+leaves|which\s+leaves|leaving|aim|aiming|you\s+want|you\s+should|you'll|you\s+will)\b", chunk)
+            m_so = says_p and re.search(r"(?i)\bso\s+(?=(?:set|shift|move|run|drop|bump|soften|stiffen|raise|lower|open|close|trim|add|take|go|keep|pack"
+                                        r"|load|fill|start|reduce|increase|decrease|bring|put|bleed)\b)", chunk)
+            if m_so:
+                chunk = chunk[m_so.end():]           # "expect understeer so soften the front bar one click": the instruction
+            elif says_p and not re.search(r"(?i)\b(?:pit|stop|box)\w*\b|\d{2}(?:\.\d+)?\s*psi\b", chunk) and (
                     re.match(r"(?i)(?:look\s+for|expect|that\s+leaves|which\s+leaves|leaving)\b", chunk)
-                    or (re.match(r"(?i)(?:aim|aiming|you\s+want|you\s+should|you'll|you\s+will)\b", chunk)
-                        and re.search(r"(?i)\b(?:finish\w*|left|burn\w*|us(?:e|ing)|in\s+hand|at\s+the\s+(?:flag|end|finish)|cross\w*\s+the\s+line"
-                                      r"|margin|spare|aim\s+to|see|feel|notice|find|be\s+able)\b", chunk))):
+                    # (the cue has to stand in the statement itself, not in its purpose: "you'll need 62 litres to finish")
+                    or re.search(r"(?i)\b(?:finish\w*|left|burn\w*|us(?:e|ing)\s+(?:about\s+|around\s+|roughly\s+)?\d|in\s+hand"
+                                 r"|at\s+the\s+(?:flag|end|finish)|cross\w*\s+the\s+line|margin|spare|see|feel|notice|find|be\s+able)\b",
+                                 re.split(r"(?i)\s+(?:to|so|which|with\s+a)\s+", chunk)[0])):
                 continue                            # "... and expect to finish with 3 litres": a prediction, not a step
             if "," not in sep and re.match(r"(?i)(?:the\s+)?(?:fronts?|rears?|tc|abs|traction\s+control|brake\s+bias)\b|"
                                            + amt_w + r".*\bon\s+the\s+(?:front|rear)\b", chunk):
@@ -12477,6 +12483,18 @@ def _radio_steps(text):
                     parts.append(chunk)
                 elif done_w and says_w:
                     continue
+                elif done_w and re.match(r"(?i)(?:the\s+)?(?:fronts?|rears?)\s+(?:(?:anti-roll\s+bars?|arbs?|pressures?|ride\s+height)\s+)?"
+                                         r"(?:\d+(?:\.\d+)?|one|two|three|four|half|a)\b[^,;]{0,24}$", chunk.strip(" .!?")):
+                    # "Soften the front anti-roll bar two clicks and the rear one click": the verb and the part carry over
+                    m_c = re.match(r"(?i)(?:the\s+)?(fronts?|rears?)\s+((?:anti-roll\s+bars?|arbs?|pressures?|ride\s+height)\s+)?(.*)$", chunk.strip(" .!?"))
+                    m_v = re.match(r"(?i)\s*(drop|lower|reduce|decrease|raise|increase|soften|stiffen|trim|bump)\s+(?:the\s+)?(?:fronts?|rears?)\s+"
+                                   r"((?:anti-roll\s+bars?|arbs?|pressures?|ride\s+height)\s+)?", parts[-1])
+                    rest_c = m_c.group(3)
+                    if not re.search(r"(?i)clicks?|notch|steps?|psi|mm|millimet|percent|%", rest_c):
+                        unit_c = re.search(r"(?i)\b(clicks?|psi|mm|millimet\w*)\b", parts[-1])
+                        rest_c = (rest_c + " " + unit_c.group(1)) if unit_c else ""
+                    if m_v and rest_c:
+                        parts.append(f"{m_v.group(1)} the {m_c.group(1)} {m_c.group(2) or m_v.group(2) or ''}{rest_c}")
                 else:
                     parts[-1] += sep + chunk
             elif re.search(r"(?i)\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", parts[-1]) and re.match(r"(?i)(?:take|add|fill|fuel|put)\b", chunk) \
@@ -13323,20 +13341,30 @@ class SetupApplier:
                 m_after = None                       # "27 psi, 1 psi lower than usual": the 27 is the target;
                 #                                      "Drop 0.3 psi, they ran 0.5 psi higher": the first amount is the instruction
             re_after = r"(?<![\d.])(\d(?:\.\d+)?)" + rng + r"\s*psi\s+(lower|less|down|off|out|higher|more|up)\b"
-            if m_after and re.search(r"\b(?:ran|were|was|peak\w*|built|gained|(?:are|is)\s+running|means?|gives?(?:\s+you)?)\s+(?:\w+\s+){0,2}$",
-                                     lead_p[:m_after.start()]):
-                rest_p = lead_p[m_after.end():]      # "They ran 0.5 psi higher, drop 0.3 psi": what was seen, then what to do
-                if not re.search(r"\d(?:\.\d+)?\s*psi", rest_p):
-                    return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}
-                m_after = re.search(re_after, rest_p)
+            c_ins = c_low
+            if m_after:
+                rest_p = lead_p[m_after.end():]      # "Hots are 0.5 psi higher than target, drop 0.3 psi": what was seen, then what to do
+                seen_v = re.search(r"\b(?:ran|were|was|are|is|came\s+in|peaked|rose|climbed|went|got|finished|sat|been|currently|ended\s+up|went\s+up"
+                                   r"|(?:were|was|are|is|been)\s+running|gives?(?:\s+you)?|gained|built)\s+$",
+                                   lead_p[:m_after.start()])
+                seen_t = re.match(r"\s+(?:than\s+(?:target|expected|ideal|planned|we\s+want\w*|we\s+planned|the\s+target)|build-?up|growth|gain|rise)\b", rest_p)
+                m_later = re.search(re_after, rest_p)
+                if (seen_v or seen_t or re.match(r"\s+than\b", rest_p)) and (m_later or re.search(
+                        r"\b(?:up|raise|add|bump|increase|down|drop|bleed|lower|reduce|decrease|remove)\s+(?:(?:by|them|it|the\s+\w+)\s+)?"
+                        r"\d(?:\.\d+)?" + rng + r"\s*psi", rest_p)):
+                    m_after, c_ins = m_later, c_low[m_after.end():]
+                elif seen_v or seen_t:
+                    if not re.search(r"\d(?:\.\d+)?\s*psi", rest_p):
+                        return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}   # only what was seen
+                    m_after = None
             if m_after and not m_rng:                # "1 psi lower"
                 d = float(m_after.group(1)) * (-1 if m_after.group(2) in ("lower", "less", "down", "off", "out") else 1)
                 return {"key": f"press_{scope}", "op": "delta", "val": d, "badge": f"{d:+.1f} PSI ✓"}
-            m_up = re.search(r"\b(?:up|raise|add|bump|increase)\s+(?:(?:by|them|it)\s+)?(\d+(?:\.\d+)?)" + rng + r"\s*psi", c_low)
+            m_up = re.search(r"\b(?:up|raise|add|bump|increase)\s+(?:(?:by|them|it)\s+)?(\d+(?:\.\d+)?)" + rng + r"\s*psi", c_ins)
             if m_up:
                 d = float(m_up.group(1))
                 return {"key": f"press_{scope}", "op": "delta", "val": d, "badge": f"{d:+.1f} PSI ✓"}
-            m_dn = re.search(r"\b(?:down|drop|bleed|lower|reduce|decrease|remove)\s+(?:(?:by|them|it)\s+)?(\d+(?:\.\d+)?)" + rng + r"\s*psi", c_low)
+            m_dn = re.search(r"\b(?:down|drop|bleed|lower|reduce|decrease|remove)\s+(?:(?:by|them|it)\s+)?(\d+(?:\.\d+)?)" + rng + r"\s*psi", c_ins)
             if m_dn:
                 d = -float(m_dn.group(1))
                 return {"key": f"press_{scope}", "op": "delta", "val": d, "badge": f"{d:+.1f} PSI ✓"}
