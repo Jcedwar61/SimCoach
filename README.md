@@ -19,7 +19,7 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.29)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.30)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -128,6 +128,16 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in 6.30
+
+- **Assetto Corsa spotter and gaps without CrewChiefEx:** with Custom Shaders Patch, the app SimCoach already installs into
+  Assetto Corsa now shares every car's position, so "Car left / Car right" and the gaps to the cars ahead and behind
+  work with nothing else to set up. Restart Assetto Corsa once after updating so it loads the new version.
+- **CrewChiefEx is still a fallback:** without Custom Shaders Patch, or if SimCoach's own app isn't running or can't be
+  read, SimCoach uses CrewChiefEx when it is switched on, exactly as before.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
 ### What's new in 6.29
 

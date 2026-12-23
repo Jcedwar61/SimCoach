@@ -66,6 +66,10 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Assetto Corsa spotter and gaps without CrewChiefEx (6.30):
+    * With Custom Shaders Patch, SimCoach's own in-game app shares every car's position: nothing to set up.
+      Restart Assetto Corsa once after updating.
+    * CrewChiefEx is still used as a fallback when Custom Shaders Patch or SimCoach's app isn't available.
   - Bug-fix release (6.29): a review of the whole app found and fixed about 70 problems.
     * Setup sheet: brake-bias direction, pressure ranges, hot-pressure targets, one-stop and no-refuel plans and
       "1-2 clicks" are applied correctly.

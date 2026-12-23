@@ -70,7 +70,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.29"
+APP_VERSION = "6.30"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -1131,7 +1131,18 @@ class ACReader(Reader):
     def _crewchief(self, fr, best_ms, last_ms):
         """Other cars: the spotter's positions and the gaps to the cars ahead and behind. From SimCoach's own helper
         when Custom Shaders Patch is there, otherwise from the CrewChiefEx app if that's running."""
-        got = self._csp_cars() or self._ccx_cars()
+        got = None
+        for source in (self._csp_cars, self._ccx_cars):
+            try:
+                got = source()
+            except Exception as e:               # one source misbehaving never takes the other down with it
+                if not getattr(self, "_cars_err", False):
+                    self._cars_err = True
+                    file_log(f"AC cars ({source.__name__}): {type(e).__name__}: {e}")
+                got = None
+            if got and any(c[0] == got[1] for c in got[0]):
+                break                            # usable: it has cars, and the driver's own is among them
+            got = None
         if not got:
             return
         cars, me, names = got

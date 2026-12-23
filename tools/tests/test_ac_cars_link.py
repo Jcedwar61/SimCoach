@@ -155,4 +155,30 @@ rd._crewchief(f, 140_000, 141_000)
 check(f.others is not None and len(f.others) == 1 and f.others_meta[0]["name"] == "Other",
       "without the helper, CrewChiefEx is still used when it's running")
 
+# the helper is there but unusable: CrewChiefEx takes over rather than the spotter going quiet
+bad = bytearray(block())
+struct.pack_into("<64i", bad, 16, *([0] * 64))             # every car reads as not connected
+rd.cspc, rd._cspc_retry, rd._cspc_seq = Mem(bytes(bad)), 0.0, None
+f = frame()
+rd._crewchief(f, 140_000, 141_000)
+check(f.others is not None and f.others_meta[0]["name"] == "Other", "a helper block without the driver's car falls back to CrewChiefEx")
+
+
+class Broken:
+    def __getitem__(self, key):
+        raise OSError("gone")
+
+    def close(self):
+        pass
+
+
+rd.cspc, rd._cspc_seq = Broken(), None
+f = frame()
+rd._crewchief(f, 140_000, 141_000)
+check(f.others is not None and f.others_meta[0]["name"] == "Other", "a helper block that can't be read falls back too")
+rd.ccx = Broken()
+f = frame()
+rd._crewchief(f, 140_000, 141_000)
+check(f.others is None, "with neither source usable there's no error, just no spotter data")
+
 done()
