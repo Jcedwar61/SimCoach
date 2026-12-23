@@ -2001,4 +2001,33 @@ for row, want in (
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 check(item("Tyres", "Pressures", "Hots peaked at 28.1 psi")[0] == "custom", "a reading is not a target")
 
+# round forty-nine
+for line_, want_ in (
+        ("Make sure your cold pressures are at 26.5 PSI.", [("press_all", "set", 26.5)]),
+        ("The rear anti-roll bar is too soft and I'd stiffen it two clicks.", [("arb_rear", "delta", 2)]),
+        ("The brake ducts are too closed and I'd open them one click.", [("brake_ducts", "delta", 1)]),
+        ("The rear anti-roll bar is too stiff so I'd soften it two clicks.", [("arb_rear", "delta", -2)]),
+        ("The front is too soft and I'd stiffen the front anti-roll bar one click.", [("arb_front", "delta", 1)]),
+        ("TC is too high and I'd lower it.", [("tc", "delta", -1)]),
+        ("Start with 62 litres and the brake ducts one click open.", [("fuel_load", "set", 62.0), ("brake_ducts", "delta", 1)]),
+        ("Pack 62 litres and TC up one click.", [("fuel_load", "set", 62.0), ("tc", "delta", 1)]),
+        ("Pack 62 litres with one more click of rear wing.", [("fuel_load", "set", 62.0), ("rear_wing", "delta", 1)]),
+        ("Pack 62 litres and a lap of margin.", [("fuel_load", "set", 62.0)]),
+        ("Pit on lap 15 and take 40 litres.", []),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+for row, want in (
+        (("Tyres", "Compound", "Light rain, slicks from the start"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "Dry start, wets later"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Cold pressures", "Make sure all four are at 26.5 psi"), ("press_all", "set", 26.5)),
+        (("Tyres", "Pressures", "The rears peaked at 28.0 psi, drop the rears 0.4 psi"), ("press_rear", "delta", -0.4)),
+        (("Suspension", "Rake", "Lower the front about 1 mm"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "Lower the front, 1 mm"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "More, lower the front"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "+1 mm, lower the front"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "More rake: lower the front 1 mm"), ("rake_mm", "delta", 1.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
 done()
