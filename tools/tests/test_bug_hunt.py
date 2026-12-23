@@ -1237,4 +1237,50 @@ for row in (("Fuel", "1 lap reserve", "3 litres"), ("Fuel", "Fuel - reserve", "3
             ("Suspension", "Front anti-roll bar", "Set to 5")):
     check(item(*row)[0] == "custom", f"nothing to change: {row} (got {item(*row)})")
 
+# round twenty-seven
+for row, want in (
+        (("Brakes", "Brake bias", "Move it to the rear for more rotation"), ("brake_bias_pct", "delta", -0.5)),
+        (("Brakes", "Brake bias", "A touch to the rear for more rotation"), ("brake_bias_pct", "delta", -0.5)),
+        (("Brakes", "Brake bias", "Move it to the front to reduce oversteer on entry"), ("brake_bias_pct", "delta", 0.5)),
+        (("Electronics", "TC", "For less wheelspin: add a click"), ("tc", "delta", 1)),
+        (("Electronics", "ABS", "Less rear slide: raise it a click"), ("abs", "delta", 1)),
+        (("Aero", "Rear wing", "Less understeer: more wing"), ("rear_wing", "delta", 1)),
+        (("Differential", "Preload", "More stability: lower it"), ("diff_preload", "delta", -1)),
+        (("Suspension", "Front anti-roll bar", "More front grip - softer"), ("arb_front", "delta", -1)),
+        (("Suspension", "Front anti-roll bar", "Lower temps expected, stiffer"), ("arb_front", "delta", 1)),
+        (("Brakes", "Brake bias", "More front grip - move it rearward"), ("brake_bias_pct", "delta", -0.5)),
+        (("Aero", "Rear wing", "The rear steps out at turn 3, add a click"), ("rear_wing", "delta", 1)),
+        (("Electronics", "TC", "Another click to reduce wheelspin"), ("tc", "delta", 1)),
+        (("Electronics", "ABS", "Another click to reduce lock-ups"), ("abs", "delta", 1)),
+        (("Electronics", "TC", "2 (down)"), ("tc", "delta", -2)),
+        (("Aero", "Rear wing", "Less wing: 2 clicks"), ("rear_wing", "delta", -2)),
+        (("Suspension", "Rear anti-roll bar", "Softer, worth 2 % more traction"), ("arb_rear", "delta", -1)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
+for row, want in (
+        (("Tyres", "Starting pressures", "-0.3 psi because the rear is loose"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Starting pressures", "+0.5 psi so the rear stays planted"), ("press_all", "delta", 0.5)),
+        (("Tyres", "Starting pressures", "Hot rears: drop 0.5 psi"), ("press_all", "delta", -0.5)),
+        (("Tyres", "Starting pressures", "-0.3 psi for the rears"), ("press_rear", "delta", -0.3)),
+        (("Tyres", "Starting pressures", "Drop the rears 0.3 psi"), ("press_rear", "delta", -0.3)),
+        (("Suspension", "Anti-roll bars", "Hot rears: stiffen the front 1 click"), ("arb_front", "delta", 1)),
+        (("Suspension", "Anti-roll bars", "Soften 1 click (rear)"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Anti-roll bars", "Soften the front and the rear 1 click"), ("arb_both", "delta", -1)),
+        (("Suspension", "Anti-roll bars", "Front softer for more grip, rear as is"), ("arb_front", "delta", -1)),
+        (("Suspension", "Anti-roll bars", "Keep the fronts, soften the rear 1 click"), ("arb_rear", "delta", -1)),
+        (("Other", "Balance", "Rear anti-roll bar - soften 1 click"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Balance", "Rear ARB \u2014 soften 1 click"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Dampers", "2 clicks softer (more front bite)"), ("dampers_both", "delta", -2)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
+check(item("Tyres", "Starting pressures", "26.5 psi (hot rears)") == ("press_all", "set", 26.5), "hot rears is a reason, not a hot pressure")
+check(item("Tyres", "Starting pressures", "0.2 psi higher \u2014 the rears run hot") == ("press_all", "delta", 0.2), "the rears run hot is a reason")
+check(item("Tyres", "Cold pressures", "26.5 psi (27.5 hot)")[0] == "custom" or item("Tyres", "Cold pressures", "26.5 psi (27.5 hot)") == ("press_all", "set", 26.5), "cold with hot target")
+check(item("Tyres", "Hot pressures", "27.5 psi")[0] == "custom", "a hot target is a note")
+check(item("Aero", "Rear wing", "Lower temps expected, increase it")[2] >= 0, "increase it after a reason")
+
+check(item("Tyres", "Target hot pressure", "27.4 psi by lap 3")[0] == "custom", "target hot pressure is a note")
+
 done()

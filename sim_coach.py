@@ -12680,7 +12680,7 @@ class SetupApplier:
     def _scope(cls, s_low: str, c_low: str, both_name: str = "both") -> str:
         if "both" in c_low or "all four" in c_low or ("front" in s_low and "rear" in s_low):
             return both_name
-        pair = r"\bfronts?\s*(?:and|&|/|\+)\s*rears?\b|\brears?\s*(?:and|&|/|\+)\s*fronts?\b"
+        pair = r"\bfronts?\s*(?:and|&|/|\+)\s*(?:the\s+)?rears?\b|\brears?\s*(?:and|&|/|\+)\s*(?:the\s+)?fronts?\b"
         if "front" not in s_low and "rear" not in s_low and re.search(pair, c_low):
             # "Soften 2 clicks front and rear" is both ends; "Soften the rear 1 click for front and rear balance" is the rear
             m_pair = re.search(pair, c_low)         # another front/rear word counts only in the pair's own clause
@@ -12700,6 +12700,22 @@ class SetupApplier:
             return "front"
         if "rear" in s_low:
             return "rear"
+        # the end comes from the instruction ("stiffen the front 1 click"), or from a plain "… for the rears" / "(rear)";
+        # an end that only appears in the reason ("-0.3 psi because the rear is loose") is not the target
+        lead_s = cls._lead(c_low)
+        m_end = re.search(r"(?:\b(?:for|on|at|to)\s+(?:the\s+)?|\(\s*)((?:front|rear)s?)(?:\s+(?:only|axle|bars?|tyres?|end|dampers?|arb))?\s*(?:$|[,;:.)])", c_low)
+        m_first = re.search(r"\b(?:front|rear)s?\s+\d", c_low)         # "Front 26.5, rear 25.5 psi": the first one named
+        m_head = re.match(r"\s*((?:\S+\s+){0,3}?(?:front|rear)\b[^:,;]{0,24}?)(?::|\s[-\u2013\u2014]\s)", c_low)     # "Rear anti-roll bar: soften 1 click"
+        if m_first and ("front" in lead_s or "rear" in lead_s):
+            c_low = c_low[m_first.start():]
+        elif "front" in lead_s or "rear" in lead_s:
+            c_low = lead_s
+        elif m_end:
+            c_low = m_end.group(1)
+        elif m_head and not re.search(r"\b(?:is|are|was|were|feels?|too|hot|cold|loose|slid\w*|lock\w*|wash\w*|steps?|snap\w*)\b", m_head.group(1)):
+            c_low = m_head.group(1)
+        else:
+            return both_name
         c_clean = re.sub(r"than\s+the\s+(?:front|rear)s?", "", c_low)
         pf, pr = c_clean.find("front"), c_clean.find("rear")
         if pf >= 0 and (pr < 0 or pf < pr):
@@ -12816,10 +12832,16 @@ class SetupApplier:
         own = [x for x, r in zip(pieces, marked) if not r]
 
         def pick(ps):
+            # the amount first; then what reads as something to do, the plainest first ("softer", "add a click",
+            # "stiffen it", "move it to the rear") ahead of a description of the car that happens to say more or less
+            ps_a = [x for x in ps if x.strip() != "back"]
             return next((x for x in ps if cls._RE_SETTING_AMOUNT.search(x)), None) \
                 or next((x for x in ps if cls._RE_AMOUNT.search(x) and says(x)), None) \
-                or next((x for x in ps if cls._RE_AMOUNT.search(x) or says(x)
-                         or re.search(r"\b(?:soften|stiffen|softer|stiffer|firmer|forwards?|rearwards?)\b", x)), None)
+                or next((x for x in ps if re.fullmatch(r"\s*\d+\s*", x)), None) \
+                or next((x for x in ps_a if cls._RE_PURE.match(x) or re.search(
+                    r"\b(?:a|another|one)\s+(?:more\s+)?click\b|\b(?:soften|stiffen|softer|stiffer|firmer|forwards?|rearwards?)\b"
+                    r"|\bto(?:wards?)?\s+the\s+(?:front|rear|back)\b|\b(?:increase|raise|lower|reduce|drop)\s+(?:it|them)\b", x)), None) \
+                or next((x for x in ps if cls._RE_AMOUNT.search(x) or says(x)), None)
         if len(pieces) > 1 and not marked[0] and cls._RE_PURE.match(pieces[0]) \
                 and not (pieces[0].strip() == "back" and len(toks) > 1 and toks[1].strip() == "to"):     # "Back to default: -2 clicks"
             lead = pieces[0]                        # "Softer, worth 2 % more traction"
@@ -12852,6 +12874,11 @@ class SetupApplier:
                 keep = [x for x in parts if says(x) or re.search(way, x) or not cls._RE_AMOUNT.search(x)]
                 if len(keep) < len(parts) and any(says(x) or re.search(way, x) for x in keep):
                     lead = ":".join(keep)
+                last = parts[-1]                    # "Less wheelspin: add a click", "More stability: lower it"
+                if len(parts) > 1 and not cls._RE_PURE.match(parts[0]) and len(last.split()) <= 4 and (
+                        cls._RE_PURE.match(last) or re.search(r"\b(?:a|another|one)\s+(?:more\s+)?click\b", last)
+                        or re.match(r"\s*(?:add|raise|lower|drop|reduce|increase|soften|stiffen|go|move|up|down|more|less|a touch)\b", last)):
+                    lead = last
             if k is not None:
                 # what follows the amount is the reason ("-1 click: more rotation at turn 3"); a heading before it stays
                 # only when the amount doesn't say which way itself ("Less rear wing: 2 clicks")
@@ -13092,7 +13119,8 @@ class SetupApplier:
                 m_d = None                          # the "-27.5" inside "26.5-27.5 psi" is the range, not a change
             verb_p = r"\b(up|raise|add|bump|increase|down|drop|bleed|lower|reduce|decrease|remove)\b[^\d(]{0,40}?(?<![\d.])\d(?:\.\d+)?\s*psi"
             m_hots = re.search(r"\bhots\b", c_low)   # "26.4 psi so the hots settle around 27.3 psi" still sets 26.4
-            hot_p = bool(re.search(r"\bhot\b", f"{s_low} {c_low}")) \
+            hot_p = bool(re.search(r"(?<!run )(?<!running )(?<!too )(?<!are )(?<! is )(?<! get )(?<!getting )\bhot\b"
+                                   r"(?!\s+(?:rears?|fronts?|tyres?|track|day|weather|conditions|laps?|race)\b)", f"{s_low} {c_low}")) \
                 or bool(m_hots and not re.search(r"\d{2}(?:\.\d+)?\s*psi", c_low[:m_hots.start()]))
             if hot_p and not m_d and not re.search(verb_p, c_low.split("(")[0]) \
                     and not re.search(r"\b(?:up|raise|add|bump|increase|down|drop|bleed|lower|reduce|decrease|remove|less|more)\b",
