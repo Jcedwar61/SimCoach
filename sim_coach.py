@@ -12453,7 +12453,10 @@ def _radio_steps(text):
         for sep, chunk in zip(toks[1::2], toks[2::2]):
             # "... to reduce wheelspin and increase traction": the second verb is still the reason, not a new step,
             # unless it carries an amount ("... and reduce TC one click")
-            if "," not in sep and re.match(r"(?i)(?:reduce|increase|decrease|bring|put|nudge|tighten|loosen|leave)\b", chunk) \
+            if re.search(r"(?i)\b(?:pit|stop|box)\b.*\blap\b", parts[-1]) and re.match(r"(?i)(?:take|add|fill|fuel|put)\b", chunk):
+                parts[-1] += sep + chunk            # "pit on lap 15 and take 40 litres": the stop's fuel, one step
+            elif "," not in sep and re.match(r"(?i)(?:reduce|increase|decrease|bring|put|nudge|tighten|loosen|leave)\b", chunk) \
+                    and not re.match(r"(?i)leave\b.*\b(?:alone|where\s+(?:it\s+is|they\s+are)|as\s+(?:it\s+is|they\s+are|is))\s*$", chunk.strip(" .!?")) \
                     and re.search(r"(?i)\bto\s+(?!the\b|a\b|\d)[a-z]+|\bso\b|\bbecause\b|\bfor\s+(?!the\s+(?:front|rear)s?\b|\d)[a-z]+", parts[-1]) \
                     and not re.search(r"(?i)\d|\b(?:one|two|three|four|half|an?\s+(?:extra\s+|more\s+)?(?:click|notch|step|touch|bit|couple|millimet\w*|percent)|another\s+(?:click|notch|step))\b",
                                       re.sub(r"(?i)\b(?:turns?|corners?|sectors?|laps?|stints?)\s+(?:\d+|one|two|three|four)"
@@ -12782,7 +12785,7 @@ class SetupApplier:
                           r"|stay as|same as (?:before|now)|keep (?:current|the same|this|that)|do(?:n'?t| not) (?:change|touch|adjust)"
                           r"|no (?:adjustment|changes)|stays? (?:where|put|the same)|maintain (?:current|this|the)|leave unchanged|untouched"
                           r"|(?:keep|hold) (?:the )?(?:current|existing)|(?:leave|keep|stay|hold) (?:at|on|with) (?:the )?(?:current|default|stock|baseline|standard)"
-                          r"|leave where|same as \w+|stick with|already (?:optimal|good|right)|current (?:setting|level|value) is (?:fine|good|ok))\b"
+                          r"|(?:leave|keep|hold) where|hold (?:it|them)(?! (?:up|down|back|off))|same as \w+|stick with|already (?:optimal|good|right)|current (?:setting|level|value) is (?:fine|good|ok))\b"
                           r"|^\s*(?:same|default|stock|standard|none|n/?a|hold|maintain|keep|ok|fine|-+)\s*[.!]?\s*$")
     # "Keep at 6 clicks", "Hold at 3": where it already is, not a change of that many
     _RE_STAY = re.compile(r"^\s*(?:please\s+)?(?:keep|hold|stay|stays|leave|maintain|remain|remains)\s+(?:it\s+|them\s+|this\s+)?(?:at|on)\s+\d")
@@ -12793,9 +12796,14 @@ class SetupApplier:
         plain = re.sub(r"\([^)]*\)?", " ", c_low)
         if cls._RE_STAY.search(plain):
             return True
-        if re.match(r"\s*(?:keep|leave|hold)\b[^,;:]*?\b(?:where\s+(?:it\s+is|they\s+are)|alone)\b(?!\s*(?:,|;|:|\s-\s|but|and|then))", plain) \
-                and not re.search(r"\d|\ba\s+click\b", plain):
-            return True                             # "Keep TC where it is to protect the rears": the reason changes nothing
+        m = re.match(r"\s*(?:keep|leave|hold)\b[^,;:]*?\b(?:where\s+(?:it\s+is|they\s+are)|alone)\b", plain)
+        if m and not re.search(r"\d|\ba\s+click\b", plain):
+            rest = plain[m.end():]                  # "Keep TC where it is to protect the rears": the reason changes nothing
+            if not re.match(r"\s*(?:,|;|:|\s[-\u2013]\s|but|and|then)", rest) or not re.search(
+                    r"\b(?:soft\w*|stiff\w*|firm\w*|rais\w+|lower\w*|higher|add|more|less|up|down|clicks?|notch\w*|forwards?|rearwards?|back"
+                    r"|drop|increase|reduce|decrease|open\w*|clos\w+|tight\w+|loos\w+|trim|bump|but|then|just|instead|unless|if|go|move|run"
+                    r"|set|take|put|bring|nudge|change|adjust|try)\b", rest):
+                return True                         # "Keep the bias where it is, the fronts are fine"
         m = cls._RE_SAME.search(plain)
         if m and not re.search(r"\d", plain):
             before = plain[:m.start()]              # "Lower a click to keep the same balance" does ask for something
@@ -13165,7 +13173,7 @@ class SetupApplier:
                              or re.search(r"\b(?:margin|reserve|spare|top\s+up|buffer)\b", c_low[:target_f.start() + 1])):
                 target_f = None                      # "with 3 litres spare", "set the reserve to 3 litres": the margin, not the tank
             if v < 10 and not target_f and re.search(r"\b(?:add\w*|extra|plus|more|another|remov\w*|take|drop\w*|reduc\w*|decreas\w*|increas\w*|rais\w*|lower\w*"
-                                    r"|less|fewer|minus|cut|trim|bump|margin|reserve|spare|top\s+up|short-?fill|safety|formation|sav\w+)\b", c_low):
+                                    r"|less|fewer|minus|cut|trim|bump|margin|reserve|spare|top\s+up|short-?fill|safety|formation|sav\w+\s+(?:about\s+|around\s+|roughly\s+|up\s+to\s+|another\s+)?\d[\d.]*)\b", c_low):
                 # a few litres in a row that talks about a change is not the whole tank: say nothing rather than drain it
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
             return {"key": "fuel_load", "op": "set", "val": v, "badge": f"{v:g} {u} ✓"}

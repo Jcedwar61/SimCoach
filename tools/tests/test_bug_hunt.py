@@ -1596,4 +1596,31 @@ for row, want in (
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 
+# round thirty-eight
+for line_, want_ in (
+        ("Pack 8 litres to save weight.", [("fuel_load", "set", 8.0)]),
+        ("Start with 60 litres, pit on lap 15 and take 40 litres.", [("fuel_load", "set", 60.0)]),
+        ("Start with 60 litres, pit on lap 15 and add 40 litres.", [("fuel_load", "set", 60.0)]),
+        ("Pit on lap 15 and take 40 litres.", []),
+        ("Raise the rear wing two clicks for stability and leave the front splitter alone.", [("rear_wing", "delta", 2)]),
+        ("Raise the rear wing two clicks to settle the rear and leave the front splitter alone.", [("rear_wing", "delta", 2)]),
+        ("Lower the rear wing one click for top speed and leave the front splitter where it is.", [("rear_wing", "delta", -1)]),
+        ("Raise TC one click to reduce wheelspin and increase traction.", [("tc", "delta", 1)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+for row, want in (
+        (("Fuel", "Starting fuel", "8 litres to save weight"), ("fuel_load", "set", 8.0)),
+        (("Fuel", "Starting fuel", "Only 8 litres to save weight"), ("fuel_load", "set", 8.0)),
+        (("Brakes", "Brake bias", "Keep where it is, then 0.5 % forward if the rears lock"), ("brake_bias_pct", "delta", 0.5)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Brakes", "Brake bias", "Keep where it is, the fronts are fine"), ("Brakes", "Brake bias", "Hold it, the fronts are fine"),
+            ("Brakes", "Brake bias", "Keep the bias where it is, the fronts are fine"), ("Brakes", "Brake bias", "Keep where it is - the rears are stable"),
+            ("Electronics", "TC", "Keep TC where it is, the rears are coping"), ("Suspension", "Rake", "Keep where it is, the rear is stable"),
+            ("Suspension", "Front anti-roll bar", "Hold where it is, the front is fine"),
+            ("Other", "Driving", "Lift and coast to save 2 litres")):
+    got = item(*row)
+    check(got[0] == "custom" or got[2] == 0, f"nothing to change: {row} (got {got})")
+
 done()
