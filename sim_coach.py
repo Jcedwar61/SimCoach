@@ -13376,7 +13376,7 @@ class SetupApplier:
             m_last = len(now) > 1 and re.search(choice_w, c_low) and re.match(pick_w + "$", now[-1])
             rej_w = (r"n't\b|\bnot\b|\boverheat|\bdegrad|\bwear|\b(?:drops?|falls?|go|goes)\s+off\b|\bonly\s+last|\btoo\b|\boff\s+the\s+pace\b|\bgrain|\bblister"
                      r"|\bwon'?t\b|\bnever\b|\bcannot\b|\bno\s+(?:good|use|longer|life|chance)\b|\buseless\b"
-                     r"|\b(?:no|zero|lose|loses|lost)\s+grip\b|\bhopeless\b")
+                     r"|\b(?:no|zero|lose|loses|lost)\s+grip\b(?!\s+(?:issues?|problems?|loss|drop|worr\w+|concerns?|troubles?|slowly)\b)|\bhopeless\b")
             if m_col and m_col.group(2) in set(re.findall(t_any, m_col.group(1))) and len(set(re.findall(t_any, m_col.group(1)))) > 1:
                 now = [m_col.group(2)]              # the choice between the two comes after the colon (not "Stint 1: softs, stint 2: mediums")
             else:
@@ -13736,6 +13736,9 @@ class SetupApplier:
         if (a_low == "electronics" or names_aid) and "click" not in c_low \
                 and re.search(r"\bto\s+(?:level\s+|position\s+|setting\s+)?\d", c_low.split("(")[0]):
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "raise to 4": a level to set
+        if a_low != "electronics" and not re.search(r"\b(?:tc|abs)\b|traction\s+control", text) \
+                and not cls._dir(c_low) and not re.search(r"\d|click|step|notch", c_low):
+            return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "overheating on traction": a reason
         if a_low == "electronics" or names_aid:
             lead = cls._lead(c_low)
             m = cls._RE_CLICKS.search(lead) or re.search(r"(?<![\d.])([+-]?\d+)", lead)

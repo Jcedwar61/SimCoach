@@ -2314,4 +2314,25 @@ for ch, want in (
 ):
     check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
 
+# round sixty-one
+for ch, want in (
+        ("Softs have no grip issues, mediums are slower", "slick"),
+        ("Softs have no grip problems, hards", "slick"),
+        ("Mediums have no grip issues, hards are slower", "medium"),
+        ("Softs lose grip slowly here, mediums are slower", "slick"),
+        ("Slicks have no grip in this, wets", "wet"),
+        ("Hards have no grip, mediums", "medium"),
+):
+    check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
+for line, want in (
+        ("The rears are overheating on traction, so drop rear cold pressures 0.3 PSI.", [("press_rear", "delta", -0.3)]),
+        ("You're losing the rear on traction, so lower diff preload one click.", [("diff_preload", "delta", -1)]),
+        ("Raise traction control one click.", [("tc", "delta", 1)]),
+        ("Lower TC two clicks.", [("tc", "delta", -2)]),
+):
+    got = [r for _st, r in steps_(line) if r[0] != "custom" and r[2] != 0]
+    check(got == want, f"spoken {line!r} -> {want} (got {got})")
+check(item("Electronics", "Traction control", "+1") == ("tc", "delta", 1), "TC row +1")
+check(item("Electronics", "Traction control", "Raise one click for the wet") == ("tc", "delta", 1), "TC row raise")
+
 done()
