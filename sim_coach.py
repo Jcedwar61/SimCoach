@@ -12446,12 +12446,20 @@ def _radio_steps(text):
     """A radio call split into the steps it asks for (when GPT gave no written list)."""
     steps = []
     for sent in re.split(r"(?<=[.!?])\s+", text or ""):
-        for part in re.split(r",\s+(?:and\s+)?|\s+and\s+(?=(?:set|shift|move|run|drop|bump|soften|stiffen|raise|lower|"
-                             r"open|close|trim|add|take|go|keep|pack|load|fill|target|bleed|start)\b"
-                             # (these also end a reason, "... to reduce wheelspin and increase traction": a step only with an amount)
-                             r"|(?:reduce|increase|decrease|bring|put|nudge|tighten|loosen)\b[^,;.]*?"
-                             r"(?:(?:\d|\b(?:one|two|three|four|half|a)\b)\s*(?:a\s+)?(?:clicks?|per\s?cent|%|psi|litres?|liters?|mm|millimet\w*"
-                             r"|notch\w*|steps?)\b|\bby\s+(?:\d|one|two|three|four|half)\b))", sent):
+        toks = re.split(r"(,\s+(?:and\s+)?|\s+and\s+(?=(?:set|shift|move|run|drop|bump|soften|stiffen|raise|lower|"
+                        r"open|close|trim|add|take|go|keep|pack|load|fill|target|bleed|start|reduce|increase|decrease|bring|put"
+                        r"|nudge|tighten|loosen|leave)\b))", sent)
+        parts = [toks[0]]
+        for sep, chunk in zip(toks[1::2], toks[2::2]):
+            # "... to reduce wheelspin and increase traction": the second verb is still the reason, not a new step,
+            # unless it carries an amount ("... and reduce TC one click")
+            if "," not in sep and re.match(r"(?i)(?:reduce|increase|decrease|bring|put|nudge|tighten|loosen|leave)\b", chunk) \
+                    and re.search(r"(?i)\bto\s+(?!the\b|a\b|\d)[a-z]+|\bso\b|\bbecause\b|\bfor\s+(?:more|less|better)\b", parts[-1]) \
+                    and not re.search(r"(?i)\d|\b(?:one|two|three|four|half|a\s+(?:click|notch|step|touch|bit|couple))\b", chunk):
+                parts[-1] += sep + chunk
+            else:
+                parts.append(chunk)
+        for part in parts:
             part = part.strip(" .!?")
             if len(part.split()) >= 2 and _RE_SETUP_WORD.search(part) and not re.match(r"(?i)(coach|copy|setup's|trust)\b", part):
                 steps.append(part[:1].upper() + part[1:])
@@ -12965,7 +12973,7 @@ class SetupApplier:
             s_low = s_low.replace("cooling", "ducts")       # "Brake cooling: open 1 click" is the ducts, not the bias
         s_low, c_low = (re.sub(r"\bshock(?: absorber)?s?\b", "dampers", x) for x in (s_low, c_low))
         for w_str, d_str in cls._WORD_NUMS:
-            c_low = re.sub(rf"(?<![-\w]){w_str}(?!\w)", d_str, c_low)        # not the "four" of "sixty-four"
+            c_low = re.sub(rf"(?<!\w)(?<!\w-){w_str}(?!\w)", d_str, c_low)        # not the "four" of "sixty-four"
 
         def fuel_range(m_r):
             # a small fuel amount given as a range is its upper end: "Add 2-3 litres" adds 3, it does not set the tank to 3
@@ -13034,6 +13042,12 @@ class SetupApplier:
             stop_frag = not s_low.strip() and re.search(
                 r"\b(?:stop|pit)\s+(?:on|around|at)\s+lap\b|^\s*(?:(?:then|for|taking|take|with)\s+)?(?:(?:\d+|new|fresh)\s+)*"
                 r"(?:tyres?|tires?|mediums?|softs?|hards?|slicks?|wets?|inters?)\s+and\s+\d", c_low)
+            first_amt = re.search(r"\d+(?:\.\d+)?" + unit_f, c_low)
+            if stop_frag and (re.search(r"\b(?:start\w*|pack|load|fill|fuel\s+to|go\s+with)\b", c_low[:first_amt.start()] if first_amt else "")
+                              or re.search(r"\bfor\s+the\s+start\b|\bto\s+start\b|\bfirst\s+stint\b|\bno[- ]stop\b", c_low)
+                              or (not re.search(r"\b(?:stop|pit)\s+(?:on|around|at)\s+lap\b", c_low)
+                                  and not re.match(r"\s*(?:then|for|taking|take|with)\b", c_low) and "at the stop" not in c_low)):
+                stop_frag = None                     # "Start with 60 litres and pit around lap 14", "Mediums and 60 litres for the start"
             if (names_f and not re.search(no_stop_f, s_low)) or (at_f and not starts_f and not re.search(no_stop_f, clause_f)) or stop_frag:
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}   # fuel for a stop, not the start
             num_f = r"(\d+(?:\.\d+)?)"
@@ -13131,7 +13145,11 @@ class SetupApplier:
             if not m:                                # "full tank", "enough for the race": no amount to set
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
             v = float(m.group(1))
-            if v < 10 and re.search(r"\b(?:add\w*|extra|plus|more|another|remov\w*|take|drop\w*|reduc\w*|decreas\w*|increas\w*|rais\w*|lower\w*"
+            n_f = re.escape(m.group(1))                 # the amount is named as the target: "drop to 8 litres", "8 litres, no margin"
+            target_f = re.search(r"\b(?:to|at|with|on)\s+" + n_f + unit_f + r"\b", c_low) or re.match(
+                r"\s*(?:(?:run|use|carry|load|fill|go\s+with|start\s+(?:with|on))\s+)?" + n_f + unit_f
+                + r"\b\s*(?:$|[(,:;-]|\b(?:plus|incl\w*|for|with|and)\b)", c_low)
+            if v < 10 and not target_f and re.search(r"\b(?:add\w*|extra|plus|more|another|remov\w*|take|drop\w*|reduc\w*|decreas\w*|increas\w*|rais\w*|lower\w*"
                                     r"|less|fewer|minus|cut|trim|bump|margin|reserve|spare|top\s+up|short-?fill|safety|formation)\b", c_low):
                 # a few litres in a row that talks about a change is not the whole tank: say nothing rather than drain it
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}

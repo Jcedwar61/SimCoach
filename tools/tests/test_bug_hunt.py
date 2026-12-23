@@ -1535,4 +1535,36 @@ for line_, n_ in (("Raise TC one click to reduce wheelspin and increase traction
     got_ = list(sc._radio_steps(line_))
     check(len(got_) == n_, f"{line_!r} is {n_} step(s) (got {got_})")
 
+# round thirty-six
+def steps_(line):
+    return [(st, item("From the radio", "", st)) for st in sc._radio_steps(line)]
+for line_, want_ in (
+        ("Reduce the rear wing two clicks and increase brake bias 0.4 percent to steady the rear under braking.",
+         [("rear_wing", "delta", -2), ("brake_bias_pct", "delta", 0.4)]),
+        ("Lower the rear wing one click and increase the rake 1.5 mm.", [("rear_wing", "delta", -1), ("rake_mm", "delta", 1.5)]),
+        ("Pack 62 litres and bring the pressures up 0.3 PSI.", [("fuel_load", "set", 62.0), ("press_all", "delta", 0.3)]),
+        ("Start with 64 litres and leave the pressures at 26.5 PSI cold.", [("fuel_load", "set", 64.0), ("press_all", "set", 26.5)]),
+        ("Raise TC one click to reduce wheelspin and increase traction.", [("tc", "delta", 1)]),
+        ("Raise TC one click to protect the rears and reduce traction loss.", [("tc", "delta", 1)]),
+        ("Increase the rear wing by one click and reduce traction control by one.", [("rear_wing", "delta", 1), ("tc", "delta", -1)]),
+        ("Start with 60 litres and pit around lap 14 for fresh mediums.", [("fuel_load", "set", 60.0)]),
+        ("Mediums and 60 litres for the start.", [("fuel_load", "set", 60.0)]),
+        ("Softs and 48 kilos for the first stint.", [("fuel_load", "set", 48.0)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom"]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+for row, want in (
+        (("Fuel", "Qualifying fuel", "Drop to 8 litres"), ("fuel_load", "set", 8.0)),
+        (("Fuel", "Qualifying fuel", "8 litres plus the out lap"), ("fuel_load", "set", 8.0)),
+        (("Fuel", "Starting fuel", "8 litres, no margin"), ("fuel_load", "set", 8.0)),
+        (("Fuel", "Starting fuel", "9.5 litres including 1 litre reserve"), ("fuel_load", "set", 9.5)),
+        (("Fuel", "Fuel load", "8 kg (5 laps + 1 lap reserve)"), ("fuel_load", "set", 8.0)),
+        (("Fuel", "Qualifying fuel", "Run 8 litres, less weight is lap time"), ("fuel_load", "set", 8.0)),
+        (("Aero", "Rear wing", "-two clicks"), ("rear_wing", "delta", -2)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("From the radio", "", "For four tyres and 25 litres"), ("From the radio", "", "then one stop on lap 15 for 30 litres"),
+            ("Fuel", "Starting fuel", "1 extra lap of fuel"), ("Fuel", "Starting fuel", "Sixty-two litres")):
+    check(item(*row)[0] == "custom", f"not a fuel load: {row} (got {item(*row)})")
+
 done()
