@@ -1392,4 +1392,29 @@ for row in (("Tyres", "Pressures", "27.5 psi once the tires are hot"), ("Tyres",
             ("Tyres", "Pressures", "27.5 psi once the slicks are hot"), ("Tyres", "Pressures", "27.5 psi once the tyres are hot")):
     check(item(*row)[0] == "custom", f"a hot target is a note: {row} (got {item(*row)})")
 
+# round thirty-one
+for row, want in (
+        (("Suspension", "Rake", "-1-2 mm"), ("rake_mm", "delta", -2.0)),
+        (("Suspension", "Rear ride height", "-2-3 mm"), ("rake_mm", "delta", -3.0)),
+        (("Suspension", "Rake", "+1-2 mm"), ("rake_mm", "delta", 2.0)),
+        (("Suspension", "Rake", "Raise 1-2 mm"), ("rake_mm", "delta", 2.0)),
+        (("Brakes", "Brake bias", "+0.5-1 %"), ("brake_bias_pct", "delta", 1.0)),
+        (("Fuel", "Fuel load", "Add 2-3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "Add 2 to 3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "Take out 2-3 litres"), ("fuel_load", "delta", -3.0)),
+        (("Fuel", "Fuel load", "Add 3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "- 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "- 3 litres"), ("fuel_load", "delta", -3.0)),
+        (("Brakes", "Brake cooling", "Open 1 click"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake cooling", "Close 1 click"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Cooling", "Open 1 click"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake bias", "+0.5 %"), ("brake_bias_pct", "delta", 0.5)),
+        (("Tyres", "Pressures", "Baseline - 0.3 psi for more grip"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Pressures", "Baseline - 0.3 psi (more grip)"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Pressures", "Raise pressures - 0.3 psi"), ("press_all", "delta", 0.3)),
+        (("Tyres", "Pressures", "Cold pressures - 0.3 psi higher"), ("press_all", "delta", 0.3)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
 done()

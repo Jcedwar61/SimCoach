@@ -12954,7 +12954,13 @@ class SetupApplier:
         # (not before a figure of 15 or more: "\u2013 62 litres" is the load, not 62 litres less)
         c_low = re.sub(r"(^\s*|[:(]\s*)[\u2013\u2014](?=\s*(?:\d|1[0-4])(?:\.\d+)?(?!\d))", r"\1-", c_low)
         c_low = re.sub(r"(^\s*|[:(]\s*)([+-])\s+(?=(?:\d|1[0-4])(?:\.\d+)?(?!\d))", r"\1\2", c_low)
-        c_low = re.sub(r"(\d)-(?=\d+(?:\.\d+)?\s*(?:mm|millimet))", r"\1 to ", c_low)        # "1-2 mm" is a range, not minus 2
+        # "1-2 mm" is a range, not minus 2; a sign in front of it covers both ends ("-1-2 mm" lowers, "+0.5-1 %" raises)
+        c_low = re.sub(r"([+-]?)(?<![\d.])(\d+(?:\.\d+)?)-(?=\d+(?:\.\d+)?\s*(?:mm|millimet|%|percent))", r"\1\2 to \1", c_low)
+        c_low = re.sub(r"^(\s*)-\s+(?=\d{2,}(?:\.\d+)?(?![\d.]|\s*(?:%|percent)))", r"\1", c_low)      # "- 62 litres": a list dash before a full value, not a minus
+        # a fuel amount given as a range is its upper end: "Add 2-3 litres" adds 3, it does not set the tank to 3
+        c_low = re.sub(r"(?<![\d.])\d+(?:\.\d+)?(?:[-\u2013]|\s+to\s+)(?=\d+(?:\.\d+)?\s*(?:litres?|liters?|kilos?|kg|l\b))", "", c_low)
+        if re.search(r"\bcooling\b", s_low) and "brake" in f"{a_low} {s_low}" and "duct" not in s_low:
+            s_low = s_low.replace("cooling", "ducts")       # "Brake cooling: open 1 click" is the ducts, not the bias
         s_low, c_low = (re.sub(r"\bshock(?: absorber)?s?\b", "dampers", x) for x in (s_low, c_low))
         for w_str, d_str in cls._WORD_NUMS:
             c_low = re.sub(rf"\b{w_str}\b", d_str, c_low)
@@ -13139,7 +13145,8 @@ class SetupApplier:
             m_d = re.search(r"(?<![\d.])([+-]\s*\d+(?:\.\d+)?)\s*psi", c_low)
             if m_d and m_d.group(1)[0] == "-" and m_d.group(1)[1:2] == " " and re.search(r"[a-z)]\s$", c_low[:m_d.start()]) \
                     and not (re.search(r"\b(?:baseline|current|default|stock|standard|value|setting|pressures?)\s$", c_low[:m_d.start()])
-                             and not cls._RE_MORE.search(c_low) and not re.search(r"\bbump\b", c_low)):
+                             and not re.search(cls._RE_MORE.pattern + r"|\bbump\b",
+                                               re.sub(r"\(.*|\b(?:for|to|because|so|as|since)\b.*", "", c_low))):
                 m_d = None                          # "Cold - 26.5 psi": a dash after a heading, not a minus
             if m_d and abs(float(m_d.group(1).replace(" ", ""))) >= 15:
                 m_d = None                          # nobody changes a tyre by 15 psi: "All 4 - 26.5 psi" is the value
