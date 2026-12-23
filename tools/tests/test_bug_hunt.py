@@ -2030,4 +2030,30 @@ for row, want in (
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 
+# round fifty
+for line_, want_ in (
+        ("Track temp was up so the rears peaked at 28.6 PSI, drop the rear colds 0.4 PSI.", [("press_rear", "delta", -0.4)]),
+        ("Make sure your cold pressures are at 26.5 PSI.", [("press_all", "set", 26.5)]),
+        ("The rear anti-roll bar is too soft and I'll stiffen it one click.", [("arb_rear", "delta", 1)]),
+        ("The rear anti-roll bar is too stiff so we'll soften it one click.", [("arb_rear", "delta", -1)]),
+        ("The brake ducts are too closed and I'm going to open them one click.", [("brake_ducts", "delta", 1)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+for row, want in (
+        (("Tyres", "Starting pressures", "Until now they were at 27.0 psi, go to 26.5 psi"), ("press_all", "set", 26.5)),
+        (("Tyres", "Starting pressures", "Lower them so they are at 26.5 psi"), ("press_all", "set", 26.5)),
+        (("Suspension", "Rake", "Lower the front (about 1 mm)"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "Lower the front - 1 mm"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "Lower the front at least 1 mm"), ("rake_mm", "delta", 1.0)),
+        (("Tyres", "Compound", "Rain coming, slicks and wets ready"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "Heavy rain, wets with slicks ready"), ("tyre_compound", "set", "wet")),
+        (("Tyres", "Compound", "Light rain, slicks from the start"), ("tyre_compound", "set", "slick")),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+check(item("Tyres", "Starting pressures", "So they were at 28.3 psi last stint")[0] == "custom", "a past reading after so")
+
+check(item("Tyres", "Starting pressures", "So the rears were at 28.0 psi, drop 0.4 psi") == ("press_rear", "delta", -0.4), "the reading names the end")
+check(item("Tyres", "Pressures", "The rears peaked at 28.0 psi, drop all four 0.4 psi") == ("press_all", "delta", -0.4), "all four after a rear reading")
+
 done()

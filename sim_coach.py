@@ -12552,8 +12552,8 @@ def _radio_steps(text):
         for part in parts:
             part = part.strip(" .!?")
             m_t = re.match(too_w, part)             # "The rear bar is too soft and I'd stiffen it two clicks": what to do, to what
-            m_c = m_t and re.search(r"(?i)\b(?:and|so)\s+(?:(?:i'd|i\s+would|you\s+should|we\s+should|we\s+need\s+to|you\s+need\s+to|you\s+could|i\s+want\s+to"
-                                    r"|i'd\s+like\s+to|let's)\s+)?(set|shift|move|run|drop|bump|soften|stiffen|raise|lower|open|close|trim|add|take|reduce|increase|decrease|bring|put|nudge|tighten|loosen|bleed|turn|dial)\s+(?:(it|them)\b|(?=the\s))(.*)$", part[m_t.end():])
+            m_c = m_t and re.search(r"(?i)\b(?:and|so)\s+(?:(?:i|we|you|let's)(?:'d|'ll|'m)?(?:\s+(?:would|should|could|can|will|need|want|think|reckon|going|like|to|you|we|i|i'd|we'd|you'd|suggest\s+you|just))*\s+)?"
+                                    r"(set|shift|move|run|drop|bump|soften|stiffen|raise|lower|open|close|trim|add|take|reduce|increase|decrease|bring|put|nudge|tighten|loosen|bleed|turn|dial)\s+(?:(it|them)\b|(?=the\s))(.*)$", part[m_t.end():])
             if m_c:
                 part = m_c.group(1) + (" the " + m_t.group(1).strip() if m_c.group(2) else "") + " " + m_c.group(3).strip()
             if re.match(too_w, part) and not re.search(r"(?i)\d|\b(?:one|two|three|half|a|another)\s+(?:more\s+|couple\s+of\s+|few\s+)?(?:click|notch|step|percent|psi|mm)|\bso\s+\w+|\b(?:"
@@ -13344,10 +13344,12 @@ class SetupApplier:
                       r"|(?:on|to)\s+(?:the\s+)?(?:wet|soft|medium|hard)\s*$)")
             # "inters not slicks": the tyre before the "not"
             now = [re.split(r"\s(?:not|rather\s+than|instead\s+of)\s+(?=(?:the\s+)?(?:wets?|inters?|slicks?|softs?|mediums?|hards?)\b)", x)[0] for x in now]
-            named_t = [y for y in now if re.search(tyre_w, y) and not re.search(
+            def cut_t(y):                           # "slicks and wets ready": the first is the one to fit
+                return re.split(r"(?<=s)\s+(?:and|with)\s+(?=(?:keep\s+|have\s+)?(?:the\s+)?(?:wets?|inters?|slicks?)\b)", y)[0]
+            named_t = [cut_t(y) for y in now if re.search(tyre_w, y) and not re.search(
                 r"\b(?:not|no|never|out|forget|avoid|unlikely|would|gamble|garage|only|risky|overheat\w*|ready|standby|reserve|handy|spare"
-                r"|later|after|stops?|stint|then|from|second|once|when)\b|n't", re.sub(      # ("slicks from the start" is the start tyre)
-                    r"\bfrom\s+(?:the\s+)?(?:start|off|green|lights|beginning|outset|lap\s+(?:1|one))\b|\b(?:first|opening)\s+stint\b|\bstint\s+(?:1|one)\b", " ", y))]
+                r"|later|after|stops?|stint|then|from|second|once|when)\b|n't", re.split(r"(?<=s)\s+(?:and|with)\s+(?=(?:keep\s+|have\s+)?(?:the\s+)?(?:wets?|inters?|slicks?)\b)", re.sub(      # ("slicks from the start" is the start tyre)
+                    r"\bfrom\s+(?:the\s+)?(?:start|off|green|lights|beginning|outset|lap\s+(?:1|one))\b|\b(?:first|opening)\s+stint\b|\bstint\s+(?:1|one)\b", " ", y))[0])]
             if named_t and now and not re.search(tyre_w, now[0]) \
                     and re.search(r"\b(?:dry|drying|dries|rain\w*|damp|track|weather|line|surface|conditions?|wet)\b", now[0]):
                 now.insert(0, named_t[0])           # "Light rain, slicks", "Track is dry, rain coming: wets": the tyre, not the weather
@@ -13370,10 +13372,13 @@ class SetupApplier:
             c_low = re.sub(r"\ball 4\b(?!\s*(?:by\s+)?[-+]?\s*\d)", "all four", c_low)     # "raise all four cold pressures 0.6 psi"
             m_read = re.search(r"\b(?:peak\w*|hit|reached|(?:only\s+)?got\s+to|were|was|(?:is|are)\s+(?:at|running(?:\s+at)?|sitting\s+at))\s+(?:at\s+|about\s+|around\s+)?"
                                r"\d{2}(?:\.\d+)?\s*psi\b(?:\s+(?:last|in\s+the\s+last)\s+(?:stint|run|race))?", c_low)
-            if m_read and not re.search(r"\b(?:set|start|run|target|aim)\b|\b(?:sure|ensure|check|confirm|until|so)\b[^,;:.]*$", c_low[:m_read.start()]):
+            if m_read and not re.search(r"\b(?:set|start|run|target|aim)\b" + (r"|\b(?:sure|ensure|check|confirm|until|so)\b[^,;:.]*$" if re.match(r"(?:is|are)\b", m_read.group(0)) else ""), c_low[:m_read.start()]):
                 if not re.search(r"\d(?:\.\d+)?\s*psi", c_low[:m_read.start()] + " " + c_low[m_read.end():]):
                     return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "The rears peaked at 28.0 psi": what was seen
-                c_low = c_low[:m_read.start()] + " " + c_low[m_read.end():]
+                read_scope = cls._scope(s_low, c_low, both_name="all")       # "So the rears were at 28.0 psi, drop 0.4 psi" is still the rears
+                c_low = c_low[:m_read.start()] + " " + re.sub(r"\ball 4\b(?=\s+(?:by\s+)?\d)", "all four", c_low[m_read.end():])
+                if read_scope in ("front", "rear") and not re.search(r"\b(?:fronts?|rears?|all|both)\b", c_low[m_read.start():]):
+                    s_low = f"{s_low} {read_scope}"
             scope = cls._scope(s_low, c_low, both_name="all")
             m_rng = re.search(r"(\d{2}(?:\.\d+)?)\s*(?:to|-|–)\s*(\d{2}(?:\.\d+)?)\s*psi", c_low)
             m_d = re.search(r"(?<![\d.])([+-]\s*\d+(?:\.\d+)?)\s*psi", c_low)
@@ -13565,7 +13570,7 @@ class SetupApplier:
             less = cls._dir(c_low) < 0
             nose_w = r"(?:front|nose|splitter)(?:\s+ride\s+height|\s+end|\s+axle)?"
             nose_v = re.search(r"(?:^\s*(?:(?:just|slightly|then|and)\s+)?|[:,;]\s*(?:(?:just|then|and)\s+)?|\s[-\u2013\u2014]\s+)(lower|raise|drop|lift|increase|reduce|decrease)\s+(?:the\s+)?"
-                               + nose_w + r"(?:\s+(?:slightly|a\s+(?:touch|little|bit)))?\s*(?:$|by\b|(?:(?:about|around|roughly|another|a\s+further)\s+|[,:(]\s*)?[-+]?\d|for\b|to\b)", c_low)
+                               + nose_w + r"(?:\s+(?:slightly|a\s+(?:touch|little|bit)))?\s*(?:$|by\b|(?:\s*[,:(~]|\s+-|\s*\b(?:about|around|roughly|approx\w*\.?|another|a\s+further|just|only|maybe|some|at\s+least)\b)*\s*[-+]?\d|for\b|to\b)", c_low)
             if nose_v and not re.match(r"\s*(?:(?:just|slightly|then|and)\s+)?(?:lower|raise|drop|lift|increase|reduce|decrease)\b", c_low) \
                     and not re.search(r"\d", c_low[nose_v.start():]):
                 nose_v = None                        # "+1 mm, lower the front": how the rake is added, the amount is the rake's
