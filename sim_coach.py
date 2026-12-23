@@ -12451,7 +12451,9 @@ def _radio_steps(text):
     # "TC is too high. Drop it one click.": one thought in two sentences
     text = re.sub(r"(?i)(\btoo\s+[\w-]+(?:\s+(?:for|on|in|at|over)\s+[^.,!?]{1,30})?)[.!]\s+(?=(?:so\s+)?(?:set|shift|move|run|drop|bump|soften|stiffen|raise|lower|open|close|trim|add|take|reduce|increase|decrease|bring|put|nudge|tighten|loosen|bleed|turn|dial)\s+(?:it|them|\d|one|two|three|half|a)\b)",
                   r"\1, ", text)
+    spans = []
     for sent in re.split(r"(?<=[.!?])\s+", text or ""):
+        n_0 = len(steps)
         toks = re.split(r"(?i)(,\s+(?:and\s+)?|\s+with\s+(?=hot\s+pressures\b)|\s+and\s+(?=(?:the\s+)?(?:fronts?|rears?|tc|abs|traction\s+control|brake\s+bias)\b"
                         r"|(?:\d+|one|two|three|four|half|a)\s+clicks?\s+\w+\s+on\s+the\b|aim\b|aiming\b|look\s+for\b|expect\b|you\s+want\b)"
                         r"|\s+and\s+(?=(?:set|shift|move|run|drop|bump|soften|stiffen|raise|lower|"
@@ -12577,7 +12579,64 @@ def _radio_steps(text):
                 continue                            # "TC is too high": what is wrong, not what to do
             if len(part.split()) >= 2 and _RE_SETUP_WORD.search(part) and not re.match(r"(?i)(coach|copy|setup's|trust)\b", part):
                 steps.append(part[:1].upper() + part[1:])
-    return steps[:12]
+        spans.append((sent, n_0, len(steps)))
+    return _one_tyre_step(steps, spans)[:12]
+
+
+_RE_TYRE_SAID = re.compile(r"(?i)\b(?:wets|inters|intermediates|slicks|softs|mediums|hards|full\s+wets?|(?:wet|rain|dry|slick|soft|medium|hard|intermediate)\s+(?:tyres?|tires?|compound|rubber))\b")
+
+
+def _one_tyre_step(steps, spans):
+    """A sentence that names tyres gives one tyre step, read as a whole ("Start on slicks, with wets ready" is slicks;
+    "Wets or slicks? Slicks." is slicks), next to whatever else it asks for ("... and 55 litres")."""
+    def is_tyre(x):
+        return SetupApplier.parse_item("From the radio", "", x)["key"] == "tyre_compound"
+    out, k = [], 0
+    while k < len(spans):
+        sent, a, b = spans[k]
+        if sent.rstrip().endswith("?") and k + 1 < len(spans) and _RE_TYRE_SAID.search(sent) and _RE_TYRE_SAID.search(spans[k + 1][0]):
+            sent, b = sent + " " + spans[k + 1][0], spans[k + 1][2]      # the question and its answer
+            k += 1
+        k += 1
+        own = steps[a:b]
+        if not _RE_TYRE_SAID.search(sent):
+            out += own
+            continue
+        toks = re.split(r"(?i)(,\s+(?:and\s+)?|;\s+|\s+and\s+|\s+with\s+|\s+plus\s+)", sent.strip(" .!?"))
+        said, at_stop = "", False
+        starts = bool(re.search(r"(?i)\bstart|\d\s*(?:litres?|liters?|kilos?|kg)\b|\bstint\b|\blap\s+\d|\bif\b|\bwhen\b", sent))
+        for n in range(0, len(toks), 2):
+            bit = toks[n]
+            if starts and re.search(r"(?i)\b(?:pit|box|stop)(?:ping|s)?\s+(?:once\s+|twice\s+)?(?:on|around|at|after|before|by|for|in)\b", bit):
+                at_stop = True                      # "pit around lap 20 for 35 litres and fresh mediums": what goes on at the stop
+            elif at_stop and n and "," in toks[n - 1] and not re.match(r"(?i)\s*(?:fresh|new|four|4|another)\b", bit):
+                at_stop = False
+            if at_stop:
+                continue
+            if re.match(r"(?i)\s*(?:coach|copy|setup's|trust)\b", bit) and not _RE_TYRE_SAID.search(bit):
+                continue
+            m_on = re.search(r"(?i)\b(?:on|for|with)\s+(?:the\s+|a\s+set\s+of\s+|fresh\s+|new\s+)*" + _RE_TYRE_SAID.pattern[4:] + r"\s*$", bit)
+            if _RE_TYRE_SAID.search(bit) and (
+                    (starts and re.search(r"(?i)\b(?:pit|box|stop)(?:ping|s)?\s+(?:once\s+|twice\s+)?(?:on|around|at|after|before|by|for|in)\b", bit))
+                    or (m_on and re.search(r"(?i)\b(?:drops?|is|are|was|were|feels?|goes|falls?|overheat\w*|wear\w*|degrad\w*|lasts?|builds?|expect|watch"
+                                           r"|look|manage|careful|easy|push\w*|brake|lift|traction|grip|pressures?|psi|target|laps?)\b", bit[:m_on.start()]))):
+                continue                            # tyres for the stop, or what the car does on them: not a tyre to fit now
+            if _RE_TYRE_SAID.search(bit):
+                # the tyre, without an amount for something else said in the same breath ("slicks at 26.5 PSI cold")
+                bit = re.sub(r"(?i)\s*\b(?:at|to|of|by)\s+(?:(?:cold|hot|starting|the|your|rear|front)\s+)*(?:pressures?\s+)?(?:(?:up|down|at|to|of|by)\s+)*"
+                             r"\d+(?:\.\d+)?\s*(?:psi|litres?|liters?|kilos?|kg|clicks?|percent|%|mm)\b(?:\s+(?:cold|hot|all\s+round|each|front|rear|of\s+fuel))*", "", bit)
+            elif re.search(r"\d", bit) or SetupApplier.parse_item("From the radio", "", bit)["key"] != "custom":
+                continue                            # another instruction ("... and 55 litres", "with the rear wing down one click")
+            said += (toks[n - 1] if said and n else "") + bit
+        roles = SetupApplier._tyre_roles(said.lower())[0] if said.strip() else []
+        own = [x for x in own if not is_tyre(x)]
+        told_not = any(x[1] in ("out", "later") for x in roles) and re.search(
+            r"(?i)^\s*(?:don'?t|do\s+not|no\b|not\b|never\s+mind|leave|forget|skip|take\b.*\boff\b)|\b(?:wets|inters|slicks)\s+off\b", said)
+        if (any(x[1] in ("chosen", "option") for x in roles) or told_not) and is_tyre(said):
+            said = said.strip(" ,;")
+            own = [said[:1].upper() + said[1:]] + own      # (a tyre that is only described, ruled out or for later changes nothing)
+        out += own
+    return out
 
 
 _RE_SETUP_WORD = re.compile(r"(?i)\b(wing|bias|pressures?|psi|bar|fuel|litres?|liters?|kilos?|kg|anti-roll|arb|preload|diff\w*|"
@@ -13166,6 +13225,9 @@ class SetupApplier:
         off), later (later in the race, kept ready, another session), cond (only if...), option (one of a list that
         is being asked about), ref (only measured against)."""
         c = re.sub(r"[\u2013\u2014]", " - ", c)
+        for full_w, short_w in (("do not", "don't"), ("does not", "doesn't"), ("will not", "won't"), ("would not", "wouldn't"), ("should not", "shouldn't"),
+                                ("is not", "isn't"), ("are not", "aren't"), ("can not", "can't"), ("cannot", "can't")):
+            c = re.sub(rf"\b{full_w}\b", short_w, c)
         c = re.sub(r"\bw/\s*", "with ", c)
         c = re.sub(r"\s(?:&|\+)\s(?!\d)", " and ", c)
         c = re.sub(r"[\s.!]+$", "", c)
@@ -13604,6 +13666,9 @@ class SetupApplier:
         other_area = a_low in ("suspension", "electronics", "brakes", "aero", "differential", "fuel", "strategy")
         names_tyres = bool(re.search(r"\b(?:slicks?|wets|inters?|intermediates?)\b|\bwet(?: weather)? (?:tyres?|tires?|compound|rubber|set)\b|\b(?:full|heavy) wets?\b",
                                      c_low))
+        if not names_tyres and not s_low.strip() and re.search(r"\b(?:softs|mediums|hards)\b|\b(?:soft|medium|hard|dry|rain)\s+(?:tyres?|tires?|compound|rubber|slicks?)\b", c_low) \
+                and not re.search(r"\b(?:pit|box|stop)(?:ping|s)?\s+(?:once\s+|twice\s+)?(?:on|around|at|after|before|by|for|in)\b|\d\s*(?:litres?|liters?|kg)\b", c_low):
+            names_tyres = True                      # spoken "Start on the mediums"
         if names_tyres and re.search(r"driv|\blines?\b|condition|weather|advice|notes?\b|kerb|technique|track|forecast", s_low):
             names_tyres = False                     # "Driving: stay on the inters until..." is advice, not a tyre choice
         if ("compound" in s_low and not other_area) or ((tyre_item or (names_tyres and not other_area)) and "psi" not in c_low and "pressure" not in text and "click" not in c_low and "bias" not in text):
