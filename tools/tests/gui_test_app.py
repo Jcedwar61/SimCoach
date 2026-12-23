@@ -378,6 +378,28 @@ def run():
                    or c.winfo_rootx() + c.winfo_width() > right
                    or c.winfo_x() + c.winfo_width() > c.master.winfo_width()]
             check(boxes and not cut, f"no Settings dropdown is cut off at {size} {cut}")
+
+            def texts(w):
+                for c in w.winfo_children():
+                    if c.winfo_class() in ("TLabel", "TButton", "TCheckbutton", "TRadiobutton") and c.winfo_ismapped():
+                        yield c
+                    yield from texts(c)
+            cut = set()
+            for tab in app.nb.tabs():
+                if app.nb.tab(tab, "state") != "hidden":
+                    app.nb.select(tab)
+                    pump(0.3)
+                    cut |= {str(c.cget("text"))[:40] for c in texts(root) if c.cget("text") and (
+                        c.winfo_reqwidth() > c.winfo_width() + 1 or c.winfo_reqheight() > c.winfo_height() + 1)}
+            check(not cut, f"no button or text is cut off on any tab at {size} {sorted(cut)}")
+            app.nb.select(app.tab_set)
+            pump(0.2)
+        box = boxes[0]
+        before = box.get()
+        box.event_generate("<MouseWheel>", delta=-120)
+        box.event_generate("<Button-5>")
+        pump(0.1)
+        check(box.get() == before, "scrolling over a dropdown doesn't change it")
     except Exception:
         import traceback
         traceback.print_exc()

@@ -2,6 +2,14 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.28
+* **One-click SimHub dashboard:** Settings has an **Install SimHub dashboard** button. It finds SimHub, copies the
+  plugin and dashboard in and offers to restart SimHub, so there's no PowerShell to run. It also offers newer versions
+  after a SimCoach update, and keeps a backup of a dashboard you edited.
+* **Scrolling Settings is safe:** the mouse wheel over a dropdown no longer changes its value.
+* **Small windows:** the Show everything / Simple view button stays in view, and long help texts wrap instead of
+  being cut off.
+
 ## What's new in 6.27
 * **Readable dropdown menus:** every dropdown in Settings is now wide enough for its longest option, including long
   headset and microphone names, and an open list is never narrower than its text.
