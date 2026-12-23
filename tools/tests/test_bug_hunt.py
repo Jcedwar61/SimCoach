@@ -1149,4 +1149,34 @@ for row in (("Suspension", "Rear anti-roll bar", "No change - a click softer mad
             ("Fuel", "Reserve", "3 litres"), ("Fuel", "Safety margin", "1 lap, about 3 litres"), ("Fuel", "Formation lap", "2 litres")):
     check(item(*row)[0] == "custom", f"nothing to change: {row} (got {item(*row)})")
 
+# round twenty-four
+for row, want in (
+        (("Fuel", "Fuel (incl. reserve)", "62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel + reserve", "62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel with 1 lap reserve", "62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel (race + formation lap)", "62 litres"), ("fuel_load", "set", 62.0)),
+        (("Electronics", "TC", "Dial back on the TC by 1 click"), ("tc", "delta", -1)),
+        (("Electronics", "TC", "Dial it back in the dry"), ("tc", "delta", -1)),
+        (("Aero", "Rear wing", "Dial it back on the straights, 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "Dial some wing back in: 1 click"), ("rear_wing", "delta", 1)),
+        (("Aero", "Rear wing", "Dial it back in 1 click"), ("rear_wing", "delta", 1)),
+        (("Suspension", "Rear anti-roll bar", "Same as the front, a click softer to help traction"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "Baseline, soften it a click"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "Baseline: softer by a click"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "Baseline, then a click softer"), ("arb_rear", "delta", -1)),
+        (("Electronics", "TC", "Same as practice, go up a click for the start"), ("tc", "delta", 1)),
+        (("Electronics", "TC", "Baseline, raise it a click"), ("tc", "delta", 1)),
+        (("Aero", "Rear wing", "Baseline, a click less for the straights"), ("rear_wing", "delta", -1)),
+        (("Suspension", "Anti-roll bars", "Front and rear roll is uneven, so stiffen the front 1 click"), ("arb_front", "delta", 1)),
+        (("Suspension", "Anti-roll bars", "Front and rear feel disconnected, stiffen the rear 1 click"), ("arb_rear", "delta", 1)),
+        (("Suspension", "Dampers", "Front and rear tyres overheat over the kerbs, soften the rear 2 clicks"), ("dampers_rear", "delta", -2)),
+        (("Suspension", "Anti-roll bars", "Soften front and rear 1 click to save the rear tyres"), ("arb_both", "delta", -1)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Fuel", "Reserve", "3 litres"), ("Fuel", "Fuel reserve", "3 litres"), ("Fuel", "Safety margin", "1 lap, about 3 litres"),
+            ("Electronics", "TC", "No change, a click more only if it rains"),
+            ("Suspension", "Rear anti-roll bar", "Leave it - a click softer if the rear starts to slide"),
+            ("Suspension", "Rear anti-roll bar", "No change - a click softer made the rear lazy in practice")):
+    check(item(*row)[0] == "custom", f"nothing to change: {row} (got {item(*row)})")
+
 done()
