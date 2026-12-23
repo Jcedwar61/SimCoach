@@ -860,4 +860,38 @@ for row in (("Fuel", "Fuel strategy", "1 stop"), ("Fuel", "Fuel saving", "Lift a
             ("Fuel", "Fuel load", "Add 30 litres on lap 20"), ("Fuel", "Fuel load", "40 litres at lap 20")):
     check(item(*row)[0] in ("custom", "pit_stops"), f"not a fuel load: {row} (got {item(*row)})")
 
+# round seventeen
+for row, want in (
+        (("Suspension", "Rear anti-roll bar", "Soften 1 click, allowing better rotation"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Front anti-roll bar", "+1 click, following the understeer you reported"), ("arb_front", "delta", 1)),
+        (("Suspension", "Rear dampers", "Soften 1 click, allowing the tyre to follow the kerbs"), ("dampers_rear", "delta", -1)),
+        (("Differential", "Preload", "-1 click, allowing more rotation"), ("diff_preload", "delta", -1)),
+        (("Electronics", "TC", "-1 click, allowing more slip on exit"), ("tc", "delta", -1)),
+        (("Electronics", "ABS", "+1 when following closely"), ("abs", "delta", 1)),
+        (("Aero", "Rear wing", "1 click reduction"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "-1 click for drag reduction"), ("rear_wing", "delta", -1)),
+        (("Electronics", "TC", "+1, it is difficult on cold tyres"), ("tc", "delta", 1)),
+        (("Electronics", "ABS", "+1, carbon discs are cold on lap 1"), ("abs", "delta", 1)),
+        (("Electronics", "TC", "+1 for low downforce trim"), ("tc", "delta", 1)),
+        (("Suspension", "Rear dampers", "-1 click to stop the rear bias to oversteer"), ("dampers_rear", "delta", -1)),
+        (("Aero", "Rear wing", "Take 3 steps out"), ("rear_wing", "delta", -3)),
+        (("Suspension", "Rear anti-roll bar", "Take 2 steps out of the rear bar"), ("arb_rear", "delta", -2)),
+        (("Aero", "Rear wing", "3 step change down"), ("rear_wing", "delta", -3)),
+        (("Suspension", "Rear anti-roll bar", "Softer, the rear at turn 3 steps out"), ("arb_rear", "delta", -1)),
+        (("Fuel", "Starting fuel", "18 laps at 3.2 litres a lap, so 58 litres"), ("fuel_load", "set", 58.0)),
+        (("Fuel", "Starting fuel", "18 laps x 3.2 litres: 58 litres"), ("fuel_load", "set", 58.0)),
+        (("Fuel", "Starting fuel", "3.2 litres x 18 laps, 58 litres"), ("fuel_load", "set", 58.0)),
+        (("Fuel", "Starting fuel", "20 laps times 2.9 litres plus 3 litres spare is 61 litres"), ("fuel_load", "set", 61.0)),
+        (("Fuel", "Starting fuel", "58 litres (20 laps x 2.9 litres)"), ("fuel_load", "set", 58.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
+for row, want in (
+        (("Electronics", "TC", "1 step reduction"), ("tc", "delta", -1)),
+        (("Brakes", "Brake bias", "1 % reduction"), ("brake_bias_pct", "delta", -1.0)),
+        (("Suspension", "Rear ride height", "2 mm reduction"), ("rake_mm", "delta", -2.0)),
+        (("Suspension", "Rear ride height", "+2 mm, allowing more rotation"), ("rake_mm", "delta", 2.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
 done()
