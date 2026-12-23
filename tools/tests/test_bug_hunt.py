@@ -1068,4 +1068,49 @@ check(item("Aero", "Rear wing", "Baseline +1 click") == ("rear_wing", "delta", 1
 check(item("Aero", "Rear wing", "Maintain the balance with -1 click") == ("rear_wing", "delta", -1), "maintain ... with -1 click is a change")
 check(item("Aero", "Rear wing", "Trim it, keep the same front") == ("rear_wing", "delta", -1), "trim it, keep the same front is a change")
 
+# round twenty-two
+for row, want in (
+        (("Suspension", "Anti-roll bars", "Soften the rear 1 click for front and rear balance"), ("arb_rear", "delta", -1)),
+        (("Suspension", "ARB", "Rear -1 click for a better front/rear balance"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Dampers", "Front +1 click, improves front/rear platform control"), ("dampers_front", "delta", 1)),
+        (("Tyres", "Cold pressures", "Rears -0.3 psi to even out front and rear temps"), ("press_rear", "delta", -0.3)),
+        (("From the radio", "", "Soften the rear anti-roll bar one click to balance front and rear grip"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Anti-roll bars", "Soften 2 clicks front and rear for the wet"), ("arb_both", "delta", -2)),
+        (("Fuel", "Starting fuel", "Add 62 litres including formation lap"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "Add 62 litres for safety"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "Add 62 litres, no more"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "Add 45 litres, more than enough for 15 laps"), ("fuel_load", "set", 45.0)),
+        (("Fuel", "Starting fuel", "Add another 20 litres"), ("fuel_load", "delta", 20.0)),
+        (("Brakes", "Brake ducts", "Less cooling needed so add 1 click of tape"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Add 1 click of tape - brakes are well off their window"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Brakes are off temperature so tape 1 click"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Close 1 click - take the tape route if still cold"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Opening down 1 click"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Remove 1 click of tape"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Take 1 click of tape off"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Remove tape: 1 click"), ("brake_ducts", "delta", 1)),
+        (("Electronics", "TC", "Dial the traction control back 1 click"), ("tc", "delta", -1)),
+        (("Aero", "Rear wing", "Dial the rear wing back 1 click"), ("rear_wing", "delta", -1)),
+        (("Differential", "Preload", "Dial preload back 1 click"), ("diff_preload", "delta", -1)),
+        (("Electronics", "TC", "Dial back the power-on oversteer with 1 click"), ("tc", "delta", 1)),
+        (("Electronics", "TC", "Dial back the traction-zone wheelspin with 1 click"), ("tc", "delta", 1)),
+        (("Aero", "Rear wing", "Dial back the fast-corner instability with 1 click"), ("rear_wing", "delta", 1)),
+        (("Electronics", "TC", "Dial back TC 1 click"), ("tc", "delta", -1)),
+        (("Aero", "Rear wing", "Dial back 1 click for the understeer"), ("rear_wing", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "Same as the front: softer"), ("arb_rear", "delta", -1)),
+        (("Electronics", "TC", "Same as practice, just a click more"), ("tc", "delta", 1)),
+        (("Brakes", "Brake bias", "Keep it stable, move rearward"), ("brake_bias_pct", "delta", -0.5)),
+        (("Tyres", "Starting pressures", "Target 27.0 psi hot: raise 0.5 psi"), ("press_all", "delta", 0.5)),
+        (("Tyres", "Starting pressures", "Hot pressures hit 28.1 psi - drop 0.4 psi"), ("press_all", "delta", -0.4)),
+        (("Electronics", "TC", "Bump it a notch"), ("tc", "delta", 1)),
+        (("Differential", "Preload", "Lower 10 newton metres"), ("diff_preload", "delta", -1)),
+        (("Differential", "Preload", "Lower 10 Nm"), ("diff_preload", "delta", -1)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Tyres", "Cold pressures", "Hots are at 28.2 psi"), ("From the radio", "", "The hots were peaking at 28.2 PSI"),
+            ("Aero", "Rear wing", "No change, top speed matters more")):
+    check(item(*row)[0] == "custom" or item(*row)[2] == 0, f"nothing to change: {row} (got {item(*row)})")
+
+check(item("Tyres", "Cold pressures", "26.4 PSI so the hots settle around 27.3 PSI") == ("press_all", "set", 26.4), "cold figure before the hots is the setting")
+
 done()
