@@ -547,4 +547,32 @@ check(item("Other", "Driving", "Stay on the inters until the line is dry")[0] ==
 check(item("Tyres", "Pressures", "Take 1 psi out") == ("press_all", "delta", -1.0) and item("Tyres", "Pressures", "-0.5") == ("press_all", "delta", -0.5)
       and item("Tyres", "Pressures", "Up 0.5") == ("press_all", "delta", 0.5), "short pressure changes are changes")
 
+# round seven: the instruction can come after a run-up, and a heading can carry the direction
+for row, want in (
+        (("From the radio", "", "I want you to drop the rear wing two clicks"), ("rear_wing", "delta", -2)),
+        (("Aero", "Rear wing", "On a dry track, drop 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "Less rear wing: 2 clicks"), ("rear_wing", "delta", -2)),
+        (("Aero", "Rear wing", "For more top speed, take 1 click off"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "At Monza, drop 2 clicks"), ("rear_wing", "delta", -2)),
+        (("Aero", "Rear wing", "Up to you"), ("rear_wing", "delta", 0)),
+        (("From the radio", "", "We need to move the brake bias one percent rearward"), ("brake_bias_pct", "delta", -1.0)),
+        (("Brakes", "Brake bias", "On entry, 1 % rearward"), ("brake_bias_pct", "delta", -1.0)),
+        (("Brakes", "Brake bias", "Rearward: 1 %"), ("brake_bias_pct", "delta", -1.0)),
+        (("Brakes", "Brake bias", "Shift 1 % to rearward"), ("brake_bias_pct", "delta", -1.0)),
+        (("Electronics", "TC", "Lower: 2 clicks"), ("tc", "delta", -2)),
+        (("Electronics", "TC", "Turn down 1"), ("tc", "delta", -1)),
+        (("Electronics", "TC", "Raise 1 level"), ("tc", "delta", 1)),
+        (("Tyres", "Hot pressures", "Running hot, drop 1 psi"), ("press_all", "delta", -1.0)),
+        (("Fuel", "Fuel load", "62 litres, no refuelling"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "62 litres, no pit stop needed"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "40 litres, add 30 at the stop"), ("fuel_load", "set", 40.0)),
+        (("From the radio", "", "Fill 62 litres with no refuelling"), ("fuel_load", "set", 62.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+check(item("Suspension", "Rear ride height", "Raise to 72 mm")[0] == "custom" and item("Electronics", "TC", "Level 5")[0] == "custom",
+      "a value to set isn't an amount to add")
+
+check(item("Other", "Start", "Full wets") == ("tyre_compound", "set", "wet") and item("Other", "Conditions", "Track is wet in sector 2")[0] == "custom"
+      and item("Other", "Lines", "Use the wet line")[0] == "custom", "a tyre choice under any heading; conditions and lines are notes")
+
 done()

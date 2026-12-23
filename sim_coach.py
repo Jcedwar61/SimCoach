@@ -12698,25 +12698,33 @@ class SetupApplier:
                           r"|decreas(?:e|ing|ed)|trim(?:ming|med)?|take\s+(?:\w+\s+)?off|off)\b")
     _RE_MORE = re.compile(r"\b(?:up|rais(?:e|ing|ed)|add(?:ing|ed)?|more|increas(?:e|ing|ed)|higher|extra|plus|crank(?:ing|ed)?)\b")
 
-    _RE_WHY = re.compile(r"\(|[,;\u2014]|\s[-\u2013]\s|\b(?:to(?!\s+(?:the\s+)?(?:rears?|fronts?|back)\b)|for|so|because|as|when|since|if|which|that|but)\s+(?=[a-z])")
+    _RE_WHY = re.compile(r"\(|[,;\u2014]|\s[-\u2013]\s|\b(?:to(?!\s+(?:the\s+)?(?:rear\w*|front\w*|back|forward\w*)\b)|for|so|because|as|when|since|if|which|that|but)\s+(?=[a-z])")
+
+    _RE_AMOUNT = re.compile(r"\d|\b(?:one|two|three|four|five|half|couple)\b")
 
     @classmethod
     def _lead(cls, c_low):
-        """The instruction itself: without the reason that follows it ("... to reduce oversteer", "(rears locking)")
-        or the heading before a colon ("More top speed: drop 1 click")."""
-        lead = cls._RE_WHY.split(c_low, maxsplit=1)[0]
-        if not lead.strip():
-            lead = c_low
+        """The instruction itself: without the reason after it ("... to reduce oversteer", ", the rears are locking"),
+        the run-up before it ("I want you to ...", "On a dry track, ...") or a heading that says nothing about the
+        change ("More top speed: drop 1 click")."""
+        def says(x):
+            return bool(cls._RE_MORE.search(x) or cls._RE_LESS.search(x))
+        pieces = [x for x in cls._RE_WHY.split(c_low) if x and x.strip()]
+        lead = next((x for x in pieces if cls._RE_AMOUNT.search(x)), None) \
+            or next((x for x in pieces if says(x)), None) or c_low
         if ":" in lead:
             parts = [x for x in lead.split(":") if x.strip()]
-            numbered = [x for x in parts if re.search(r"\d", x)]
-            lead = (numbered or parts or [lead])[-1]
+            numbered = [x for x in parts if cls._RE_AMOUNT.search(x)]
+            if numbered and (says(numbered[-1]) or re.search(r"forward|front|rear|back|soft|stiff|firm", numbered[-1])):
+                lead = numbered[-1]                 # the part after the heading says it all
         return lead
 
     @classmethod
     def _dir(cls, c_low):
         """+1 / -1 / 0: which way an instruction points. Only the instruction counts, never the reason, and of two
         direction words the one next to the amount wins ("pick up top speed with 1 click less" is less)."""
+        if re.search(r"\bup to (?:you|the driver)\b|\byour (?:call|choice)\b", c_low) and not re.search(r"\d", c_low):
+            return 0
         lead = cls._lead(c_low)
         words = [(m.start(), m.end(), 1) for m in cls._RE_MORE.finditer(lead)] \
             + [(m.start(), m.end(), -1) for m in cls._RE_LESS.finditer(lead)]
@@ -12750,8 +12758,9 @@ class SetupApplier:
             u = "kg" if ("kilo" in c_low or "kg" in c_low) else "L"
             lead_f = c_low.split("(")[0]
             unit_f = r"\s*(?:litres?|liters?|kilos?|kg|l\b)"
-            if re.search(r"\b(?:at the (?:pit ?)?stop|at lap \d|refuel\w*|pit ?stops?|splash)\b", f"{s_low} {lead_f}") \
-                    and not re.search(r"\b(?:no|\d)[- ]stop\b", lead_f):
+            clause_f = re.split(r",|;|\band\b|\bthen\b", lead_f, maxsplit=1)[0]     # the part with the first amount
+            if re.search(r"\b(?:at the (?:pit ?)?stop|at lap \d|refuel\w*|pit ?stops?|splash)\b", f"{s_low} {clause_f}") \
+                    and not re.search(r"\b(?:no|\d)[- ]stop\b|\bno (?:pit ?stops?|refuel\w*)|\bwithout\b", f"{s_low} {clause_f}"):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}   # fuel for a stop, not the start
             num_f = r"(\d+(?:\.\d+)?)"
             m_tot = re.search(r"\b(?:to make|for a total of|total(?:ling)? of|to reach|up to)\s*" + num_f + unit_f, lead_f)
@@ -12797,7 +12806,7 @@ class SetupApplier:
         other_area = a_low in ("suspension", "electronics", "brakes", "aero", "differential", "fuel", "strategy")
         names_tyres = bool(re.search(r"\b(?:slicks?|wets|inters?|intermediates?)\b|\bwet(?: weather)? (?:tyres?|tires?|compound|rubber|set)\b|\b(?:full|heavy) wets?\b",
                                      c_low))
-        if names_tyres and s_low.strip() and not re.search(r"tyre|tire|compound|rubber|\bset\b", s_low):
+        if names_tyres and re.search(r"driv|\blines?\b|condition|weather|advice|notes?\b|kerb|technique|track|forecast", s_low):
             names_tyres = False                     # "Driving: stay on the inters until..." is advice, not a tyre choice
         if ("compound" in s_low and not other_area) or ((tyre_item or (names_tyres and not other_area)) and "psi" not in c_low and "pressure" not in text and "click" not in c_low and "bias" not in text):
             lead = c_low.split("(")[0]
@@ -12902,7 +12911,8 @@ class SetupApplier:
             m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*(?:mm|millimetre)", c_low)
             where = f"{s_low} {cls._lead(c_low)}"
             if ("front" in where and "rear" not in where and not re.search(r"\brake\b", where)) \
-                    or (m and m.group(1)[0] not in "+-" and float(m.group(1)) >= 20 and not cls._dir(c_low)):
+                    or (m and m.group(1)[0] not in "+-" and float(m.group(1)) >= 20
+                        and (not cls._dir(c_low) or re.search(r"\bto\s+\d", c_low))):
                 # only the rear ride height is moved, and only by an amount: a front change or a height to set is a note
                 return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}
             less = cls._dir(c_low) < 0
@@ -12952,7 +12962,7 @@ class SetupApplier:
                 and re.search(r"\b(?:map|engine|mix|turbo|boost|ers|mgu|brake|pit limiter|lights?|wipers?)\b", f"{s_low} {c_low}"):
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # not TC or ABS
         if (a_low == "electronics" or names_aid) and re.search(r"\b(?:set|level|position|setting|switch|turn)\b", cls._lead(c_low)) \
-                and not re.search(r"click|(?<![\d.])[+-]\s*\d", cls._lead(c_low)):
+                and not re.search(r"click|(?<![\d.])[+-]\s*\d", cls._lead(c_low)) and not cls._dir(c_low):
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "set TC to 5": not a step count
         if a_low == "electronics" or names_aid:
             m = cls._RE_CLICKS.search(c_low) or re.search(r"(?<![\d.])([+-]?\d+)", c_low)
