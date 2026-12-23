@@ -1113,4 +1113,40 @@ for row in (("Tyres", "Cold pressures", "Hots are at 28.2 psi"), ("From the radi
 
 check(item("Tyres", "Cold pressures", "26.4 PSI so the hots settle around 27.3 PSI") == ("press_all", "set", 26.4), "cold figure before the hots is the setting")
 
+# round twenty-three
+for row, want in (
+        (("Aero", "Rear wing", "Dial some wing back in: 1 click"), ("rear_wing", "delta", 1)),
+        (("Electronics", "TC", "Dial some TC back in: 1 click"), ("tc", "delta", 1)),
+        (("Aero", "Rear wing", "Dial it back in 1 click"), ("rear_wing", "delta", 1)),
+        (("Aero", "Rear wing", "Dial the rear wing back 1 click"), ("rear_wing", "delta", -1)),
+        (("Brakes", "Brake ducts", "Take off 1 click of tape"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Take 1 click of tape out"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Remove 1 click of duct tape"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Remove 2 clicks of front tape"), ("brake_ducts", "delta", 2)),
+        (("Brakes", "Brake ducts", "Reduce tape by 1 click"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Tape: remove 1 click"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Less cooling needed so add 1 click of tape"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Close 1 click - take the tape route if still cold"), ("brake_ducts", "delta", -1)),
+        (("Suspension", "Anti-roll bars", "Soften front and rear 1 click to save the rear tyres"), ("arb_both", "delta", -1)),
+        (("Suspension", "Anti-roll bars", "Stiffen front and rear 1 click, front tyres are overheating"), ("arb_both", "delta", 1)),
+        (("Suspension", "Anti-roll bars", "Soften front and rear 1 click for rearward balance"), ("arb_both", "delta", -1)),
+        (("Tyres", "Cold pressures", "Front and rear down 0.2 psi (fronts peaked at 28.4)"), ("press_all", "delta", -0.2)),
+        (("Suspension", "Anti-roll bars", "Soften the rear 1 click for front and rear balance"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "Same as the front: softer"), ("arb_rear", "delta", -1)),
+        (("Electronics", "TC", "Same as practice, just a click more"), ("tc", "delta", 1)),
+        (("Electronics", "TC", "Bump it a notch"), ("tc", "delta", 1)),
+        (("Fuel", "Starting fuel", "Go up 5 litres"), ("fuel_load", "delta", 5.0)),
+        (("Fuel", "Fuel load", "Go down 4 litres"), ("fuel_load", "delta", -4.0)),
+        (("Fuel", "Starting fuel", "62 litres"), ("fuel_load", "set", 62.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Suspension", "Rear anti-roll bar", "No change - a click softer made the rear lazy in practice"),
+            ("Suspension", "Rear anti-roll bar", "No change, we already went a click stiffer"),
+            ("Electronics", "TC", "Leave as is - a click lower cost us traction"), ("Electronics", "TC", "Leave it alone, a click is too much"),
+            ("Brakes", "Brake bias", "No change, a click rearward locks the rears"),
+            ("Suspension", "Dampers", "Bump and rebound are fine"), ("Suspension", "Dampers", "Bump is fine"),
+            ("Suspension", "Dampers", "Standard bump and rebound"), ("Electronics", "TC", "Not a bit of change needed"),
+            ("Fuel", "Reserve", "3 litres"), ("Fuel", "Safety margin", "1 lap, about 3 litres"), ("Fuel", "Formation lap", "2 litres")):
+    check(item(*row)[0] == "custom", f"nothing to change: {row} (got {item(*row)})")
+
 done()

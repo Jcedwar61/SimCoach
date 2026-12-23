@@ -12683,8 +12683,11 @@ class SetupApplier:
         pair = r"\bfronts?\s*(?:and|&|/|\+)\s*rears?\b|\brears?\s*(?:and|&|/|\+)\s*fronts?\b"
         if "front" not in s_low and "rear" not in s_low and re.search(pair, c_low):
             # "Soften 2 clicks front and rear" is both ends; "Soften the rear 1 click for front and rear balance" is the rear
-            rest = re.sub(pair, " ", c_low)
-            if "front" not in rest and "rear" not in rest \
+            m_pair = re.search(pair, c_low)         # another front/rear word counts only in the pair's own clause
+            cuts = [x.start() for x in re.finditer(r"[,;(]|\s[-\u2013\u2014]\s|\s(?:to|for|so|because|as|since|over)\s", c_low)]
+            hi = min([x for x in cuts if x >= m_pair.end()], default=len(c_low))
+            rest = re.sub(pair, " ", c_low[:hi])    # (and an end named before it: "Rear -1 click for front/rear balance")
+            if not re.search(r"\b(?:fronts?|rears?)\b", rest) \
                     and not re.search(r"(?:" + pair + r")\s+(?:balance|grip|temps?|temperatures?|platform|pressures?|wear|stability)", c_low):
                 return both_name
             c_low = rest
@@ -12704,7 +12707,7 @@ class SetupApplier:
     # words that mean "less of it", whatever the setting
     # ("dial out the understeer" and "fewer lock-ups" are about the car: those words count only before an amount)
     _RE_LESS = re.compile(r"\b(?:fewer(?=\s+(?:clicks?|steps?|notch|mm|litres?|liters?|psi)\b)|(?<=click )fewer|(?<=clicks )fewer"
-                          r"|dial(?:ling|ing)?\s+(?:it\s+|(?:the\s+)?(?:(?!out\b|in\b|up\b)[a-z-]+\s+){1,3}?)?(?:back|down)"
+                          r"|dial(?:ling|ing)?\s+(?:it\s+|(?:the\s+)?(?:(?!out\b|in\b|up\b)[a-z-]+\s+){1,3}?)?(?:back|down)(?!\s+(?:in|up|on)\b)"
                           r"(?!\s+(?:the\s+|that\s+|some\s+|any\s+)?(?:(?!clicks?\b|by\b|for\b|to\b|with\b|and\b|as\b|because\b|since\b)[a-z-]+\s+){0,3}?"
                           r"(?:[a-z]+-)?(?:understeer|oversteer|push|wheelspin|lock|slid|snap|rotation|instab|slip|spin))"
                           r"|(?:dial(?:ling|ing)?\s+(?:it\s+)?out|back\s+(?:it\s+)?off)(?=\s+(?:by\s+)?(?:\d|a\s+click))|cut(?=\s+(?:it\s+)?(?:by\s+)?\d)|lower(?:ing|ed)?|drop(?:ping|ped)?|reduc(?:e|ing|ed)|remov(?:e|ing|ed)|less|minus|down"
@@ -12756,8 +12759,9 @@ class SetupApplier:
             after = plain[m.end():]                 # "Same as the front: softer", "Keep it stable, move rearward"
             if not (cls._RE_MORE.search(before) or cls._RE_LESS.search(before)
                     or re.search(r"soft|stiff|firm|forward|rearward|\ba click\b|\bopen|\bclos", before)
-                    or re.search(r"\ba click\b|\bsoften\b|\bstiffen\b|(?:[,:;]\s*|\bjust\s+|\bbut\s+|\bplus\s+)(?:(?:a|one|go|move|just)\s+)*"
-                                 r"(?:softer|stiffer|higher|lower|more|less|rearward|forward)\s*$", after)):
+                    or re.search(r"(?:[,:;]\s*|\s[-\u2013]\s+|\bjust\s+|\bbut\s+|\bplus\s+)(?:(?:a|one|go|move|just|click|up|down)\s+)*"
+                                 r"(?:softer|stiffer|higher|lower|more|less|rearward|forward|up|down|click|soften|stiffen)\s*$", after)
+                    or re.search(r"(?:[,:;]\s*|\s[-\u2013]\s+|\bjust\s+|\bbut\s+)(?:soften|stiffen)\s+(?:a|one)\s+click\s*$", after)):
                 return True
         # "No change - stay at 4 clicks", "More wing would cost top speed - no change": a clause that opens with it,
         # and no other clause that is an instruction ("Softer, do not adjust the rears" still softens)
@@ -12942,6 +12946,8 @@ class SetupApplier:
             starts_f = bool(re.search(r"\bstart", s_low) or re.search(r"\bat the start\b", clause_f))
             # the row is about a stop when its name says so, or the amount goes in at a stop or a lap; a starting load
             # that only mentions the plan ("45 litres with 1 pit stop") is still the starting load
+            if re.search(r"reserve|margin|formation|spare", s_low) and not re.search(r"load|start|race fuel|total|fuel to", s_low):
+                return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}     # "Reserve: 3 litres" is not the tank
             names_f = bool(re.search(r"stop|refuel|splash|\bpit\b", s_low)) and not re.search(r"\bstart", s_low)
             at_f = re.search(r"\b(?:at|in|during|for|on)\s+(?:the|your|each|every)\s+(?:(?:first|second|third|next|final|last|pit)\s+)*stops?\b(?!-free)"
                              r"|\bwhen\s+(?:you|we)\s+pit\b|\d\s*(?:litres?|liters?|kilos?|kg|l)?\s+(?:more\s+|extra\s+)?(?:at|on)\s+lap\s+\d+|^\s*(?:then\s+)?refuel|\brefuel(?:ling)?\s+(?:with\s+)?\d"
@@ -12961,7 +12967,7 @@ class SetupApplier:
             if one_amount and not m:
                 sep_f = (r"(?:^|[,:;]|\s[-\u2013]\s|\bso\b)\s*"
                          r"(?:(?:please|just|then|also|now|maybe|(?:we|you)\s+(?:should|can|could)|(?:(?:we|you|i)\s+)?(?:need|want|have)\s+to"
-                         r"|i'?d|i\s+would|let'?s|try)\s+)*")
+                         r"|i'?d|i\s+would|let'?s|try|go|bump\s+it|bring\s+it)\s+)*")
                 m2 = re.search(sep_f + r"(?:an?\s+)?(add|adding|remove|removing|take out|take off|taking out|extra|reduce|reducing|drop|dropping|lower"
                                r"|cut|cutting|top up|up|down|increase|raise|plus|minus)"
                               r"\s+(?:(?:the\s+)?fuel(?:\s+load)?\s+|it\s+)?(?:by\s+|another\s+|an?\s+extra\s+)?(?:about\s+|around\s+|roughly\s+)?" + num_f + unit_f, lead_f) \
@@ -13125,9 +13131,10 @@ class SetupApplier:
             lead_d = cls._lead(c_low)
             # which way: "close", "less cooling", tape; else "open"; else what it does to the brake temperatures
             # ("lower the temps" opens, "keep heat in" closes); else a plain "less" closes
-            tape_off = re.search(r"\b(?:remov\w*|less|peel\w*)\s+(?:the\s+|some\s+|a\s+bit\s+of\s+|\d+\s+\w+\s+of\s+)?tape\b"
-                                 r"|\btake\s+(?:\d+\s+\w+\s+of\s+|some\s+|the\s+)?tape\s+off|\d+\s+clicks?\s+of\s+tape\s+off"
-                                 r"|^\s*tape\s+off\b|\buntap", c_low)
+            tape_w = r"(?:(?:the|some|duct|front|rear)\s+){0,2}tape\b"
+            tape_off = re.search(r"\b(?:remov\w*|less|peel\w*|reduc\w*|pull\w*|drop|take\s+(?:off|out))\s+(?:a\s+bit\s+of\s+|\d+\s+\w+\s+of\s+)?" + tape_w
+                                 + r"|\btake\s+(?:\d+\s+\w+\s+of\s+)?" + tape_w + r"\s+(?:off|out)\b|\d+\s+clicks?\s+of\s+" + tape_w + r"\s+(?:off|out|removed)\b"
+                                 r"|^\s*tape\s+off\b|^\s*tape\s*[:,]\s*(?:remov\w*|less|\d+\s+clicks?\s+(?:less|off))|\buntap", c_low)
             if tape_off:
                 shut = False
             elif re.search(r"clos|less open|too open|(?:reduc\w*|decreas\w*|smaller|less)\s+(?:the\s+)?(?:duct\s+)?opening|\bopening\s+down\b|\btap(?:e|ing)\b"
@@ -13152,7 +13159,7 @@ class SetupApplier:
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}
         if cls._no_change(c_low) and not (re.search(r"\bwings?\b", text) or "downforce" in text or a_low == "aero"):
             return {"key": "custom", "op": "set", "val": change, "badge": "No change ✓"}
-        if not re.search(r"\d|click|soft|stiff|firm|forward|rear|front|back|open|clos|\b(?:max\w*|min\w*|on|high\w*|low\w*|half|couple|full\w*|prog\w*|lock\w*|tight\w*|loose\w*|aggressive|hard\w*|bump|lift|boost|notch\w*|steps?|touch|wind|crank|bit)\b", c_low) \
+        if not re.search(r"\d|click|soft|stiff|firm|forward|rear|front|back|open|clos|\b(?:max\w*|min\w*|on|high\w*|low\w*|half|couple|full\w*|prog\w*|lock\w*|tight\w*|loose\w*|aggressive|hard\w*|lift|boost|notch\w*|steps?|wind|crank)\b|\bbump\s+(?:it|up|tc|abs)\b|\ba\s+(?:touch|bit)\s*$", c_low) \
                 and not cls._RE_MORE.search(c_low) and not cls._RE_LESS.search(c_low) and a_low != "aero" \
                 and not re.search(r"\bwings?\b|downforce", text):
             # neither an amount nor a direction ("Stay", "Already optimal"): nothing to apply, so no default step
