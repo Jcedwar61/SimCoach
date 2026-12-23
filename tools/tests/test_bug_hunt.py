@@ -939,4 +939,46 @@ check(item("Tyres", "Compound", "Soft") == ("tyre_compound", "set", "slick"), "s
 
 check(item("Tyres", "Compound", "Track is drying so slicks") == ("tyre_compound", "set", "slick"), "slicks named after a reason")
 
+# round nineteen
+for row, want in (
+        (("Tyres", "Rear PSI", "Drop 0.4 psi"), ("press_rear", "delta", -0.4)),
+        (("Tyres", "Front PSI", "26.5 psi"), ("press_front", "set", 26.5)),
+        (("Brakes", "Brake ducts", "Lower brake temps: 1 click"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Cool the brakes down, 1 click"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Reduce by 1 click"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Reduce 1 click to keep heat in the brakes"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Reduce opening by 1 click"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "1 click less open"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Down 1 click, they're too open"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Open 1 click"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Close 2 clicks"), ("brake_ducts", "delta", -2)),
+        (("Aero", "Rear wing", "3 more clicks"), ("rear_wing", "delta", 3)),
+        (("Suspension", "Rear ride height", "3 more mm"), ("rake_mm", "delta", 3.0)),
+        (("Suspension", "Rear anti-roll bar", "2 more clicks"), ("arb_rear", "delta", 2)),
+        (("Electronics", "TC", "2 fewer clicks"), ("tc", "delta", -2)),
+        (("Aero", "Rear wing", "2 fewer clicks"), ("rear_wing", "delta", -2)),
+        (("Aero", "Rear wing", "Dial back 1 click"), ("rear_wing", "delta", -1)),
+        (("Electronics", "TC", "Cut 1 click"), ("tc", "delta", -1)),
+        (("Tyres", "Compound", "Ultrasoft"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "Semislicks"), ("tyre_compound", "set", "slick")),
+        (("Suspension", "Shocks", "+1 click"), ("dampers_both", "delta", 1)),
+        (("Aero", "Rear wing", "Keep at 6 clicks"), ("rear_wing", "delta", 0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Suspension", "Rear anti-roll bar", "Keep current"), ("Suspension", "Rear anti-roll bar", "Do not change"),
+            ("Suspension", "Rear anti-roll bar", "Same"), ("Suspension", "Rear anti-roll bar", "N/A"), ("Suspension", "Rear anti-roll bar", "-"),
+            ("Electronics", "TC", "Do not change"), ("Electronics", "ABS", "Default"), ("Brakes", "Brake bias", "Keep the same"),
+            ("Suspension", "Rear ride height", "Do not change"), ("Suspension", "Dampers", "Keep the same"),
+            ("Suspension", "Rear anti-roll bar", "Keep at 4 clicks"), ("Electronics", "TC", "Hold at 3 clicks"),
+            ("Brakes", "Brake ducts", "Keep at 3 clicks"), ("Differential", "Preload", "Keep at 6 clicks"),
+            ("From the radio", "", "The anti-roll bars stay where they are"), ("Fuel", "Fuel pressure", "+1 click"),
+            ("Fuel", "Starting fuel", "20 laps x 2.9 litres + 4 litres reserve"),
+            ("Fuel", "Fuel load", "20 laps at 2.9 litres a lap plus a 3 litre margin")):
+    check(item(*row)[0] == "custom", f"nothing to change: {row} (got {item(*row)})")
+check(item("Fuel", "Starting fuel", "18 laps at 3.2 litres a lap, so 58 litres") == ("fuel_load", "set", 58.0), "a fuel sum with its total")
+
+check(item("Brakes", "Brake ducts", "1 click less cooling") == ("brake_ducts", "delta", -1), "less cooling closes the ducts")
+check(item("Electronics", "TC", "Too much cut in turn 3, drop 1") == ("tc", "delta", -1), "TC cut is not a count")
+check(item("From the radio", "", "Soften the rear anti-roll bar for the wets")[0] != "tyre_compound", "soften is not a soft tyre")
+
 done()

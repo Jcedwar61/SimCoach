@@ -12694,7 +12694,7 @@ class SetupApplier:
 
     # "+2 clicks", "2 clicks", "1-2 clicks", "1 to 2 clicks" (a range reads as its first number, never as minus)
     # words that mean "less of it", whatever the setting
-    _RE_LESS = re.compile(r"\b(?:lower(?:ing|ed)?|drop(?:ping|ped)?|reduc(?:e|ing|ed)|remov(?:e|ing|ed)|less|minus|down"
+    _RE_LESS = re.compile(r"\b(?:fewer|dial(?:ling|ing)?\s+(?:it\s+)?(?:back|out|down)|back\s+(?:it\s+)?off|cut(?=\s+(?:it\s+)?(?:by\s+)?\d)|lower(?:ing|ed)?|drop(?:ping|ped)?|reduc(?:e|ing|ed)|remov(?:e|ing|ed)|less|minus|down"
                           r"|decreas(?:e|ing|ed)|trim(?:ming|med)?|take\s+(?:[\w.%]+\s+){0,5}(?:off|out)|off|reduction(?=\s+of\s+\d|:\s*\d)|(?<=of )reduction"
                           r"|(?<=click )reduction|(?<=clicks )reduction|(?<=step )reduction|(?<=steps )reduction|(?<=mm )reduction"
                           r"|(?<=% )reduction|(?<=psi )reduction)\b")
@@ -12723,13 +12723,17 @@ class SetupApplier:
                         r"|\b(?:drop(?:ping)?|lower(?:ing)?|rais(?:e|ing)|add(?:ing)?|remov(?:e|ing)|reduc(?:e|ing)|increas(?:e|ing)"
                         r"|decreas(?:e|ing)|trim(?:ming)?|soften|stiffen|softer|stiffer|firmer|forwards?|rearwards?)\b")
     _RE_SAME = re.compile(r"\b(?:no change|unchanged|baseline|as is|as it is|as they are|leave (?:it|them|as|alone)|keep (?:it|them|as)"
-                          r"|stay as|same as (?:before|now))\b")
+                          r"|stay as|same as (?:before|now)|keep (?:current|the same|this|that)|do(?:n'?t| not) (?:change|touch|adjust)"
+                          r"|no (?:adjustment|changes)|stays? (?:where|put|the same)|maintain (?:current|this|the)|leave unchanged|untouched)\b"
+                          r"|^\s*(?:same|default|stock|standard|none|n/?a|hold|maintain|keep|ok|fine|-+)\s*[.!]?\s*$")
+    # "Keep at 6 clicks", "Hold at 3": where it already is, not a change of that many
+    _RE_STAY = re.compile(r"\b(?:keep|hold|stay|stays|leave|maintain|remain|remains)\s+(?:it\s+|them\s+|this\s+)?(?:at|on)\s+\d")
 
     @classmethod
     def _no_change(cls, c_low):
         """ "No change", "Baseline", "Leave it": the row asks for nothing."""
         plain = re.sub(r"\([^)]*\)?", " ", c_low)
-        return bool(cls._RE_SAME.search(plain)) and not re.search(r"\d", plain)
+        return bool(cls._RE_SAME.search(plain)) and not re.search(r"\d", plain) or bool(cls._RE_STAY.search(plain))
 
     @classmethod
     def _lead(cls, c_low):
@@ -12825,7 +12829,7 @@ class SetupApplier:
 
     class _Clicks:
         """"2 clicks", "+1 click"; failing that "2 steps", "3 notches" - but not "turn 3 steps out" or "one step at a time"."""
-        _A = re.compile(r"(?<![\d.])([+-]?\d+)(?:\s*(?:to|-|–)\s*[+-]?\d+)?\s*(?:extra\s+)?click")
+        _A = re.compile(r"(?<![\d.])([+-]?\d+)(?:\s*(?:to|-|–)\s*[+-]?\d+)?\s*(?:(?:extra|more|fewer|less)\s+)?click")
         _B = re.compile(r"(?<!turn )(?<!corner )(?<!lap )(?<!\bt)(?<![\d.])([+-]?\d+)(?:\s*(?:to|-|–)\s*[+-]?\d+)?\s*(?:extra\s+)?(?:steps?|notch(?:es)?)\b(?!\s+(?:out|at a time|change|by step))")
 
         _C = re.compile(r"\btak(?:e|ing)\s+([+-]?\d+)()\s*(?:steps?|notch(?:es)?)\s+out\b|(?<![\d.])([+-]?\d+)\s*(?:steps?|notch(?:es)?)\s+change\s+(?:up|down)\b")
@@ -12850,6 +12854,7 @@ class SetupApplier:
     def parse_item(cls, area: str, setting: str, change: str) -> dict:
         a_low, s_low, c_low = (area or "").lower(), (setting or "").lower(), (change or "").lower()
         c_low = c_low.replace("\u2212", "-")        # a typographic minus is a minus
+        s_low, c_low = (re.sub(r"\bshock(?: absorber)?s?\b", "dampers", x) for x in (s_low, c_low))
         for w_str, d_str in cls._WORD_NUMS:
             c_low = re.sub(rf"\b{w_str}\b", d_str, c_low)
         # Which setting the row is about. A row that names it in its setting name stays on it, whatever its area or its
@@ -12882,6 +12887,8 @@ class SetupApplier:
             and not re.search(r"click|psi|%|percent|\bmm\b", lead_c)      # "+1 click (heavy fuel load)" isn't a fuel row
         says_fuel = "fuel" in lead_c and "save" not in c_low and not_other
         if not strategy and (a_low == "fuel" or "fuel" in s_low or says_fuel) or not strategy and not_other and re.search(r"\b\d+(?:\.\d+)?\s*(?:litres?|liters?|kilos?)\b", lead_c):
+            if "click" in c_low and not re.search(r"\d\s*(?:litre|liter|kilo|kg|l\b)", c_low):
+                return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "Fuel pressure: +1 click"
             if "reserve" in c_low and not re.search(r"\d+\s*(?:litre|liter|kilo|kg)", c_low):
                 return {"key": "fuel_load", "op": "delta", "val": 4.0, "badge": "+1.5 laps ✓"}
             if re.search(r"\d\s*laps?\b", c_low) and not re.search(r"\d\s*(?:litres?|liters?|kilos?|kg|l\b)", c_low):
@@ -12948,7 +12955,9 @@ class SetupApplier:
                       or re.match(r"\s*(?:(?:/|per|a)\s*lap\b|(?:x|\u00d7|times|\*)\s*\d+\s*laps?\b)", c_low[m.end():])):
                 # "18 laps at 3.2 litres a lap, so 58 litres": the first amount is the use per lap, the last is the load
                 rest = list(re.finditer(r"(\d+(?:\.\d+)?)\s*(?:litres?|liters?|kilos?|kg|l\b)", c_low[m.end():]))
-                rest = [r for r in rest if float(r.group(1)) > float(m.group(1))]     # ("+ 2 litres reserve" is not the load)
+                laps_f = re.search(r"(\d+)\s*laps?\b", c_low)
+                need_f = float(m.group(1)) * (0.8 * int(laps_f.group(1)) if laps_f else 1.0001)
+                rest = [r for r in rest if float(r.group(1)) >= need_f]      # ("+ 4 litres reserve" is not the load)
                 if not rest:
                     return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
                 m = max(rest, key=lambda r: float(r.group(1)))
@@ -13010,10 +13019,11 @@ class SetupApplier:
                 return {"key": "tyre_compound", "op": "set", "val": "medium", "badge": "Med slick ✓"}
             if "hard" in lead:
                 return {"key": "tyre_compound", "op": "set", "val": "hard", "badge": "Hard slick ✓"}
-            if not re.search(r"\b(?:slicks?|softs?|supersofts?|dry|dries|race|sport|street|semi)\b", " ".join([lead] + now)):
+            if not re.search(r"\b(?:slicks?|(?:ultra|hyper|super)?softs?|softest|softer|semi-?slicks?|dh[a-z]|c[1-5]|options?|primes?|dry|dries|race|sport|street|semi)\b",
+                             " ".join([lead] + now)):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # no compound named
             return {"key": "tyre_compound", "op": "set", "val": "slick", "badge": "Slicks ✓"}
-        if ("pressure" in text and "brake" not in f"{a_low} {s_low}") or "psi" in c_route:
+        if ("pressure" in text and "brake" not in f"{a_low} {s_low}") or "psi" in f"{s_low} {c_route}":
             scope = cls._scope(s_low, c_low, both_name="all")
             m_rng = re.search(r"(\d{2}(?:\.\d+)?)\s*(?:to|-|–)\s*(\d{2}(?:\.\d+)?)\s*psi", c_low)
             m_d = re.search(r"(?<![\d.])([+-]\s*\d+(?:\.\d+)?)\s*psi", c_low)
@@ -13063,10 +13073,20 @@ class SetupApplier:
             return {"key": f"press_{scope}", "op": "set", "val": v, "badge": f"{v:.1f} PSI ✓"}
         bare = r"(?<![\d.])([+-]\d+)(?![\d.]*\s*(?:mm|%|psi|percent|nm|litres?|liters?|kg|l\b))"    # "+1", "-2"
         if re.search(r"\bduct", text):
+            if cls._no_change(c_low):
+                return {"key": "custom", "op": "set", "val": change, "badge": "No change ✓"}
             m = cls._RE_CLICKS.search(c_low) or re.search(bare, cls._lead(c_low))
             d = int(m.group(1)) if m else (1 if "open" in c_low else (-1 if "close" in c_low else 0))
-            if d > 0 and m and m.group(1)[0] not in "+-" and ("close" in c_low or (cls._dir(c_low) < 0 and "open" not in c_low)):
-                d = -d                              # "Close 2 clicks", "Reduce by 1 click"
+            lead_d = cls._lead(c_low)
+            shut = bool(re.search(r"clos|less open|too open|reduc\w*\s+(?:the\s+)?(?:duct\s+)?opening|opening\s+(?:down|by)"
+                                  r"|(?:less|reduc\w*|lower)\s+(?:the\s+)?cooling", c_low))
+            if re.search(r"temp|heat|cool|fade|\bhot\b", lead_d):
+                # the direction word is about the brakes' temperature: cooler means more open
+                shut = shut or bool(re.search(r"\b(?:rais\w+|more|increas\w+|add\w*|keep|build|warm\w*)\b[^,;]*\b(?:temp|heat)|warm", lead_d))
+            elif cls._dir(c_low) < 0 and not re.search(r"\bopen\b", lead_d):
+                shut = True                         # "Reduce by 1 click", "Lower 2 clicks"
+            if d > 0 and m and m.group(1)[0] not in "+-" and shut:
+                d = -d
             return {"key": "brake_ducts", "op": "delta", "val": d, "badge": f"Ducts {d:+d} ✓" if d else "Ducts bal ✓"}
         if a_low == "brakes" and "bias" not in text and "balance" not in text \
                 and re.search(r"\b(?:pads?|discs?|rotors?|pressure|engine|migration|compound|temps?|temperature)\b", s_low):
@@ -13112,7 +13132,7 @@ class SetupApplier:
         if "bump stop" in text or "bumpstop" in text or "packer" in text:
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # no bump-stop control
         if re.search(r"\brake\b", text) or "ride height" in text:
-            m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*(?:mm|millimetre)", cls._lead(c_low)) \
+            m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*(?:(?:more|extra|less|fewer)\s+)?(?:mm|millimetre)", cls._lead(c_low)) \
                 or re.search(r"(?<![\d.])([+-]\d+(?:\.\d+)?)(?![\d.]*\s*(?:%|psi|click|percent))", cls._lead(c_low)) \
                 or re.search(r"(?<![\d.])([+-]\d+)\s*clicks?\b", cls._lead(c_low))       # a click of ride height is a millimetre
             where = f"{s_low} {cls._lead(c_low)}"
