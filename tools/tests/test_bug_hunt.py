@@ -1211,4 +1211,30 @@ for row in (("Electronics", "TC", "No change, lower on exit would spin the rears
             ("Suspension", "Rear anti-roll bar", "Setting 6 of 8"), ("Suspension", "Dampers", "Set to 8")):
     check(item(*row)[0] == "custom", f"nothing to change: {row} (got {item(*row)})")
 
+# round twenty-six
+for row, want in (
+        (("Suspension", "Anti-roll bars", "Soften the rear for more traction"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Anti-roll bars", "Stiffen the rear to reduce understeer"), ("arb_rear", "delta", 1)),
+        (("Suspension", "Anti-roll bars", "Rear softer, more traction"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "A click softer for more traction"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Front anti-roll bar", "Stiffen it a touch to reduce oversteer"), ("arb_front", "delta", 1)),
+        (("Suspension", "Dampers", "Stiffen the front to reduce dive"), ("dampers_front", "delta", 1)),
+        (("Suspension", "Dampers", "Soften them for more compliance"), ("dampers_both", "delta", -1)),
+        (("Brakes", "Brake bias", "Move it rearward for more rotation"), ("brake_bias_pct", "delta", -0.5)),
+        (("Brakes", "Brake bias", "Move it forward to reduce understeer"), ("brake_bias_pct", "delta", 0.5)),
+        (("From the radio", "", "Stiffen the rear anti-roll bar to reduce mid-corner understeer"), ("arb_rear", "delta", 1)),
+        (("Suspension", "Rear anti-roll bar", "Baseline too stiff, soften a click"), ("arb_rear", "delta", -1)),
+        (("Electronics", "TC", "Lower it in stint 2, 1 click"), ("tc", "delta", -1)),
+        (("Electronics", "TC", "Lower it at turn 1, 2 clicks"), ("tc", "delta", -2)),
+        (("Aero", "Rear wing", "Lower it in sector 2, 1 click"), ("rear_wing", "delta", -1)),
+        (("Fuel", "Fuel, 1 lap spare", "62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel 1 lap reserve", "62 litres"), ("fuel_load", "set", 62.0)),
+        (("Suspension", "Front anti-roll bar", "Set to 3 (softer)"), ("arb_front", "delta", -1)),
+        (("Suspension", "Front anti-roll bar", "Set to 5, stiffer"), ("arb_front", "delta", 1)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Fuel", "1 lap reserve", "3 litres"), ("Fuel", "Fuel - reserve", "3 litres"), ("Fuel", "Fuel for formation lap", "3 litres"),
+            ("Suspension", "Front anti-roll bar", "Set to 5")):
+    check(item(*row)[0] == "custom", f"nothing to change: {row} (got {item(*row)})")
+
 done()

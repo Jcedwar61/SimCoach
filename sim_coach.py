@@ -12818,7 +12818,8 @@ class SetupApplier:
         def pick(ps):
             return next((x for x in ps if cls._RE_SETTING_AMOUNT.search(x)), None) \
                 or next((x for x in ps if cls._RE_AMOUNT.search(x) and says(x)), None) \
-                or next((x for x in ps if cls._RE_AMOUNT.search(x) or says(x)), None)
+                or next((x for x in ps if cls._RE_AMOUNT.search(x) or says(x)
+                         or re.search(r"\b(?:soften|stiffen|softer|stiffer|firmer|forwards?|rearwards?)\b", x)), None)
         if len(pieces) > 1 and not marked[0] and cls._RE_PURE.match(pieces[0]) \
                 and not (pieces[0].strip() == "back" and len(toks) > 1 and toks[1].strip() == "to"):     # "Back to default: -2 clicks"
             lead = pieces[0]                        # "Softer, worth 2 % more traction"
@@ -12834,7 +12835,7 @@ class SetupApplier:
                 # a description of the car ("rear is too stiff")
                 k = pieces.index(lead)
                 heads = [x for x, r in reversed(list(zip(pieces[:k], marked[:k])))
-                         if not r and points(x) and not cls._RE_AMOUNT.search(x)]
+                         if not r and points(x) and not cls._RE_SETTING_AMOUNT.search(x)]
                 head = next((x for x in heads if cls._RE_DO.search(x)), None)
                 tail = pieces[k + 1] if k + 1 < len(pieces) and not marked[k + 1] and cls._RE_PURE.match(pieces[k + 1]) else None
                 if head:
@@ -12958,7 +12959,8 @@ class SetupApplier:
             # the row is about a stop when its name says so, or the amount goes in at a stop or a lap; a starting load
             # that only mentions the plan ("45 litres with 1 pit stop") is still the starting load
             if re.search(r"reserve|margin|spare|formation", s_low) and not re.search(r"load|start|race fuel|total|fuel to", s_low) \
-                    and not re.search(r"(?:\(|\bincl\w*|\binc\b|\bwith\b|\bw/|\bplus\b|\+|\band\b|&|\bno\b).*(?:reserve|margin|spare|formation)", s_low):
+                    and not re.search(r"(?:\(|\bincl\w*|\binc\b|\bwith\b|\bw/|\bplus\b|\+|\band\b|&|\bno\b).*(?:reserve|margin|spare|formation)"
+                                      r"|^\s*(?:fuel|tank)\b.*\d+\s*-?\s*laps?|^\s*(?:fuel|tank)\s+for\b(?!\s+(?:the\s+)?formation)", s_low):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}     # "Reserve: 3 litres" is not the tank
             names_f = bool(re.search(r"stop|refuel|splash|\bpit\b", s_low)) and not re.search(r"\bstart", s_low)
             at_f = re.search(r"\b(?:at|in|during|for|on)\s+(?:the|your|each|every)\s+(?:(?:first|second|third|next|final|last|pit)\s+)*stops?\b(?!-free)"
@@ -13235,7 +13237,8 @@ class SetupApplier:
         if "damper" in text or "bump" in s_low or "rebound" in s_low:
             scope = cls._scope(s_low, c_low, both_name="both")
             m = cls._RE_CLICKS.search(c_low) or re.search(r"(?<![\d.])([+-]\d+)(?![\d.]*\s*(?:mm|%|psi|percent))", cls._lead(c_low))
-            if not m and re.fullmatch(r"\s*(?:(?:set|go|run|move)\s+)?(?:it\s+)?(?:(?:to|at)\s+)?(?:level|position|setting)?\s*\d+(?:\s+of\s+\d+)?\s*", cls._lead(c_low)):
+            if not m and re.fullmatch(r"\s*(?:(?:set|go|run|move)\s+)?(?:it\s+)?(?:(?:to|at)\s+)?(?:level|position|setting)?\s*\d+(?:\s+of\s+\d+)?\s*", cls._lead(c_low)) \
+                    and not re.search(r"soft|stiff|firm", c_low):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # a level to set, not steps
             n = abs(int(m.group(1))) if m else 1
             if m and m.group(1)[0] in "+-":
@@ -13252,7 +13255,8 @@ class SetupApplier:
         if "anti-roll" in text or re.search(r"\barbs?\b", text) or a_low == "suspension":
             scope = cls._scope(s_low, c_low, both_name="both")
             m = cls._RE_CLICKS.search(c_low) or re.search(r"(?<![\d.])([+-]\d+)(?![\d.]*\s*(?:mm|%|psi|percent))", cls._lead(c_low))
-            if not m and re.fullmatch(r"\s*(?:(?:set|go|run|move)\s+)?(?:it\s+)?(?:(?:to|at)\s+)?(?:level|position|setting)?\s*\d+(?:\s+of\s+\d+)?\s*", cls._lead(c_low)):
+            if not m and re.fullmatch(r"\s*(?:(?:set|go|run|move)\s+)?(?:it\s+)?(?:(?:to|at)\s+)?(?:level|position|setting)?\s*\d+(?:\s+of\s+\d+)?\s*", cls._lead(c_low)) \
+                    and not re.search(r"soft|stiff|firm", c_low):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # a level to set, not steps
             n = abs(int(m.group(1))) if m else 1
             if m and m.group(1)[0] in "+-":
