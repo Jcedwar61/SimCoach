@@ -2071,4 +2071,25 @@ for ch in ("Lower the front approx. 1 mm", "Lower the front \u2013 1 mm", "Lower
     check(item("Suspension", "Rake", ch) == ("rake_mm", "delta", 1.0), f"rake {ch!r} (got {item('Suspension', 'Rake', ch)})")
 check([r for _st, r in steps_("Start on wets with slicks on standby.") if r[0] != "custom"] == [("tyre_compound", "set", "wet")], "spoken wets with slicks on standby")
 
+# round fifty-two
+for ch, want in (
+        ("Between inters and slicks: slicks", "slick"),
+        ("Toss-up between wets and slicks, take the slicks", "slick"),
+        ("The rain stops and slicks are the call", "slick"),
+        ("Come off the wets and slicks go on", "slick"),
+        ("Still some wet patches and slicks are fine", "slick"),
+        ("Wets and slicks both ready, start on slicks", "slick"),
+        ("Wets with slicks on standby", "wet"),
+        ("Wets and slicks ready", "wet"),
+        ("Start on wets and keep slicks ready", "wet"),
+        ("Mediums and wets ready", "medium"),
+        ("Rain coming, slicks and wets ready", "slick"),
+        ("Rain coming, slicks from the start and wets ready", "slick"),
+        ("Light rain, slicks from the start", "slick"),
+):
+    check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
+
+check(item("Tyres", "Compound", "We start on wets and slicks go on at the stop") == ("tyre_compound", "set", "wet"), "slicks go on at the stop")
+check(item("Tyres", "Compound", "Come off the wets and slicks go on") == ("tyre_compound", "set", "slick"), "slicks go on")
+
 done()

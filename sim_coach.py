@@ -13345,11 +13345,16 @@ class SetupApplier:
             # "inters not slicks": the tyre before the "not"
             now = [re.split(r"\s(?:not|rather\s+than|instead\s+of)\s+(?=(?:the\s+)?(?:wets?|inters?|slicks?|softs?|mediums?|hards?)\b)", x)[0] for x in now]
             def cut_t(y):                           # "slicks and wets ready": the first is the one to fit
-                return re.split(r"(?<=s)\s+(?:and|with)\s+(?=(?:keep\s+|have\s+)?(?:the\s+)?(?:wets?|inters?|slicks?)\b)", y)[0]
+                m_k = re.search(r"(?<=s)\s+(?:and|with)\s+(?:keep\s+|have\s+)?(?:the\s+)?(?:wets?|inters?|slicks?)\b\s*(.*)$", y)
+                if m_k and not re.search(r"\b(?:between|both|either|patch\w*|showers?|stops?|skip|forget|ditch|bin|lose|dump|off|leave|park)\b", y[:m_k.start()]) \
+                        and re.match(r"(?:$|ready|on\s+standby|in\s+reserve|handy|spare|later|in\s+the\s+(?:garage|pits?|pit\s+box)|for\s+(?:later|the\s+stop|when)"
+                                     r"|at\s+the\s+stop|after|from\s+lap|when|once|(?:go|goes|going)\s+on\s+(?:at|after|later|when|once|from)|to\s+hand|as\s+(?:a\s+)?back-?up)", m_k.group(1)):
+                    return y[:m_k.start()]          # (only a tyre that is kept ready: "between inters and slicks: slicks" is slicks)
+                return y
             named_t = [cut_t(y) for y in now if re.search(tyre_w, y) and not re.search(
                 r"\b(?:not|no|never|out|forget|avoid|unlikely|would|gamble|garage|only|risky|overheat\w*|ready|standby|reserve|handy|spare"
-                r"|later|after|stops?|stint|then|from|second|once|when)\b|n't", re.split(r"(?<=s)\s+(?:and|with)\s+(?=(?:keep\s+|have\s+)?(?:the\s+)?(?:wets?|inters?|slicks?)\b)", re.sub(      # ("slicks from the start" is the start tyre)
-                    r"\bfrom\s+(?:the\s+)?(?:start|off|green|lights|beginning|outset|lap\s+(?:1|one))\b|\b(?:first|opening)\s+stint\b|\bstint\s+(?:1|one)\b", " ", y))[0])]
+                r"|later|after|stops?|stint|then|from|second|once|when)\b|n't", cut_t(re.sub(      # ("slicks from the start" is the start tyre)
+                    r"\bfrom\s+(?:the\s+)?(?:start|off|green|lights|beginning|outset|lap\s+(?:1|one))\b|\b(?:first|opening)\s+stint\b|\bstint\s+(?:1|one)\b", " ", y)))]
             if named_t and now and not re.search(tyre_w, now[0]) \
                     and re.search(r"\b(?:dry|drying|dries|rain\w*|damp|track|weather|line|surface|conditions?|wet)\b", now[0]):
                 now.insert(0, named_t[0])           # "Light rain, slicks", "Track is dry, rain coming: wets": the tyre, not the weather
