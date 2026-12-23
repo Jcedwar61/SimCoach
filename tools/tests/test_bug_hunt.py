@@ -2241,4 +2241,36 @@ for ch, want in (
 ):
     check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
 
+# round fifty-eight
+for ch, want in (
+        ("Softs won't last, mediums are the safer choice", "medium"),
+        ("Softs won't last, mediums are the way to go", "medium"),
+        ("Softs won't last, bolt on the mediums", "medium"),
+        ("Softs won't last, we'll run mediums", "medium"),
+        ("Softs won't make it, mediums needed", "medium"),
+        ("Wets will overheat, slicks are the way to go", "slick"),
+        ("Slicks won't work in the rain, wets are a must", "wet"),
+        ("Mediums won't last 30 laps, hards are the safe choice", "hard"),
+        ("Softs won't last much longer than 10 laps, mediums", "medium"),
+        ("Softs don't wear well, hards", "hard"),
+        ("Softs won't stop overheating, mediums", "medium"),
+        ("Wets aren't much good on a drying track, slicks", "slick"),
+        ("Slicks are not a risk worth taking, wets", "wet"),
+        ("Slicks (medium).", "medium"),
+        ("Slicks (medium) for the race", "medium"),
+        ("Slicks (medium, softs won't last)", "medium"),
+        ("Slicks (hard) - track is 38 C", "hard"),
+        ("Slicks (wets ready)", "slick"),
+        ("Softs won't overheat in the cold, mediums are slower", "slick"),
+        ("Mediums won't overheat, softs will", "medium"),
+        ("Slicks won't be a problem, wets are in the garage", "slick"),
+        ("Slicks are not a risk, wets are overkill", "slick"),
+        ("Wets won't overheat in this rain, slicks are a gamble", "wet"),
+        ("Mediums aren't much slower, softs are fragile", "medium"),
+        ("Hards won't overheat, mediums might", "hard"),
+        ("Slicks won't work, wets are needed", "wet"),
+        ("Softs won't last, mediums are slower but safer", "medium"),
+):
+    check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
+
 done()

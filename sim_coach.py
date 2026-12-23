@@ -13319,8 +13319,8 @@ class SetupApplier:
                             c_low)
             named = r"wet|rain|inter|slick|soft|medium|hard|dry|dries"
             now, later, asked = [], [], []
-            m_br = re.match(r"\s*(?:slicks?|dry(?:\s+(?:tyres?|tires?))?|dries)\s*\(\s*(soft|medium|hard)s?(?:\s+(?:compound|tyres?|tires?|slicks?))?\s*\)\s*$", c_low)
-            if m_br and m_br.group(1) != "soft":    # "Slicks (medium)": which slick
+            m_br = re.match(r"\s*(?:slicks?|dry(?:\s+(?:tyres?|tires?))?|dries)\s*\(\s*(soft|medium|hard)s?\b([^)]*)\)", c_low)
+            if m_br and m_br.group(1) != "soft" and not re.search(r"wet|inter|rain", m_br.group(2)):    # "Slicks (medium)": which slick
                 return {"key": "tyre_compound", "op": "set", "val": m_br.group(1),
                         "badge": "Med slick ✓" if m_br.group(1) == "medium" else "Hard slick ✓"}
             swap = r"\b(?:from|swap\w*|chang\w*|replac\w*)\b"
@@ -13385,13 +13385,12 @@ class SetupApplier:
                 last_k = last_k - {"slick"} if len(last_k) > 1 else last_k         # "medium slick"
                 def out_t(x):                       # ruled out ("won't last"), not praised ("won't overheat")
                     return re.search(rej_w, x) and not re.search(
-                        r"(?:n't|\bnot|\bwon'?t)\s+(?:\w+\s+)?(?:overheat|degrad\w*|wear|grain|blister|fall|drop|go\s+off|be\s+a\s+(?:problem|risk)|a\s+(?:problem|risk)|struggle|much)", x)
-                call_w = (r"\s*(?:(?:hence|therefore|we\s+(?:go|need)|go|fit|pick|choose|stay\s+on|stick\s+with|on|start\s+on|run|use|take)\s+)?(?:the\s+)?(?:full\s+)?"
-                          r"(?:wet|inter|slick|soft|medium|hard)\w*(?:\s+(?:slicks?|tyres?|tires?|compound))?"
-                          r"(?:\s+(?:(?:are|is)\s+(?:the\s+)?(?:call|choice|pick|safer\s+bet|better|right|needed|required|fine|only\s+option|safer|slower)"
-                          r"|it\s+has(?:\s+to\s+be)?|please|recommended|it\s+is|will(?:\s+(?:last|go\s+the\s+distance))?|do|can))?\s*$")
+                        r"(?:n't|\bnot|\bwon'?t)\s+(?:(?:really|even|ever|easily|quickly)\s+)?(?:overheat(?!ing)|degrad\w*|wear(?!\s+(?:well|evenly))|grain(?!ing)|blister"
+                        r"|fall|drop|go\s+off|(?:be\s+)?a\s+(?:problem|risk)(?!\s+worth)|struggle|(?:be\s+)?(?:much|far|that|too)\s+slow(?:er)?|far\s+off"
+                        r"|be\s+beaten|negotiable|optional)", x)
                 bare_l = len(now) > 1 and (re.match(pick_w + "$", now[-1]) or (
-                    len(last_k) == 1 and re.match(call_w, now[-1])
+                    len(last_k) == 1 and not re.search(rej_w + r"|\b(?:later|stops?|stint|then|after|ready|standby|second|finish|end|garage|pits?|overkill|gamble|risky|backup"
+                                                               r"|alternative|might)\b", now[-1])
                     and not last_k & set(re.findall(t_any, " ".join(x for x in now[:-1] if out_t(x))))))
                 if bare_l and any(out_t(x) for x in now[:-1]):
                     kept = [x for x in now[:-1] if not out_t(x)]
