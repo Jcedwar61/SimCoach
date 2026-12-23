@@ -65,6 +65,9 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - One-click SimHub dashboard (6.28):
+    * Settings > "Install SimHub dashboard" puts SimCoach's plugin and dashboard into SimHub: no PowerShell.
+    * The mouse wheel over a dropdown no longer changes it, and small windows no longer cut off buttons or text.
   - Readable dropdown menus (6.27):
     * Every dropdown in Settings is wide enough for its longest option, long headset names included. In a small
       window the two Settings columns stack, so nothing is cut off.
