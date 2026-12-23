@@ -115,6 +115,7 @@ DEFAULT_CONFIG = {
     "dr2_port": 20779,
     "udp_share_simhub": True,
     "simhub_link": True,
+    "simhub_folder": "",
     "engineer_on": True,
     "strategist_on": True,
     "spotter_on": True,
@@ -4263,15 +4264,16 @@ class SimCastLink:
 # --- installing the SimHub plugin and dashboard (Settings > Install SimHub dashboard) ------------------------
 SIMHUB_EXE = "SimHubWPF.exe"
 SIMHUB_DLL = "SimCoach.SimHub.dll"
+SIMHUB_MARK = "installed-by-simcoach.json"
 
 
 def _simhub_ok(d):
     return bool(d) and os.path.isfile(os.path.join(d, SIMHUB_EXE))
 
 
-def simhub_dir():
-    """The folder SimHub is installed in, or None."""
-    found = []
+def simhub_dir(chosen=""):
+    """The folder SimHub is installed in, or None. chosen: the one the driver pointed to, if any."""
+    found = [chosen]
     if sys.platform == "win32":
         import winreg
         for hive, key in ((winreg.HKEY_CURRENT_USER, r"Software\SimHub"),
@@ -4285,6 +4287,13 @@ def simhub_dir():
     for env in ("ProgramFiles(x86)", "ProgramFiles"):
         if os.environ.get(env):
             found.append(os.path.join(os.environ[env], "SimHub"))
+    if not any(map(_simhub_ok, found)):           # somewhere else, but open right now
+        try:
+            import psutil
+            found += [os.path.dirname(p.info["exe"]) for p in psutil.process_iter(["name", "exe"])
+                      if (p.info["name"] or "").lower() == SIMHUB_EXE.lower() and p.info["exe"]]
+        except Exception:
+            pass
     return next((os.path.normpath(d) for d in found if _simhub_ok(d)), None)
 
 
@@ -4318,14 +4327,36 @@ def close_simhub(wait=15.0):
     return not simhub_running()
 
 
-def simhub_dash_state(dest, src=None):
-    """None (not installed), "old" (another version of the plugin) or "current"."""
-    src = src or os.path.join(SCRIPT_DIR, "simhub")
+def _file_sha(*path):
+    """The file's SHA-256, or None if it can't be read."""
+    import hashlib
     try:
-        with open(os.path.join(dest, SIMHUB_DLL), "rb") as a, open(os.path.join(src, SIMHUB_DLL), "rb") as b:
-            return "current" if a.read() == b.read() else "old"
+        with open(os.path.join(*path), "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
     except OSError:
         return None
+
+
+def _simhub_installed_shas(dest):
+    """{dashboard file: SHA-256 of the version SimCoach last put there}. It tells SimCoach's own older file from one
+    edited in Dash Studio."""
+    try:
+        with open(os.path.join(dest, "DashTemplates", "SimCoach", SIMHUB_MARK), encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def simhub_dash_state(dest, src=None):
+    """None (not installed), "old" (SimCoach has another version of the plugin or dashboard) or "current"."""
+    src = src or os.path.join(SCRIPT_DIR, "simhub")
+    have, dash = _file_sha(dest, SIMHUB_DLL), os.path.join("dashboard", "SimCoach", "SimCoach.djson")
+    there = _file_sha(dest, "DashTemplates", "SimCoach", "SimCoach.djson")
+    if have is None or there is None:
+        return None
+    put = _simhub_installed_shas(dest).get("SimCoach.djson", there)
+    return "current" if have == _file_sha(src, SIMHUB_DLL) and put == _file_sha(src, dash) else "old"
 
 
 def copy_simhub_files(dest, src=None):
@@ -4337,7 +4368,7 @@ def copy_simhub_files(dest, src=None):
     if not os.path.isfile(os.path.join(src, SIMHUB_DLL)) or not os.path.isdir(dash):
         raise FileNotFoundError("SimCoach's simhub folder is missing: run SimCoach-Setup.exe again.")
     dll, old = os.path.join(dest, SIMHUB_DLL), os.path.join(dest, SIMHUB_DLL + ".old")
-    if simhub_dash_state(dest, src) != "current":
+    if _file_sha(dll) != _file_sha(src, SIMHUB_DLL):
         try:
             os.remove(old)                        # left by an update made while SimHub was open
         except OSError:
@@ -4355,18 +4386,32 @@ def copy_simhub_files(dest, src=None):
                 raise
     to = os.path.join(dest, "DashTemplates", "SimCoach")
     os.makedirs(to, exist_ok=True)
+    ours, put = _simhub_installed_shas(dest), {}
     for name in os.listdir(dash):
         a, b = os.path.join(dash, name), os.path.join(to, name)
-        if os.path.exists(b):
-            with open(a, "rb") as fa, open(b, "rb") as fb:
-                if fa.read() == fb.read():
-                    continue
-            shutil.copyfile(b, b + ".bak")        # it may have been edited in Dash Studio
+        put[name], there = _file_sha(a), _file_sha(b)
+        if there == put[name]:
+            continue
+        if there and there != ours.get(name):     # edited in Dash Studio: keep every such version
+            n, bak = 1, b + ".bak"
+            while os.path.exists(bak) and _file_sha(bak) != there:
+                n, bak = n + 1, f"{b}.bak{n + 1}"
+            shutil.copyfile(b, bak)
         shutil.copyfile(a, b)
+    with open(os.path.join(to, SIMHUB_MARK), "w", encoding="utf-8") as fh:
+        json.dump(put, fh)
+
+
+def start_simhub(dest):
+    try:
+        os.startfile(os.path.join(dest, SIMHUB_EXE), cwd=dest)
+    except OSError as e:                          # e.g. "no" to its own permission prompt
+        file_log(f"Couldn't start SimHub again: {e}")
 
 
 def _simhub_as_admin(dest, close):
-    """Do the copy (and the closing) in a copy of SimCoach that Windows asks permission for. True when it worked."""
+    """Do the copy in a second SimCoach that Windows asks permission for. close: SimHub runs as administrator, so that
+    one also closes it and starts it again, as administrator like before. True when it worked."""
     import subprocess
     import win32con
     import win32event
@@ -4397,10 +4442,9 @@ def install_simhub_dash(dest, restart=False, as_admin=_simhub_as_admin):
                                getattr(e, "winerror", None) == 1223 else f"Couldn't get Windows permission: {e}") from e
         if not ok_:
             raise RuntimeError("Couldn't copy into SimHub's folder. Exit SimHub from its tray icon and try again.")
-        closed = closed or stuck
     finally:
         if closed:                                # also after a failed copy: leave SimHub as we found it
-            os.startfile(os.path.join(dest, SIMHUB_EXE))
+            start_simhub(dest)
     first = "Installed. " if (restart or not was_open) else "Installed. Restart SimHub to load it. "
     return first + "If SimHub asks to enable the SimCoach plugin, say yes. Then: Dash Studio > SimCoach > Play."
 
@@ -15082,6 +15126,8 @@ class App:
                                                                               ("readonly", C["fg"])],
                    selectbackground=[("readonly", C["panel2"])], selectforeground=[("readonly", C["fg"])])
         st.configure("TCombobox", padding=(10, 7, 2, 7))
+        for ev in ("<MouseWheel>", "<Shift-MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.root.unbind_class("TCombobox", ev)     # scrolling the page over a dropdown must not change it
         self.root.option_add("*TCombobox*Listbox.background", C["panel2"])
         self.root.option_add("*TCombobox*Listbox.foreground", C["fg"])
         self.root.option_add("*TCombobox*Listbox.selectBackground", C["acc"])
@@ -15263,6 +15309,18 @@ class App:
         shift = -min(extra, max(0, over))
         self.ttk.Style(r).configure("TCombobox", postoffset=(shift, 0, extra, 0))
 
+    def _wrap(self, label, most=1150):
+        """Keep a text label's lines inside its parent, whatever the window's width."""
+        def fit(_e=None):
+            room = label.master.winfo_width() - label.winfo_x() - 18
+            if room > 80:
+                n = min(most, room)
+                if int(float(str(label.cget("wraplength") or 0))) != n:
+                    label.configure(wraplength=n)
+        label.master.bind("<Configure>", fit, add="+")
+        label.bind("<Configure>", fit, add="+")
+        return label
+
     def _card(self, parent, **pack):
         f = self.ttk.Frame(parent, style="CardBox.TFrame", padding=16)
         f.pack(**pack)
@@ -15281,8 +15339,18 @@ class App:
         title = ttk.Frame(top, style="Bar.TFrame")
         title.pack(side="left")
         ttk.Label(title, text="SimCoach", style="H.TLabel").pack(anchor="w")
-        ttk.Label(title, text=f"Race coach  ·  engineer  ·  strategist  ·  spotter  ·  v{APP_VERSION}",
-                  style="BgMut.TLabel").pack(anchor="w")
+        sub_long, sub_short = f"Race coach  ·  engineer  ·  strategist  ·  spotter  ·  v{APP_VERSION}", f"v{APP_VERSION}"
+        sub = ttk.Label(title, text=sub_long, style="BgMut.TLabel")
+        sub.pack(anchor="w")
+        sub_w = sub.winfo_reqwidth()
+
+        def fit_header(_e=None):
+            """In a narrow window the line under the name gives way, so every button stays in view."""
+            need = top.winfo_reqwidth() + (sub_w - title.winfo_reqwidth() if sub.cget("text") == sub_short else 0)
+            text = sub_short if 1 < top.winfo_width() < need else sub_long
+            if text != sub.cget("text"):
+                sub.configure(text=text)
+        top.bind("<Configure>", fit_header, add="+")
         pill = ttk.Frame(top, style="Pill.TFrame", padding=(12, 5, 14, 5))
         pill.pack(side="left", padx=(24, 0))
         self.dot = tk.Canvas(pill, width=10, height=10, bg=C["panel2"], highlightthickness=0)
@@ -15301,6 +15369,8 @@ class App:
         self.ov_lock_btn.pack(side="right")
         self.view_btn = ttk.Button(top, text="Show everything", style="Ghost.TButton", command=self.toggle_view)
         self.view_btn.pack(side="right", padx=(0, 2))
+        for w in (pill, self.view_btn, self.ov_lock_btn):
+            w.bind("<Configure>", fit_header, add="+")
 
         nb = self.nb = ttk.Notebook(self.root)
         nb.pack(fill="both", expand=True, padx=22, pady=(8, 20))
@@ -15449,11 +15519,11 @@ class App:
         t = self.tab_radio
         head = self._card(t, fill="x", pady=(16, 8))
         ttk.Label(head, text="Radio check", style="Sec.TLabel").pack(anchor="w")
-        ttk.Label(head, style="Mut.TLabel", wraplength=1040, justify="left",
+        self._wrap(ttk.Label(head, style="Mut.TLabel", wraplength=1040, justify="left",
                   text="Works without a sim. Hold your push-to-talk (wheel button, F8 or the button below), speak, "
                        "release. Start speaking as you press: half a second before the press is kept. Each step turns "
                        "green when it works. Try \u201cradio check\u201d (instant, no AI key needed), "
-                       "then a real question like \u201cwhat should I focus on in my first session?\u201d (uses your AI provider).").pack(anchor="w", pady=(4, 0))
+                       "then a real question like \u201cwhat should I focus on in my first session?\u201d (uses your AI provider)."), 1040).pack(anchor="w", pady=(4, 0))
         steps = self._card(t, fill="x")
         self.rc_dots, self.rc_info = {}, {}
         for col, (k, label) in enumerate(self.RC_STEPS):
@@ -15904,16 +15974,16 @@ class App:
             self.share_lbl.configure(text="Checking the library…"), self.sync_library(manual=True))).pack(side="left", padx=8)
         self.share_lbl = ttk.Label(bar, text="", style="Mut.TLabel", wraplength=520)
         self.share_lbl.pack(side="left", padx=10)
-        ttk.Label(t, text="Your reference laps (one per sim, track and car). Import a friend's or a quicker "
+        self._wrap(ttk.Label(t, text="Your reference laps (one per sim, track and car). Import a friend's or a quicker "
                           "driver's export to be coached against their lap. New laps shared to the SimCoach library "
                           "are added automatically (your own laps are never replaced).",
-                  wraplength=1150, justify="left").pack(anchor="w", pady=(4, 0))
+                  wraplength=1150, justify="left")).pack(anchor="w", pady=(4, 0))
         self.ref_tv = self._tree(t, [("sim", "Sim"), ("track", "Track"), ("car", "Car"), ("best", "Best lap"),
                                      ("corners", "Corners"), ("source", "Source"), ("saved", "Updated")],
                                  (110, 260, 240, 90, 70, 80, 140), 6)
         self.ref_tv.master.pack_configure(expand=False)      # the starter-lap table below takes the spare room
         self.starter_lbl = ttk.Label(t, text="Starter laps", wraplength=1150, justify="left")
-        self.starter_lbl.pack(anchor="w", pady=(2, 0))
+        self._wrap(self.starter_lbl).pack(anchor="w", pady=(2, 0))
         self.starter_tv = self._tree(t, [("track", "Circuit"), ("len", "Length"), ("kind", "Starter lap"),
                                          ("gt3", "GT3"), ("gt4", "GT4"), ("proto", "Prototype"), ("f1", "F1"),
                                          ("targets", "Real target times (sim, class or car, lap)")],
@@ -16021,12 +16091,12 @@ class App:
         ttk.Checkbutton(bar, text="Share new best laps automatically", variable=self.auto_share_var,
                         command=self.toggle_auto_share).pack(side="left", padx=(8, 0))
         self.best_lbl = ttk.Label(t, text="", style="BgMut.TLabel", wraplength=1150, justify="left")
-        self.best_lbl.pack(anchor="w", pady=(2, 0))
-        ttk.Label(t, text=f"Your best lap for every sim, track and car, saved ready to share in {BEST_DIR}. "
+        self._wrap(self.best_lbl).pack(anchor="w", pady=(2, 0))
+        self._wrap(ttk.Label(t, text=f"Your best lap for every sim, track and car, saved ready to share in {BEST_DIR}. "
                           "Share one to the SimCoach library and every SimCoach driver gets it automatically. "
                           "Shared: sim, track, car and the lap trace (speed, pedals, steering); never your "
                           "name, settings or keys. Your GitHub username shows on the submission.",
-                  wraplength=1150, justify="left").pack(anchor="w", pady=(4, 0))
+                  wraplength=1150, justify="left")).pack(anchor="w", pady=(4, 0))
         self.best_tv = self._tree(t, [("sim", "Sim"), ("track", "Track"), ("car", "Car"), ("best", "Best lap"),
                                       ("saved", "Set"), ("status", "Library")],
                                   (110, 250, 230, 90, 140, 230), 14)
@@ -16425,7 +16495,7 @@ class App:
         self.cap_btn.pack(side="left")
         ttk.Button(bar, text="Open captures folder", command=self._open_captures).pack(side="left", padx=8)
         self.cap_lbl = ttk.Label(bar, text="", style="Mut.TLabel")
-        self.cap_lbl.pack(side="left", padx=8)
+        self._wrap(self.cap_lbl).pack(side="left", padx=8)
         self._cap_shown = None
         self.root.after(500, self._cap_refresh)
         f = self._card(self.tab_log, fill="both", expand=True, pady=10)
@@ -16531,7 +16601,7 @@ class App:
     # --- SimHub dashboards (simhub/ and docs/simhub-link.md) ---------------------------------------------------
     def _simhub_state(self):
         """The Settings button and its note: is SimHub here, and is the dashboard in it?"""
-        d = simhub_dir()
+        d = simhub_dir(self.cfg.get("simhub_folder") or "")
         state = simhub_dash_state(d) if d else None
         self.simhub_btn.configure(text={"old": "Update SimHub dashboard", "current": "Reinstall SimHub dashboard"}.get(
             state, "Install SimHub dashboard"))
@@ -16541,15 +16611,16 @@ class App:
 
     def install_simhub(self):
         from tkinter import filedialog, messagebox
-        d = simhub_dir()
+        d = simhub_dir(self.cfg.get("simhub_folder") or "")
         if not d:
             if not messagebox.askyesno("SimCoach", "SimCoach couldn't find SimHub. If it's installed, choose "
                                        f"{SIMHUB_EXE} in its folder.\n\nLook for it now?"):
                 return
             d = os.path.dirname(filedialog.askopenfilename(title=f"Choose {SIMHUB_EXE}",
                                                            filetypes=[("SimHub", SIMHUB_EXE)]) or "")
-            if not d:
+            if not _simhub_ok(d):
                 return
+            self.cfg["simhub_folder"] = d = os.path.normpath(d)
         restart = False
         if simhub_running():
             restart = messagebox.askyesnocancel("SimCoach", "SimHub is open and has to restart to load the dashboard."
@@ -18497,9 +18568,14 @@ def main():
                 raise FileNotFoundError("SimHub not found on this PC.")
             if a.close_simhub and not close_simhub():
                 raise RuntimeError("SimHub couldn't be closed.")
-            copy_simhub_files(d)
+            try:
+                copy_simhub_files(d)
+            finally:
+                if a.close_simhub:
+                    start_simhub(d)
         except Exception as e:
             print(f"Not installed. {e}")
+            file_log(f"SimHub dashboard not installed: {e}", sync=True)
             sys.exit(1)
         print(f"Installed into {d}. In SimHub: Dash Studio > SimCoach > Play.")
         return

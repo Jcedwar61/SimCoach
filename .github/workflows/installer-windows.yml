@@ -64,14 +64,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ((Get-FileHash $dll).Hash -ne $want -or -not (Test-Path "$dll.old")) { 'The loaded plugin was not replaced'; exit 1 }
           if (-not (Test-Path "$hub\DashTemplates\SimCoach\SimCoach.djson")) { 'No dashboard'; exit 1 }
-          # the permission route: a second copy of SimCoach, run as administrator, closes SimHub and copies
+          # the permission route: a second copy of SimCoach, run as administrator, closes SimHub, copies and restarts it
           Remove-Item "$hub\DashTemplates" -Recurse -Force
-          $code = "import sys; sys.path.insert(0, sys.argv[1]); import sim_coach as s; d = s.simhub_dir(); print(d, s.simhub_running()); sys.exit(0 if s._simhub_as_admin(d, True) and not s.simhub_running() else 1)"
+          $code = "import sys, time; sys.path.insert(0, sys.argv[1]); import sim_coach as s; d = s.simhub_dir(); print(d, s.simhub_running()); sys.exit(0 if s._simhub_as_admin(d, True) and (time.sleep(3), s.simhub_running())[1] else 1)"
           & $py -c $code $env:INST
           if ($LASTEXITCODE -ne 0) { 'The permission route failed'; exit 1 }
           if (-not (Test-Path "$hub\DashTemplates\SimCoach\SimCoach.djson")) { 'No dashboard after the permission route'; exit 1 }
           # the whole button: SimHub open -> closed, files in, started again
-          Start-Process "$hub\SimHubWPF.exe"; Start-Sleep 2
           $code = "import sys; sys.path.insert(0, sys.argv[1]); import sim_coach as s; assert s.simhub_running(), 'the stand-in is not open'; print(s.install_simhub_dash(s.simhub_dir(), True)); import time; time.sleep(3); sys.exit(0 if s.simhub_running() else 1)"
           & $py -c $code $env:INST
           if ($LASTEXITCODE -ne 0) { 'SimHub was not started again'; exit 1 }

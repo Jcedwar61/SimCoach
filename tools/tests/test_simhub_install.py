@@ -1,6 +1,7 @@
 """One-click SimHub install: the plugin and dashboard land in SimHub's folder, edited dashboards are backed up, and
 Windows permission is only asked for when the copy needs it. A throwaway folder stands in for SimHub."""
 import os
+import shutil
 import tempfile
 
 from _common import check, done, load
@@ -47,6 +48,19 @@ sc.install_simhub_dash(hub)
 check(sc.simhub_dash_state(hub) == "current" and read(dash, "SimCoach.djson.bak") == b"my edit",
       "an update keeps a backup of an edited dashboard")
 
+src = os.path.join(tempfile.mkdtemp(), "simhub")
+shutil.copytree(SRC, src)
+write(b"release 2", src, "dashboard", "SimCoach", "SimCoach.djson")
+check(sc.simhub_dash_state(hub, src) == "old", "a new dashboard with the same plugin is noticed too")
+sc.copy_simhub_files(hub, src)
+check(read(dash, "SimCoach.djson.bak") == b"my edit" and not os.path.exists(os.path.join(dash, "SimCoach.djson.bak2")),
+      "the next update doesn't overwrite that backup, or back up SimCoach's own file")
+write(b"second edit", dash, "SimCoach.djson")
+check(sc.simhub_dash_state(hub, src) == "current", "an edited dashboard isn't called out of date")
+sc.copy_simhub_files(hub, src)
+check(read(dash, "SimCoach.djson.bak2") == b"second edit", "a second edit gets its own backup")
+sc.copy_simhub_files(hub)
+
 real = sc.copy_simhub_files
 
 
@@ -75,13 +89,21 @@ sc.copy_simhub_files = real
 
 # SimHub open: restart closes it, copies, starts it again; one we can't close goes through the permission prompt
 sc.simhub_running, started = (lambda: True), []
-sc.os.startfile = started.append
+sc.os.startfile = lambda p, **_k: started.append(p)
 sc.close_simhub = lambda: True
 sc.install_simhub_dash(hub, restart=True)
 check(started == [os.path.join(hub, sc.SIMHUB_EXE)], "SimHub is started again")
 sc.close_simhub = lambda: False
 asked.clear()
 sc.install_simhub_dash(hub, restart=True, as_admin=lambda d, c: asked.append((d, c)) or True)
-check(asked == [(hub, True)], "SimHub running as administrator: closed with permission")
+check(asked == [(hub, True)] and len(started) == 1,
+      "SimHub running as administrator: the permitted copy closes and restarts it, not this one")
+sc.close_simhub, sc.copy_simhub_files = (lambda: True), denied
+try:
+    sc.install_simhub_dash(hub, restart=True, as_admin=said_no)
+except RuntimeError:
+    pass
+check(len(started) == 2, "a failed install still starts SimHub again")
+sc.close_simhub, sc.copy_simhub_files = (lambda: False), real
 check("Restart SimHub" in sc.install_simhub_dash(hub, restart=False), "left open: says it needs a restart")
 done()

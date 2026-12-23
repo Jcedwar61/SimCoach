@@ -22,9 +22,10 @@ control the coach.
    from SimHub's web page (`http://<this PC>:8888`).
 
 After a SimCoach update, the same button says **Update SimHub dashboard** when there's a newer version. If you edited
-the dashboard in Dash Studio, your version is kept next to it as `SimCoach.djson.bak`.
+the dashboard in Dash Studio, your version is kept next to it as `SimCoach.djson.bak` (then `.bak2`, `.bak3`…).
 
-Preview it without driving: close SimCoach and run `python simhub\demo_feed.py`.
+Preview it without driving: get `demo_feed.py` from this folder on GitHub (or the release ZIP), close SimCoach and
+run `python demo_feed.py`.
 
 ## The dashboard (1280 × 720, scales to any screen)
 
