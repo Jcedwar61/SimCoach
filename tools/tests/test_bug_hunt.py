@@ -729,4 +729,37 @@ for row, want in (
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 
+# round twelve
+for row, want in (
+        (("Aero", "Rear wing", "Drop the wing, more top speed, 1 click"), ("rear_wing", "delta", -1)),
+        (("Suspension", "Front anti-roll bar", "Stiffen the front, less roll, 1 click"), ("arb_front", "delta", 1)),
+        (("Brakes", "Brake bias", "Move it rearward, the fronts lock, 0.5 %"), ("brake_bias_pct", "delta", -0.5)),
+        (("Brakes", "Brake bias", "Move it forward, rears are locking, 0.5 %"), ("brake_bias_pct", "delta", 0.5)),
+        (("Suspension", "Rear ride height", "Raise the rear, less understeer, 2 mm"), ("rake_mm", "delta", 2.0)),
+        (("Aero", "Rear wing", "More top speed needed, drop the wing, 1 click"), ("rear_wing", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "Rear is too stiff, soften it, 1 click"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "Stiff rear, 1 click, softer"), ("arb_rear", "delta", -1)),
+        (("Fuel", "Fuel load", "62 litres, 3 extra litres for safety"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel load", "55 litres, 5 fewer litres than last race"), ("fuel_load", "set", 55.0)),
+        (("Fuel", "Fuel load", "Down 5 litres"), ("fuel_load", "delta", -5.0)),
+        (("Fuel", "Fuel load", "Short race - 5 litres less"), ("fuel_load", "delta", -5.0)),
+        (("Fuel", "Fuel load", "Rain expected so 3 litres less"), ("fuel_load", "delta", -3.0)),
+        (("Fuel", "Fuel load", "Start with 5 litres less"), ("fuel_load", "delta", -5.0)),
+        (("Brakes", "Brake bias", "0.5 %, to the rear"), ("brake_bias_pct", "delta", -0.5)),
+        (("Brakes", "Brake bias", "0.5 % (rear)"), ("brake_bias_pct", "delta", -0.5)),
+        (("Brakes", "Brake bias", "0.5 % (towards the rear)"), ("brake_bias_pct", "delta", -0.5)),
+        (("Brakes", "Brake bias", "1 %: rearward"), ("brake_bias_pct", "delta", -1.0)),
+        (("Aero", "Rear wing", "-1 click for the 1-stop"), ("rear_wing", "delta", -1)),
+        (("Tyres", "Compound", "Mediums for the one-stop"), ("tyre_compound", "set", "medium")),
+        (("Tyres", "Rear pressures", "-0.3 psi for the long 1-stop stints"), ("press_rear", "delta", -0.3)),
+        (("Electronics", "TC", "+1 to save the rears for the no-stop run"), ("tc", "delta", 1)),
+        (("Strategy", "Plan", "1-stop"), ("pit_stops", "set", 1)),
+        (("Electronics", "TC", "1 (up)"), ("tc", "delta", 1)),
+        (("Electronics", "TC", "2 (down)"), ("tc", "delta", -2)),
+        (("Differential", "Preload", "1 (lower)"), ("diff_preload", "delta", -1)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
+check(item("Aero", "Rear wing", "Rear wing \u2014 drop two clicks") == ("rear_wing", "delta", -2), "a setting name before a dash is not a direction")
+
 done()

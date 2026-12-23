@@ -12709,7 +12709,11 @@ class SetupApplier:
     _RE_REASON = re.compile(r"^\s*(?:to|for|because|as|when|since|if|which|that)\b")
     _RE_PURE = re.compile(r"^\s*(?:(?:a\s+(?:bit|touch|little)|slightly|go|run|move|shift)\s+)*"
                           r"(?:lower|less|more|higher|raise|reduce|up|down|softer|soften|stiffer|stiffen|firmer"
-                          r"|forwards?|rearwards?|back)(?:\s+(?:it|wing|rear wing|downforce|bias|preload|tc|abs|rake))?\s*$")
+                          r"|forwards?|rearwards?|back)(?:\s+(?:it|wing|rear wing|downforce|bias|preload|tc|abs|rake))?\s*$"
+                          r"|^\s*(?:to(?:wards?)?\s+)?(?:the\s+)?(?:rear|front)\s*$")
+    # a fragment that tells the crew to do something, as opposed to one describing the car ("rear is too stiff")
+    _RE_DO = re.compile(r"\b(?:drop|lower|raise|add|remove|reduce|increase|decrease|take|trim|soften|stiffen|softer|stiffer|firmer"
+                        r"|forwards?|rearwards?|back|move|shift|bump|go|bring|crank|wind|run)\b")
     _RE_SAME = re.compile(r"\b(?:no change|unchanged|baseline|as is|as it is|as they are|leave (?:it|them|as|alone)|keep (?:it|them|as)"
                           r"|stay as|same as (?:before|now))\b")
 
@@ -12756,14 +12760,21 @@ class SetupApplier:
                 lead = f"{lead} {more}"             # "Less wing, 2 clicks": the amount belongs to it
         else:
             lead = pick(own) or pick(pieces) or c_low
-            if lead in pieces and cls._RE_SETTING_AMOUNT.search(lead) and not points(lead):
-                # "Drop the wing - 1 click", "Move it rearward, 1 %": the direction is in the fragment before the amount
+            if lead in pieces and (cls._RE_SETTING_AMOUNT.search(lead) or re.fullmatch(r"\s*\d+\s*", lead)) and not points(lead):
+                # the amount doesn't say which way: the instruction is in a fragment next to it. One that tells the crew
+                # what to do ("drop the wing") beats a bare direction after the amount ("1 click, lower"), which beats
+                # a description of the car ("rear is too stiff")
                 k = pieces.index(lead)
-                head = next((x for x, r in reversed(list(zip(pieces[:k], marked[:k]))) if not r and points(x) and not cls._RE_AMOUNT.search(x)), None)
+                heads = [x for x, r in reversed(list(zip(pieces[:k], marked[:k])))
+                         if not r and points(x) and not cls._RE_AMOUNT.search(x)]
+                head = next((x for x in heads if cls._RE_DO.search(x)), None)
+                tail = pieces[k + 1] if k + 1 < len(pieces) and not marked[k + 1] and cls._RE_PURE.match(pieces[k + 1]) else None
                 if head:
                     lead = f"{head} {lead}"
-                elif k + 1 < len(pieces) and not marked[k + 1] and cls._RE_PURE.match(pieces[k + 1]):
-                    lead = f"{lead} {pieces[k + 1]}"     # "1 click, lower", "1 % (rearward)"
+                elif tail:
+                    lead = f"{lead} {tail}"
+                elif heads and cls._RE_SETTING_AMOUNT.search(lead):
+                    lead = f"{heads[0]} {lead}"
         if ":" in lead:
             parts = [x for x in lead.split(":") if x.strip()]
             k = next((n for n, x in enumerate(parts) if cls._RE_SETTING_AMOUNT.search(x)), None)
@@ -12775,7 +12786,12 @@ class SetupApplier:
             if k is not None:
                 # what follows the amount is the reason ("-1 click: more rotation at turn 3"); a heading before it stays
                 # only when the amount doesn't say which way itself ("Less rear wing: 2 clicks")
-                lead = parts[k] if points(parts[k]) else ":".join(parts[:k + 1])
+                if points(parts[k]):
+                    lead = parts[k]
+                elif k + 1 < len(parts) and cls._RE_PURE.match(parts[k + 1]):
+                    lead = f"{parts[k]} {parts[k + 1]}"     # "1 %: rearward"
+                else:
+                    lead = ":".join(parts[:k + 1])
         return lead
 
     @classmethod
@@ -12840,13 +12856,16 @@ class SetupApplier:
                  or re.fullmatch(r"\s*([+-])\s*" + num_f + r"\s*", lead_f)) if one_amount else None
             m2 = None
             if one_amount and not m:
-                m2 = re.match(r"\s*(?:an?\s+)?(add|remove|take out|take off|extra|reduce|drop|lower|cut|top up|up|increase|raise|plus|minus)"
+                sep_f = r"(?:^|[,:;]|\s[-\u2013]\s|\bso\b)\s*"
+                m2 = re.match(r"\s*(?:an?\s+)?(add|remove|take out|take off|extra|reduce|drop|lower|cut|top up|up|down|increase|raise|plus|minus)"
                               r"\s+(?:(?:the\s+)?fuel(?:\s+load)?\s+|it\s+)?(?:by\s+|another\s+|an?\s+extra\s+)?" + num_f + unit_f, lead_f) \
-                    or re.search(r"(?:^|[,:])\s*(?:(?:run|use|carry|load|go|with)\s+)?(?:an?\s+)?()" + num_f + unit_f
-                                 + r"\s+(more|extra|less)(?:\s*$|\s*[,;(]|\s+(?:than|fuel|in|on|for|to|as|so|because|since)\b)", lead_f) \
-                    or re.search(r"(?:^|[,:])\s*(?:(?:add|run|use|carry|load|go|with)\s+)?(?:an?\s+)?()" + num_f
+                    or re.search(sep_f + r"(?:(?:run|use|carry|load|go|with|start(?:\s+with)?)\s+)?(?:an?\s+)?()" + num_f + unit_f
+                                 + r"\s+(more|extra|less|up|down)(?:\s*$|\s*[,;(]|\s+(?:than|fuel|in|on|for|to|as|so|because|since)\b)", lead_f) \
+                    or re.search(sep_f + r"(?:(?:add|run|use|carry|load|go|with|start(?:\s+with)?)\s+)?(?:an?\s+)?()" + num_f
                                  + r"\s+(more|extra|less|fewer)\s+(?:litres?|liters?|kilos?|kg)\b", lead_f) \
                     or re.match(r"\s*take\s+()" + num_f + unit_f + r"\s+(?:of\s+fuel\s+)?(out|off)\b", lead_f)
+                if m2 and re.search(r"\d+(?:\.\d+)?" + unit_f, lead_f[:m2.start(2)]):
+                    m2 = None                        # "62 litres, 3 extra litres for safety": the 62 is the load
             if not m and not m2:                     # "3 litres more than the calculated 58 litres"
                 m2 = re.match(r"\s*(?:an?\s+)?()" + num_f + unit_f + r"\s+(more|extra|less)\s+than\b", lead_f)
             if m or m2:                              # "+5 litres", "add 5 litres", "3 litres less": an amount on top
@@ -12855,7 +12874,7 @@ class SetupApplier:
                 else:
                     word = m2.group(1) or m2.group(3)
                     d = float(m2.group(2)) * (-1 if word in ("remove", "less", "fewer", "take out", "take off", "out", "off", "reduce",
-                                                             "drop", "lower", "cut", "minus") else 1)
+                                                             "drop", "lower", "cut", "minus", "down") else 1)
                 if "start" in s_low and m2 and (m2.group(1) or "") in ("add", "up"):
                     # "Starting fuel: add 62 litres": what goes in the tank, not an amount on top
                     return {"key": "fuel_load", "op": "set", "val": d, "badge": f"{d:g} {u} ✓"}
@@ -12866,7 +12885,9 @@ class SetupApplier:
             v = float(m.group(1))
             return {"key": "fuel_load", "op": "set", "val": v, "badge": f"{v:g} {u} ✓"}
         if strategy or "plan" in s_low or (re.search(r"\bstops?\b", s_low) and "bump" not in s_low) \
-                or re.search(r"\b(?:no|\d+)[- ]stop\b", c_low):
+                or (re.search(r"\b(?:no|\d+)[- ]stop\b", lead_c)
+                    and a_low not in ("tyres", "tyre", "tires", "brakes", "aero", "suspension", "differential", "electronics")
+                    and not re.search(r"click|psi|%|percent|\bmm\b", lead_c)):
             if "no stop" in c_low or "no-stop" in c_low or "no refuel" in c_low or "0-stop" in c_low:
                 return {"key": "pit_stops", "op": "set", "val": 0, "badge": "0 stops ✓"}
             m = re.search(r"(\d+)[- ]stop", c_low)
