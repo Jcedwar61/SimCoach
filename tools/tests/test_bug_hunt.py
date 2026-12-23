@@ -322,15 +322,22 @@ same = c._path() == path
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(lap_file(KA, 95.0), fh)
 loaded = c.load()
-check(same and not loaded and c.ref is None, "a lap saved for another track with the same file name isn't loaded")
-if sc.ref_problem(lap_file(KB, 99.0), need_key=False) is None:
-    d = lap_file(KB, 99.0)
-    c.ref, c.best_time, c.corners, c.best_corner, c.ref_source = d["ref"], 99.0, [], {}, "own"
-    c.save()
-    time.sleep(1.0)
-    kept = glob.glob(path + ".kept-*")
-    check(len(kept) == 1 and json.load(open(kept[0], encoding="utf-8"))["best_time"] == 95.0,
-          "...and saving the new lap keeps the other one as a copy")
+own = c._path()
+check(same and not loaded and c.ref is None and own != path,
+      "a second track whose name comes out as the same file name gets its own file")
+d = lap_file(KB, 99.0)
+c.ref, c.best_time, c.corners, c.best_corner, c.ref_source = d["ref"], 99.0, [], {}, "own"
+c.save()
+time.sleep(1.0)
+with open(path, encoding="utf-8") as fh:
+    first = json.load(fh)
+with open(own, encoding="utf-8") as fh:
+    second = json.load(fh)
+check(first["best_time"] == 95.0 and second["key"] == list(KB) and c._path() == own,
+      "...and both tracks keep their own saved lap")
+c2 = coach()
+c2.store_dir, c2.key = c.store_dir, KA
+check(c2._path() == path, "...while the first track still uses the plain file name")
 
 c = coach()
 c.key = ("ACC", "spa", "gt3")
@@ -390,5 +397,25 @@ with open(c._path(), "w", encoding="utf-8") as fh:
     json.dump(lap_file(("acc", "spa", "porsche"), 95.0), fh)
 c.load()
 check(c._ref_keep is None, "a saved lap whose name differs only in capitals isn't taken for another car's")
+
+# --- rFactor 2 / LMU: local yellow in the driver's own sector ------------------------------------------------------
+rd = sc.LMUReader.__new__(sc.LMUReader)
+tel = bytearray(4096)
+for w in range(4):
+    tel[848 + w * 260 + 179] = 33
+
+
+def rf2_flag(m_sector, flags, phase=5):
+    info, veh = bytearray(1024), bytearray(1024)
+    info[108] = phase
+    info[110:113] = bytes(flags)                # yellow in sector 1, 2, 3
+    veh[102] = m_sector                         # the game counts 0 = sector 3, 1 = sector 1, 2 = sector 2
+    return rd._vehicle_frame("LMU", info, veh, tel, False).flag
+
+
+check(rf2_flag(1, [1, 0, 0]) == "yellow" and rf2_flag(2, [0, 1, 0]) == "yellow" and rf2_flag(0, [0, 0, 1]) == "yellow",
+      "LMU / rFactor 2: a local yellow in the driver's sector is a yellow")
+check(rf2_flag(1, [0, 1, 1]) is None and rf2_flag(0, [1, 1, 0]) is None, "...and one in another sector isn't")
+check(rf2_flag(1, [1, 0, 0], phase=8) is None, "...nor is a leftover flag once the session isn't green")
 
 done()

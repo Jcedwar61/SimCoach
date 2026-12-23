@@ -471,6 +471,26 @@ def open_secret(value):
         return ""
 
 
+def ref_file_path(store, key):
+    """Where the reference lap for (sim, track, car) lives. The file name is the three names with anything but
+    letters, digits, '_', '.', '-' turned into '_', so two different combinations can come out the same
+    ("(992)" and "[992]", or two tracks written in Japanese). When that name already holds another combination's
+    lap, this one gets its own name: the same, plus a short code made from its exact names."""
+    import hashlib
+    plain = os.path.join(store, re.sub(r"[^A-Za-z0-9_.-]+", "_", "__".join(key)) + ".json")
+    own = plain[:-5] + "-" + hashlib.sha1("\x00".join(str(x) for x in key).encode("utf-8")).hexdigest()[:8] + ".json"
+    if os.path.exists(own):
+        return own
+    try:
+        with open(plain, encoding="utf-8") as fh:
+            k = json.load(fh).get("key")
+    except Exception:
+        return plain
+    if isinstance(k, list) and k and [str(x).casefold() for x in k] != [str(x).casefold() for x in key]:
+        return own
+    return plain
+
+
 def set_aside(path, why, log=None):
     """A file of the driver's that can't be read: keep it as <name>.corrupt-<time> rather than let the next save
     overwrite it, so whatever it holds can still be recovered by hand."""
@@ -2154,8 +2174,10 @@ class _RF2Family(Reader):
                    lap_len if lap_len > 500 else None, temps if all(t > -50 for t in temps) else None,
                    _d(tel, 532), wk, press)
         fr.lap_invalid = invalid
+        # mSector counts 0 = sector 3, 1 = sector 1, 2 = sector 2; mSectorFlag is indexed sector 1, 2, 3 and holds
+        # 1 for a local yellow (2 and up are the full-course states), only meaningful while the session is green
         sec = veh[102]
-        local = 0 <= sec <= 2 and sc_info[110 + sec] == 2
+        local = 0 <= sec <= 2 and sc_info[108] == 5 and sc_info[110 + (sec + 2) % 3] == 1
         fr.flag = "fcy" if veh[505] else ("yellow" if local else ("blue" if veh[504] == 6 else None))
         return fr
 
@@ -7247,7 +7269,12 @@ class Coach:
     _RE_SAFE_KEY = re.compile(r"[^A-Za-z0-9_.-]+")
 
     def _path(self):
-        return os.path.join(self.store_dir, self._RE_SAFE_KEY.sub("_", "__".join(self.key)) + ".json")
+        c = getattr(self, "_path_for", None)
+        if c is None or c[0] != (self.key, self.store_dir):
+            c = ((self.key, self.store_dir), ref_file_path(self.store_dir, self.key))
+            if os.path.exists(c[1]):             # settled once the file is there; until then, look each time
+                self._path_for = c
+        return c[1]
 
     def _adopt_raceroom_legacy(self):
         """Before 6.10 RaceRoom cars were saved as 'car <model id>'. Move such a reference (and its session history)
@@ -16705,8 +16732,7 @@ class App:
         if prob:
             messagebox.showerror("SimCoach", f"That file isn't a usable SimCoach reference export: {prob}.")
             return
-        name = re.sub(r"[^A-Za-z0-9_.-]+", "_", "__".join(d["key"])) + ".json"
-        dest = os.path.join(REF_DIR, name)
+        dest = ref_file_path(REF_DIR, [str(x) for x in d["key"]])
         if os.path.exists(dest) and not messagebox.askyesno("SimCoach", "Replace your existing reference for this "
                                                                         "sim, track and car?"):
             return
