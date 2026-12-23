@@ -1445,11 +1445,11 @@ for row, want in (
 
 # round thirty-three
 for row, want in (
-        (("Strategy", "Pit stop", "4 tyres and fuel"), ("pit_stops", "set", 0)),
-        (("Strategy", "Stop 1", "4 tyres and 40 litres"), ("pit_stops", "set", 0)),
-        (("Strategy", "Pit stop lap", "8"), ("pit_stops", "set", 0)),
-        (("Strategy", "Pit stop window", "8-10"), ("pit_stops", "set", 0)),
-        (("Strategy", "Pit stops", "4 tyres and fuel"), ("pit_stops", "set", 0)),
+        (("Strategy", "Pit stop", "4 tyres and fuel"), ("custom", "set", "4 tyres and fuel")),      # no stop count given: a note
+        (("Strategy", "Stop 1", "4 tyres and 40 litres"), ("custom", "set", "4 tyres and 40 litres")),      # no stop count given: a note, not "0 stops"
+        (("Strategy", "Pit stop lap", "8"), ("custom", "set", "8")),      # no stop count given: a note, not "0 stops"
+        (("Strategy", "Pit stop window", "8-10"), ("custom", "set", "8-10")),      # no stop count given: a note, not "0 stops"
+        (("Strategy", "Pit stops", "4 tyres and fuel"), ("custom", "set", "4 tyres and fuel")),      # no stop count given: a note
         (("Strategy", "Pit stops", "1"), ("pit_stops", "set", 1)),
         (("Strategy", "Pit stops", "1 (lap 14)"), ("pit_stops", "set", 1)),
         (("Strategy", "Number of stops", "2"), ("pit_stops", "set", 2)),
@@ -1682,7 +1682,7 @@ for row in (("Fuel", "Fuel saving", "2 litres"), ("Fuel", "Fuel saving", "2 litr
     check(item(*row)[0] == "custom", f"not a fuel load: {row} (got {item(*row)})")
 
 for line_, want_ in (
-        ("Pack 60 litres, one stop around lap 15 and take 40 litres there.", [("fuel_load", "set", 60.0)]),
+        ("Pack 60 litres, one stop around lap 15 and take 40 litres there.", [("fuel_load", "set", 60.0), ("pit_stops", "set", 1)]),
         ("Thirty laps, one stop around lap 15, take 62 litres.", [("pit_stops", "set", 1), ("fuel_load", "set", 62.0)]),
 ):
     got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
@@ -2363,5 +2363,44 @@ for line, want in (
 check(item("Other", "Traction", "More") == ("tc", "delta", 1), "Traction | More")
 check(item("Aids", "Traction ctrl", "Lower for the dry") == ("tc", "delta", -1), "Traction ctrl | Lower")
 check(item("Driver aids", "Traction", "Raise") == ("tc", "delta", 1), "Traction | Raise")
+
+# after 6.32: stop counts in words, strategy rows without a count, run-ups, traction tips
+for row, want in (
+        (("Strategy", "Plan", "Single stop on lap 18"), ("pit_stops", "set", 1)),
+        (("Strategy", "Plan", "Stop once at half distance"), ("pit_stops", "set", 1)),
+        (("Strategy", "Plan", "Double stop, laps 12 and 24"), ("pit_stops", "set", 2)),
+        (("Strategy", "Plan", "We stop twice"), ("pit_stops", "set", 2)),
+        (("Strategy", "Plan", "Non-stop"), ("pit_stops", "set", 0)),
+        (("Strategy", "Pit stops", "None"), ("pit_stops", "set", 0)),
+        (("Strategy", "Pit stops", "1"), ("pit_stops", "set", 1)),
+        (("Strategy", "Plan", "Two-stop, softs then mediums"), ("pit_stops", "set", 2)),
+        (("Strategy", "Start", "Clean first lap, no heroics"), ("custom", "set", "Clean first lap, no heroics")),
+        (("Strategy", "Target lap time", "1:47.5"), ("custom", "set", "1:47.5")),
+        (("Strategy", "Pit window", "Laps 13 to 16"), ("custom", "set", "Laps 13 to 16")),
+        (("Fuel", "Starting fuel", "To drop 0.2 a lap, 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Use per lap", "2.9 litres"), ("fuel_per_lap", "set", 2.9)),
+        (("Aero", "Rear wing", "With the softer rear bar, less"), ("rear_wing", "delta", -1)),
+        (("Suspension", "Rake", "With the softer rear bar, less"), ("rake_mm", "delta", -1)),
+        (("Differential", "Preload", "With the softer rear bar, lower it a click"), ("diff_preload", "delta", -1)),
+        (("From the radio", "", "With the softer rear bar, open the brake ducts 1 click"), ("brake_ducts", "delta", 1)),
+        (("Other", "Traction", "More"), ("tc", "delta", 1)),
+        (("Other", "Traction", "Lower, the track is dry"), ("tc", "delta", -1)),
+        (("Other", "Traction", "Reduce wheelspin by short-shifting"), ("custom", "set", "Reduce wheelspin by short-shifting")),
+        (("Other", "Exit traction", "Lower than in practice, expect wheelspin"), ("custom", "set", "Lower than in practice, expect wheelspin")),
+):
+    check(item(*row) == want, f"row {row} -> {want} (got {item(*row)})")
+for line, want in (
+        ("Single stop on lap 18.", [("pit_stops", "set", 1)]),
+        ("We stop once, on lap 18.", [("pit_stops", "set", 1)]),
+        ("Plan for two stops.", [("pit_stops", "set", 2)]),
+        ("Load 71 litres and plan one stop around lap 16.", [("pit_stops", "set", 1), ("fuel_load", "set", 71.0)]),
+        ("Plan one stop around lap 18 and take 40 litres.", [("pit_stops", "set", 1)]),
+        ("Fill to 90 litres, we stop once on lap 22 and take 55 litres.", [("fuel_load", "set", 90.0), ("pit_stops", "set", 1)]),
+        ("Pack 69 litres, we stop once at half distance.", [("fuel_load", "set", 69.0), ("pit_stops", "set", 1)]),
+):
+    got = [r for _st, r in steps_(line) if r[0] != "custom" and not (r[2] == 0 and r[0] != "pit_stops")]
+    check(got == want, f"spoken {line!r} -> {want} (got {got})")
+got = [r for _st, r in steps_("Go with 59 litres and no stop.") if r[0] != "custom"]
+check(sorted(got) == [("fuel_load", "set", 59.0), ("pit_stops", "set", 0)], f"spoken no stop (got {got})")
 
 done()

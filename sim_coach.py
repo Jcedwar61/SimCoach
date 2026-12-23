@@ -12522,7 +12522,7 @@ def _radio_steps(text):
                         parts.append(f"{m_v.group(1)} the {m_c.group(1)} {m_c.group(2) or m_v.group(2) or ''}{rest_c}")
                 else:
                     parts[-1] += sep + chunk
-            elif re.search(r"(?i)\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", parts[-1]) and re.match(r"(?i)(?:take|add|fill|fuel|put)\b", chunk) \
+            elif re.search(r"(?i)\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)(?:\s+(?:once|twice|again))?\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", parts[-1]) and re.match(r"(?i)(?:take|add|fill|fuel|put)\b", chunk) \
                     and not re.match(r"(?i)\s*(?:in\s+order\s+)?to\b", parts[-1]) \
                     and not (re.match(r"(?i)\s*(?:a|one|two|three|\d+)[- ]stops?\b", parts[-1])     # "One stop around lap 15, take 62 litres"
                              and not re.match(r"(?i)add\b", chunk) and not re.search(r"(?i)\bthere\b|at\s+the\s+stop", chunk)
@@ -12549,6 +12549,22 @@ def _radio_steps(text):
                                     r"(?:clicks?|percent|%|mm)\b.*)$", part)       # "Pack 62 litres and TC up one click"
             both_p += [m_fp.group(1), m_fp.group(2)] if m_fp else [part]
         parts = both_p
+        with_n = []
+        for part in parts:                          # "Plan one stop around lap 18 and take 40 litres": the stop count is its own step
+            fuel_w = r"(?i)\d\s*(?:litres?|liters?|kilos?|kg)\b"
+
+            def count_in(x):
+                x = x.lower()
+                for w_str, d_str in SetupApplier._WORD_NUMS:
+                    x = re.sub(rf"(?<!\w)(?<!\w-){w_str}(?!\w)", d_str, x)
+                return SetupApplier._stop_count(x) is not None or bool(re.search(r"\b(?:no|\d+)[- ](?:pit[- ]?)?stops?\b", x))
+            bits = re.split(r"(?i)(,\s+|\s+and\s+|\s+so\s+)", part)
+            if re.search(fuel_w, part) and len(bits) > 1:
+                k = next((n for n in range(0, len(bits), 2) if count_in(bits[n]) and not re.search(fuel_w, bits[n])), None)
+                if k is not None:
+                    with_n.append(bits[k])
+            with_n.append(part)
+        parts = with_n
         for part in parts:
             part = part.strip(" .!?")
             m_t = re.match(too_w, part)             # "The rear bar is too soft and I'd stiffen it two clicks": what to do, to what
@@ -12565,7 +12581,8 @@ def _radio_steps(text):
 
 
 _RE_SETUP_WORD = re.compile(r"(?i)\b(wing|bias|pressures?|psi|bar|fuel|litres?|liters?|kilos?|kg|anti-roll|arb|preload|diff\w*|"
-                            r"tc|abs|traction|rake|ride height|damp\w*|bump|rebound|toe|camber|ducts?|compound|wets|slicks|"
+                            r"tc|abs|traction|rake|ride height|damp\w*|bump|rebound|toe|camber|ducts?|compound|wets|slicks|inters|intermediates|softs|mediums|hards|"
+                            r"(?:wet|rain|dry|slick|soft|medium|hard)\s+(?:tyres?|tires?|rubber)|"
                             r"stops?|stint|springs?|gear\w*|downforce|splitter|brake|engine map|map|clicks?|mm|millimetres?)\b")
 
 
@@ -12785,6 +12802,18 @@ class SetupApplier:
     }
     _IO_LOCK = threading.Lock()
     _WORD_NUMS = (("one", "1"), ("two", "2"), ("three", "3"), ("four", "4"))
+
+    @staticmethod
+    def _stop_count(c_low):
+        """How many pit stops a plan in words asks for ("single stop on lap 18", "we stop twice", "non-stop"); None if it doesn't say."""
+        if re.search(r"\bnon-?stop\b|\bwithout\s+(?:a\s+(?:pit\s*)?stop|stopping|pitting)\b|\b(?:don'?t|do\s+not|won'?t|no\s+need\s+to)\s+(?:need\s+to\s+)?(?:stop|pit|box)\b", c_low):
+            return 0
+        for rx, n in ((r"\b(?:single|a|1)[- ](?:(?:pit|fuel|tyre|tire)[- ]?)?stop(?:per)?\b(?!\s*\d)|\b(?:stop|pit|box)(?:ping|s)?\s+(?:just\s+|only\s+)?once\b|\b1[- ]stopping\b", 1),
+                      (r"\b(?:double|2)[- ](?:(?:pit|fuel|tyre|tire)[- ]?)?stop(?:s|per|ping)?\b|\b(?:stop|pit|box)(?:ping|s)?\s+twice\b", 2),
+                      (r"\b(?:triple|3)[- ](?:(?:pit|fuel|tyre|tire)[- ]?)?stop(?:s|per|ping)?\b|\b(?:stop|pit|box)(?:ping|s)?\s+3\s+times\b", 3)):
+            if re.search(rx, c_low):
+                return n
+        return None
 
     @classmethod
     def _scope(cls, s_low: str, c_low: str, both_name: str = "both") -> str:
@@ -13075,6 +13104,9 @@ class SetupApplier:
         # "1-2 mm" is a range, not minus 2; a sign in front of it covers both ends ("-1-2 mm" lowers, "+0.5-1 %" raises)
         c_low = re.sub(r"([+-]?)(?<![\d.])(\d+(?:\.\d+)?)[-\u2013](?=\d+(?:\.\d+)?\s*(?:mm|millimet|%|percent))", r"\1\2 to \1", c_low)
         c_low = re.sub(r"^(\s*)-\s+(?=\d{2,}(?:\.\d+)?(?![\d.]|\s*(?:%|percent)))", r"\1", c_low)      # "- 62 litres": a list dash before a full value, not a minus
+        # "With the softer rear bar, lower it a click": what else is on the car, then the instruction
+        c_low = re.sub(r"^\s*(?:with|given|after|now\s+that)\s+(?:the|a|an|that)\s+(?:(?!\b(?:wets?|inters?|slicks?|softs?|mediums?|hards?|tyres?|tires?)\b)[^,;:\d])*,\s*(?=\S)",
+                       "", c_low)
         if re.search(r"\bcooling\b", s_low) and "brake" in f"{a_low} {s_low}" and "duct" not in s_low:
             s_low = s_low.replace("cooling", "ducts")       # "Brake cooling: open 1 click" is the ducts, not the bias
         s_low, c_low = (re.sub(r"\bshock(?: absorber)?s?\b", "dampers", x) for x in (s_low, c_low))
@@ -13120,7 +13152,9 @@ class SetupApplier:
         m_pl = re.search(r"(\d+(?:\.\d+)?)\s*(?:litres?|liters?|kilos?|kg|l)?\s*(?:/|per|a)\s*lap\b", c_low)
         m_1st = re.search(r"(\d+(?:\.\d+)?)", c_low)
         per_lap_c = "per lap" in c_low or bool(m_pl)
-        if "per lap" in s_low or (per_lap_c and (a_low == "fuel" or "fuel" in f"{s_low} {cls._lead(c_low)}") and not (m_pl and m_1st and m_pl.start(1) != m_1st.start())):
+        if "per lap" in s_low or (per_lap_c and (a_low == "fuel" or "fuel" in f"{s_low} {cls._lead(c_low)}") and not (m_pl and m_1st and m_pl.start(1) != m_1st.start()) \
+                and not ("per lap" not in s_low and re.search(r"\d\s*(?:litres?|liters?)\b(?!\s*(?:/|per|a|each|every)\s*lap)", c_low)
+                         and re.match(r"\s*(?:to|for|if|when|by)\b[^,;:]*\blap\b[^,;:]*[,;:]", c_low))):     # "To drop 0.2 a lap, 62 litres": the load
             # (a load with the use per lap in its reason, "62 litres (2.9 per lap)", is a load: handled below)
             m = m_pl or m_1st
             v = float(m.group(1)) if m else 2.4
@@ -13170,13 +13204,13 @@ class SetupApplier:
                 # spoken "you should finish with 3 litres in hand", "you'll burn 58 litres": what is left or used, not the load
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
             stop_frag = not s_low.strip() and re.search(
-                r"\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b|^\s*(?:(?:then|for|taking|take|with)\s+)?(?:(?:\d+|new|fresh)\s+)*"
+                r"\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)(?:\s+(?:once|twice|again))?\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b|^\s*(?:(?:then|for|taking|take|with)\s+)?(?:(?:\d+|new|fresh)\s+)*"
                 r"(?:tyres?|tires?|mediums?|softs?|hards?|slicks?|wets?|inters?)\s+and\s+\d", c_low)
             first_amt = re.search(r"\d+(?:\.\d+)?" + unit_f, c_low)
-            m_onlap = re.search(r"\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", c_low)
+            m_onlap = re.search(r"\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)(?:\s+(?:once|twice|again))?\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", c_low)
             if stop_frag and (bool(m_onlap and first_amt and first_amt.start() < m_onlap.start() and "at the stop" not in c_low) or (re.search(r"\b(?:start\w*|pack|load|fill|fuel\s+to|go\s+with)\b", c_low[(m_onlap.end() if m_onlap and first_amt and m_onlap.end() < first_amt.start() else 0):first_amt.start()].replace("fill", " ") if m_onlap and first_amt and m_onlap.end() < first_amt.start() else (c_low[:first_amt.start()] if first_amt else ""))
                               or re.search(r"\b(?:for|at)\s+the\s+start\b|\bto\s+start\b|\bfirst\s+stint\b|\bno[- ]stop\b|\bin\s+the\s+tank\b|\bon\s+board\b", c_low)
-                              or (not re.search(r"\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", c_low)
+                              or (not re.search(r"\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)(?:\s+(?:once|twice|again))?\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", c_low)
                                   and not re.match(r"\s*(?:then|for|taking|take|with)\b", c_low) and "at the stop" not in c_low))):
                 stop_frag = None                     # "Start with 60 litres and pit around lap 14", "Mediums and 60 litres for the start"
             if (names_f and not re.search(no_stop_f, s_low)) or (at_f and not starts_f and not re.search(no_stop_f, clause_f)) or stop_frag:
@@ -13292,11 +13326,14 @@ class SetupApplier:
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
             return {"key": "fuel_load", "op": "set", "val": v, "badge": f"{v:g} {u} ✓"}
         if strategy or "plan" in s_low or (re.search(r"\bstops?\b", s_low) and "bump" not in s_low) \
-                or (re.search(r"\b(?:no|\d+)[- ]stop\b", lead_c)
+                or ((re.search(r"\b(?:no|\d+)[- ]stop\b", lead_c) or (cls._stop_count(c_low) is not None and not re.search(r"\d\s*(?:litres?|liters?|kg)\b", c_low)))
                     and a_low not in ("tyres", "tyre", "tires", "brakes", "aero", "suspension", "differential", "electronics")
                     and not re.search(r"click|psi|%|percent|\bmm\b", lead_c)):
             if "no stop" in c_low or "no-stop" in c_low or "no refuel" in c_low or "0-stop" in c_low:
                 return {"key": "pit_stops", "op": "set", "val": 0, "badge": "0 stops ✓"}
+            n_w = cls._stop_count(c_low)
+            if n_w is not None:
+                return {"key": "pit_stops", "op": "set", "val": n_w, "badge": f"{n_w} stop{'s' if n_w != 1 else ''} ✓"}
             m = re.search(r"(\d+)[- ](?:pit[- ]?)?stop", c_low) \
                 or (re.search(r"\bstops\b|\b(?:number|count|mandatory)\b", s_low)        # a count, not one stop's lap or tyres
                     and not re.search(r"lap|window|tim|tyre|tire|fuel|length|duration|first|second|last|stop\s+\d", s_low)
@@ -13305,7 +13342,9 @@ class SetupApplier:
             if m:
                 n_st = int(m.group(1))
                 return {"key": "pit_stops", "op": "set", "val": n_st, "badge": f"{n_st} stop{'s' if n_st != 1 else ''} ✓"}
-            return {"key": "pit_stops", "op": "set", "val": 0, "badge": "Strategy ✓"}
+            if re.search(r"\bstops?\b|\bpit", s_low) and re.match(r"\s*(?:none|no|nil|zero|not\s+(?:needed|required|planned)|n/a)\b", c_low):
+                return {"key": "pit_stops", "op": "set", "val": 0, "badge": "0 stops ✓"}       # "Pit stops: none"
+            return {"key": "custom", "op": "set", "val": change, "badge": "Strategy ✓"}     # says nothing about how many stops
         tyre_item = a_low in ("tyres", "tyre", "tires", "tire")
         other_area = a_low in ("suspension", "electronics", "brakes", "aero", "differential", "fuel", "strategy")
         names_tyres = bool(re.search(r"\b(?:slicks?|wets|inters?|intermediates?)\b|\bwet(?: weather)? (?:tyres?|tires?|compound|rubber|set)\b|\b(?:full|heavy) wets?\b",
@@ -13742,7 +13781,8 @@ class SetupApplier:
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "raise to 4": a level to set
         if a_low != "electronics" and not re.search(r"\b(?:tc|abs)\b|traction\s+control", text) \
                 and not re.search(r"\d|click|step|notch|\b(?:one|two|three|four|couple)\b", c_low) \
-                and not (cls._dir(c_low) and "traction" in s_low) \
+                and not ("traction" in s_low and cls._dir(c_low)      # "Traction | More", not a driving tip filed under it
+                         and len(re.split(r"[,;(:]|\s[-\u2013\u2014]\s|\b(?:for|in)\s+the\b", c_low)[0].split()) <= 3) \
                 and not (cls._dir(c_low) and re.match(r"\W*(?:(?:let'?s|we|i'?d|please|just|then|and|go|run|give\s+(?:me|it)|have|turn|bring|put|take|wind|dial)\s+)*(?:the\s+|some\s+|a\s+(?:bit|touch|little)\s+(?:of\s+)?)?"
                                               r"(?:(?:more|less|extra|add|raise|lower|increase|reduce|drop|higher|up|down)\b[^,;.]{0,12}\btraction\b|traction\s+(?:up|down|higher|lower)\b)", c_low)):
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "overheating on traction": a reason
