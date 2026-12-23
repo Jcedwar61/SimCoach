@@ -65,6 +65,16 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Bug-fix release (6.29): a review of the whole app found and fixed about 70 problems.
+    * Setup sheet: brake-bias direction, pressure ranges, hot-pressure targets, one-stop and no-refuel plans and
+      "1-2 clicks" are applied correctly.
+    * Voice commands: ordinary sentences and questions no longer unmute the coach, change tones or apply a setup.
+    * Laps and crew: late last-lap times, drills carried into a race, out-of-date "Box this lap" calls, tyre wear
+      on fresh tyres and RaceRoom rival car names are fixed.
+    * Sims: iRacing field size and race finish, AMS2 time left and tyre pressures, LMU / rFactor 2 local yellows.
+    * Your files: a locked settings, lap or history file is no longer overwritten, and two tracks or cars whose
+      names come out as the same file name each keep their own lap.
+    * App window: "Not now" during an update download, the tones button, unmuting and export errors.
   - One-click SimHub dashboard (6.28):
     * Settings > "Install SimHub dashboard" puts SimCoach's plugin and dashboard into SimHub: no PowerShell.
     * The mouse wheel over a dropdown no longer changes it, and small windows no longer cut off buttons or text.
