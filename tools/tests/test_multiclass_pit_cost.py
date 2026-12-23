@@ -83,6 +83,19 @@ for i in range(5):
     cr.update(frame(0, 0.6 + i / 400.0, car_behind=proto, gap_behind=1.0), now)
     now += 1.0
 check(sum("Faster class behind" in t for t in v.out[n0:]) == 1, "the same car is called again when it comes back later")
+# a prototype lapping us: not the next car in the order, but physically right behind (driving along +x)
+n0 = len(v.out)
+for i in range(6):
+    x = 1000.0 + i * 50.0
+    f = frame(0, 0.65 + i / 400.0, car_behind=gt3, gap_behind=8.0)
+    f.pos = (x, 0.0, 0.0)
+    f.others_meta = [{"pos": (x - 15.0, 0.0, 1.0), "name": "Lapping Lou", "position": 1, "car": "Toyota GR010"},
+                     {"pos": (x + 18.0, 0.0, -1.0), "name": "Ahead Al", "position": 3, "car": "Peugeot 9X8"}]
+    cr.update(f, now)
+    now += 1.0
+said = v.out[n0:]
+check(sum("Faster class behind" in t for t in said) == 1 and not any("Slower class" in t for t in said),
+      f"a lapping prototype right behind is called from its position; a prototype ahead isn't traffic ({said})")
 cr.cfg["strategist_on"] = False
 n0 = len(v.out)
 proto2 = dict(proto, name="Other Proto")
@@ -123,6 +136,22 @@ f = frame(6, 0.5, gap_behind=12.0)
 check(cr._free_stop(f)[1] is False and "come out behind" in cr._free_stop(f)[0], "a 12 s gap doesn't")
 check(cr._free_stop(frame(6, 0.5)) is None, "no claim without a gap")
 
+# back to the garage and out again isn't a pit stop
+cr, v, cfg = crew()
+now = 0.0
+for lap in range(3):
+    for s_ in range(100):
+        cr.update(frame(lap, s_ / 100.0), now)
+        now += 1.0
+for i in range(25):                                         # teleported to the box, sitting there
+    cr.update(frame(3, 0.97, in_pit=True, speed=0.0), now)
+    now += 1.0
+for i in range(8):
+    cr.update(frame(3, 0.97 + i * 0.003, in_pit=True, speed=60.0), now)
+    now += 1.0
+cr.update(frame(4, 0.02), now)
+check(cr.pit_loss(frame(4, 0.02)) is None, "a jump back to the garage isn't timed as a pit stop")
+
 # a drive-through (never stationary) and a practice stop aren't timed
 cr, v, cfg = crew()
 now = 0.0
@@ -143,5 +172,90 @@ sc._sane_config(c2) if hasattr(sc, "_sane_config") else None
 R = sc.Conversation._RE_PIT_COST
 check(all(R.search(t) for t in ("how long is a pit stop", "what does a stop cost", "pit stop loss", "how much time does a stop cost"))
       and not R.search("should i pit this lap"), "'how long is a pit stop' is recognised, 'should I pit' still goes to pit advice")
+
+# --- found in review -------------------------------------------------------------------------------------------------
+check(sc.class_gap("LMU", "Ferrari 296 LMGT3", "Ferrari 499P") == (-1, "proto"), "LMU's LMGT3 names are GT3 cars")
+check(sc.class_gap("LMU", "Oreca 07", "Ferrari 499P")[0] == -1 and sc.class_gap("LMU", "Ferrari 499P", "Oreca 07")[0] == 1
+      and sc.class_gap("LMU", "Ligier JS P320", "Oreca 07")[0] == -1, "a Hypercar is quicker than an LMP2, an LMP2 than an LMP3")
+
+
+def near_frame(i, x, **k):
+    f = frame(0, 0.2 + i / 400.0, **k)
+    f.pos = (x, 0.0, 0.0)
+    f.others_meta = [{"pos": (x - 15.0, 0.0, 1.0), "name": "Lapping Lou", "position": 1, "car": "Toyota GR010"},
+                     {"pos": (x + 18.0, 0.0, -1.0), "name": "Slow Sid", "position": 9, "car": "Mercedes-AMG GT4"}]
+    return f
+
+
+for what, kw in (("in the pit lane", dict(in_pit=True, speed=60.0)), ("behind the safety car", dict(flag="sc")),
+                 ("under yellow", dict(flag="yellow"))):
+    cr, v, cfg = crew()
+    now = 0.0
+    for i in range(40):
+        cr.update(frame(0, i / 400.0), now)
+        now += 1.0
+    n0 = len(v.out)
+    for i in range(8):
+        cr.update(near_frame(i, 1000.0 + i * 17.0, **kw), now)
+        now += 1.0
+    check(not any("class" in t for t in v.out[n0:]), f"no class calls {what}")
+cr, v, cfg = crew()
+now = 0.0
+for i in range(40):
+    cr.update(frame(0, i / 400.0), now)
+    now += 1.0
+n0 = len(v.out)
+for i in range(8):                                          # a GT4 24 m to the side: another piece of road
+    x = 1000.0 + i * 50.0
+    f = frame(0, 0.2 + i / 400.0)
+    f.pos = (x, 0.0, 0.0)
+    f.others_meta = [{"pos": (x + 10.0, 0.0, 24.0), "name": "Pit Pat", "position": 9, "car": "Mercedes-AMG GT4"}]
+    cr.update(f, now)
+    now += 1.0
+check(not any("class" in t for t in v.out[n0:]), "a car well off to the side isn't traffic")
+
+# a pause in the middle of a stop: nothing is stored or said
+cr, v, cfg = crew()
+now = 0.0
+for lap in range(4):
+    for s_ in range(100):
+        cr.update(frame(lap, s_ / 100.0), now)
+        now += 1.0
+for i in range(8):
+    cr.update(frame(3, 0.95 + i * 0.005, in_pit=True, speed=60.0), now)
+    now += 1.0
+for i in range(10):
+    cr.update(frame(3, 0.99, in_pit=True, speed=0.0), now)
+    now += 1.0
+now += 60.0                                                 # paused
+for i in range(10):
+    cr.update(frame(3, 0.99, in_pit=True, speed=0.0), now)
+    now += 1.0
+for i in range(7):
+    cr.update(frame(4, 0.01 + i * 0.005, in_pit=True, speed=60.0), now)
+    now += 1.0
+cr.update(frame(4, 0.05), now)
+check(cr.pit_loss(frame(4, 0.05)) is None and not any("Stop done" in t for t in v.out), "a stop with a pause in it isn't timed")
+
+# one long repair stop doesn't become the track's number
+cfg["pit_loss"] = {"LMU|spa": 28.0}
+cr._pit_visit = {"t": now - 95.0, "at": 4.95, "stopped": True, "ok": True, "seen": now - 1.0}
+cr._on_track = True
+cr.update(frame(5, 0.05), now)
+check(cfg["pit_loss"]["LMU|spa"] == 28.0, f"a 85 s repair stop leaves the usual cost alone ({cfg['pit_loss']})")
+
+# the window opens with the car close behind, later the gap is big: the free stop is still announced
+cr, v, cfg = crew()
+cfg["pit_loss"] = {"LMU|spa": 28.0}
+cr.strat["plan"] = ("stop", 3, 9)
+cr.strat["said"] = set()
+cr._check_pit_opportunity(frame(2, 0.6, gap_behind=3.0), 0.0, 3)
+cr._check_pit_opportunity(frame(4, 0.6, gap_behind=45.0), 200.0, 5)
+allsaid = " ".join(v.out) + " ".join(p[2] for p in cr.pending)
+check("come out behind it" in allsaid and "free stop" in allsaid, f"a stop that becomes free later is still called ({allsaid[:200]})")
+
+R = sc.Conversation._RE_PIT_COST
+check(not R.search("when is my pit stop time") and not R.search("stop time") and R.search("pit stop cost"),
+      "only a clear cost question gets the cost answer")
 
 done()

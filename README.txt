@@ -69,6 +69,12 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Multi-class calls, pit stop cost, AC EVO race data, F1 25 penalties (6.31):
+    * Multi-class races: a quicker class closing in behind and slower-class traffic ahead are called.
+    * Pit stops are timed (pit lane included) and remembered per track; the Strategist says when the gap
+      behind makes your next stop free. Ask "how long is a pit stop?".
+    * AC EVO: spotter, race position, race length, flags, fuel tank size and engine temperatures.
+    * F1 25: time penalties, drive-through and stop-go penalties, corner-cutting warnings.
   - Assetto Corsa spotter and gaps without CrewChiefEx (6.30):
     * With Custom Shaders Patch, SimCoach's own in-game app shares every car's position: nothing to set up.
       Restart Assetto Corsa once after updating.

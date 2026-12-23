@@ -115,4 +115,10 @@ state["t"] = 0.0
 run(20, penalty_s=10, penalty_stops=(1, 0), track_limits=3)
 check(not any("penalty" in t.lower() for t in v2.out), "a penalty that was already there isn't announced as new")
 
+# a broken frame (replayed or synthetic) is cleaned before the crew sees it
+bad = sc.Frame("F1 25", "Silverstone", "Ferrari", 1, 0.5, 250.0, 1, 0, 0, 6, 11000, 45.0, 90.0, False, False,
+               session="race", penalty_s=float("nan"), penalty_stops=(1,))
+g = sc._sane_frame(bad, 1)
+check(g.penalty_s is None and g.penalty_stops is None, "an impossible penalty field is dropped")
+
 done()

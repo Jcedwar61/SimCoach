@@ -70,7 +70,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.30"
+APP_VERSION = "6.31"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -6674,7 +6674,7 @@ _STARTER_CLASS_WORDS = (   # first match wins; a word matches at the start of a 
               "clio", "polo", "kart", "tcr")),
     ("cup", ("cup", "challenge", "trofeo", "carrera")),
     ("gte", ("gte", "gtlm", "rsr", "gt2")),
-    ("gt3", ("gt3",)),
+    ("gt3", ("gt3", "lmgt3")),
 )
 _STARTER_DATA = None
 
@@ -7145,7 +7145,7 @@ def car_class(game, car):
     if game == "RaceRoom":
         return raceroom_class(car) or "gt3"
     n = _plain_name(car)
-    gt = any(f" {w}" in n for w in ("gt1", "gt2", "gt3", "gt4", "gte", "gtr", "gtlm"))
+    gt = any(f" {w}" in n for w in ("gt1", "gt2", "gt3", "lmgt3", "gt4", "gte", "gtr", "gtlm"))
     for cls, words in _STARTER_CLASS_WORDS:
         if cls == "f1" and gt:          # McLaren MP4-12C GT3, McLaren F1 GTR: GT cars, not Formula 1
             continue
@@ -7160,6 +7160,18 @@ CLASS_TIER = {"proto": 1, "gte": 2, "gt3": 2, "cup": 3, "gt4": 4, "road": 5}
 CLASS_SPOKEN = {"proto": "prototype", "gte": "G T E", "gt3": "G T 3", "cup": "cup car", "gt4": "G T 4", "road": "road car"}
 
 
+def _class_tier(cls, car):
+    """CLASS_TIER, with the prototypes split: a Hypercar laps an LMP2, and an LMP2 an LMP3."""
+    t = CLASS_TIER.get(cls)
+    if cls == "proto":
+        n = _plain_name(car)
+        if any(f" {w}" in n for w in ("lmp3", "p320", "js p3", "d08", "duqueine")):
+            return 1.6
+        if any(f" {w}" in n for w in ("lmp2", "oreca", "p217", "js p2")):
+            return 1.3
+    return t
+
+
 def known_class(game, car):
     """The car's class only when its name really says so (car_class falls back to GT3 for anything unknown)."""
     if not car or game == "F1 25" or game in RALLY_GAMES:
@@ -7167,7 +7179,7 @@ def known_class(game, car):
     if game == "RaceRoom":
         return raceroom_class(car)
     n = _plain_name(car)
-    gt = any(f" {w}" in n for w in ("gt1", "gt2", "gt3", "gt4", "gte", "gtr", "gtlm"))
+    gt = any(f" {w}" in n for w in ("gt1", "gt2", "gt3", "lmgt3", "gt4", "gte", "gtr", "gtlm"))
     for cls, words in _STARTER_CLASS_WORDS:
         if cls == "f1" and gt:
             continue
@@ -7180,7 +7192,7 @@ def class_gap(game, my_car, their_car):
     """How another car's class compares with the driver's: -1 quicker class, +1 slower class, 0 same tier, None
     when either class isn't known. Returns (comparison, their class)."""
     mine, theirs = known_class(game, my_car), known_class(game, their_car)
-    a, b = CLASS_TIER.get(mine), CLASS_TIER.get(theirs)
+    a, b = _class_tier(mine, my_car), _class_tier(theirs, their_car)
     if a is None or b is None:
         return None, theirs
     return (-1 if b < a else 1 if b > a else 0), theirs
@@ -8421,6 +8433,7 @@ class Coach:
         ga, gb, rn, dm, pos = f.gap_ahead, f.gap_behind, f.rain, f.damage, f.pos
         wt, ot, en, el, tlim = f.water_temp, f.oil_temp, f.energy, f.energy_lap, f.track_limits
         r10, r30, rl, pr, rt = f.rain_in_10, f.rain_in_30, f.rain_later, f.precip, f.right
+        ps, pst = f.penalty_s, f.penalty_stops
         try:
             bad = (not 0.0 <= p < 1.0 or not -1e6 < f.cur_time < 1e6 or not -1e6 < f.last_time < 1e6
                    or not -1e4 < f.speed < 1e4 or not -10.0 < f.throttle < 10.0 or not -10.0 < f.brake < 10.0
@@ -8428,6 +8441,8 @@ class Coach:
                    or not -1e6 < f.rpm < 1e7 or not 0.0 <= f.max_rpm < 1e7 or not 0 <= f.laps_done < 100000
                    or not 0 <= f.position < 100000 or not 0 <= f.cars < 100000 or not 0 <= f.race_laps < 100000
                    or not -10 <= f.gear < 100000 or (tlim is not None and not 0 <= tlim < 10000)
+                   or (ps is not None and not 0 <= ps < 3600)
+                   or (pst is not None and (len(pst) != 2 or not 0 <= sum(pst) < 200))
                    or (tl is not None and not 0.0 <= tl < 1e7) or (L is not None and not 0.0 <= L < 1e6)
                    or (ga is not None and not 0.0 < ga < 1e5) or (gb is not None and not 0.0 < gb < 1e5)
                    or (wt is not None and not 1.0 < wt < 250.0) or (ot is not None and not 1.0 < ot < 250.0)
@@ -10244,7 +10259,7 @@ class Crew:
         self._fill_base, self._fill_counted = None, False
         self._stop_t, self._stop_counted = None, False
         self._on_track = False
-        self._pit_visit = None
+        self._pit_visit, self._was_out = None, False
         self.prev_fuel = f.fuel
         E = self.eng
         E["said"], E["wear_mark"], E["heavy"], E["dmg"], E["dmg_parts"] = set(), 0, False, None, None
@@ -10319,28 +10334,43 @@ class Crew:
         """Time each race pit stop from pit-lane entry to exit and take off what that stretch of track costs at
         racing speed: what's left is the stop's real cost. Said once at the pit exit and kept for the track."""
         v = getattr(self, "_pit_visit", None)
+        was_out, self._was_out = getattr(self, "_was_out", False), not f.in_pit and f.speed > 20.0
         if f.in_pit:
-            if v is None and self._on_track and f.session == "race" and f.speed > 5.0:
-                self._pit_visit = {"t": now, "at": f.laps_done + f.pct, "stopped": False}
-            elif v is not None and f.speed < 1.0:
-                v["stopped"] = True
+            # only a real pit entry starts the clock: driven in from the track, not a jump back to the garage
+            if v is None and was_out and self._on_track and f.session == "race" and f.speed > 20.0:
+                served = bool(f.penalty_stops and any(f.penalty_stops))
+                self._pit_visit = v = {"t": now, "at": f.laps_done + f.pct, "stopped": False, "ok": not served,
+                                       "seen": now}
+            elif v is not None:
+                if now - v["seen"] > 2.0:                # the game was paused: the clock no longer means anything
+                    v["ok"] = False
+                if f.speed < 1.0:
+                    if now - v["t"] < 1.5:               # stationary at once: a jump to the garage, not a pit entry
+                        v["ok"] = False
+                    v["stopped"] = True
+                v["seen"] = now
             return
         if v is None:
             return
         self._pit_visit = None
         lap = self.avg_lap()
         gone, took = (f.laps_done + f.pct) - v["at"], now - v["t"]
-        if not (v["stopped"] and lap and 0.0 < gone < 0.6 and 8.0 < took < 300.0 and f.session == "race"):
+        if not (v["ok"] and v["stopped"] and now - v["seen"] <= 2.0 and lap and 0.0 < gone < 0.6
+                and 8.0 < took < 300.0 and f.session == "race"):
             return
         loss = took - gone * lap
         if not 5.0 < loss < 180.0:
             return
         old = self.pit_loss(f)
-        self.cfg.setdefault("pit_loss", {})[self._pit_key(f)] = round(loss if old is None else 0.5 * (old + loss), 1)
-        try:
-            save_config(self.cfg)
-        except Exception:
-            pass
+        # one long stop (heavy repairs) doesn't become the track's number; a much shorter one replaces a bad one
+        keep = loss if old is None or loss < 0.6 * old else (0.5 * (old + loss) if loss <= 1.6 * old else old)
+        with _CFG_LOCK:
+            d = self.cfg.get("pit_loss")
+            if not isinstance(d, dict):
+                d = self.cfg["pit_loss"] = {}
+            d[self._pit_key(f)] = round(keep, 1)
+        if f.game != "TEST":
+            save_config_async(self.cfg)                  # not on the telemetry thread: a slow disk mustn't stall it
         if self.on("strategist") and not self.race_finished:
             self.say("strategist", f"Stop done. That cost about {round(loss)} seconds with the pit lane.", now)
 
@@ -10353,7 +10383,8 @@ class Crew:
         if f.gap_behind > loss + 2.0:
             return (f"It's a free stop: the car behind is {round(f.gap_behind)} seconds back and a stop costs about "
                     f"{round(loss)}, so you'd come out still ahead.", True)
-        return (f"A stop costs about {round(loss)} seconds and the car behind is {f.gap_behind:.0f} back, "
+        back = f"{f.gap_behind:.0f}" if f.gap_behind >= 10 else f"{f.gap_behind:.1f}"
+        return (f"A stop costs about {round(loss)} seconds and the car behind is {back} back, "
                 "so you'll come out behind it.", False)
 
     def _multiclass(self, f, now):
@@ -10363,10 +10394,28 @@ class Crew:
         if now - S.get("mc_chk", -9.0) < 1.0 or self.moving_since is None or now - self.moving_since < 20:
             return
         S["mc_chk"] = now
+        if f.in_pit or f.flag in ("yellow", "fcy", "sc", "vsc") or self.flg.get("caution") or f.speed < 40:
+            S["mc_pos"] = None                       # no passing here: say nothing, and start the heading afresh
+            return
         seen = S.setdefault("mc", {})
         for k in [k for k, t in seen.items() if now - t > 45.0]:
             del seen[k]                              # not near for a while: next time it's news again
-        for which, car, gap in (("behind", f.car_behind, f.gap_behind), ("ahead", f.car_ahead, f.gap_ahead)):
+        # the next car in the order, and the cars physically around (a car lapping you isn't next in the order)
+        near_cars = [("behind", f.car_behind, f.gap_behind), ("ahead", f.car_ahead, f.gap_ahead)]
+        was, S["mc_pos"] = S.get("mc_pos"), (f.pos[0], f.pos[2]) if f.pos else None
+        if was and f.pos and f.others_meta:
+            hx, hz = f.pos[0] - was[0], f.pos[2] - was[1]
+            n = math.hypot(hx, hz)
+            if 5.0 < n < 150.0:                      # a real heading: moved since the last look, no teleport
+                for o in f.others_meta:
+                    op = o.get("pos")
+                    if not op:
+                        continue
+                    dx, dz = op[0] - f.pos[0], op[2] - f.pos[2]
+                    along, across = (dx * hx + dz * hz) / n, abs(dx * hz - dz * hx) / n
+                    if abs(along) > 3.0 and across < 8.0 and abs(op[1] - f.pos[1]) < 4.0:
+                        near_cars.append(("behind" if along < 0 else "ahead", dict(o, distance_m=abs(along)), None))
+        for which, car, gap in near_cars:
             if not car or not car.get("car"):
                 continue
             cmp_, cls = class_gap(f.game, f.car, car["car"])
@@ -11151,7 +11200,7 @@ class Crew:
                 if lap_no == open_ and win_key not in S["said"]:
                     S["said"].add(win_key)
                     free = self._free_stop(f)
-                    if free:
+                    if free and free[1]:
                         S["said"].add(f"free_{self.stint}")
                     self.say("strategist",
                              f"Pit window's open from this lap through lap {close}. Clean air ahead, stay out a lap or box when ready."
@@ -13156,7 +13205,7 @@ class Conversation:
     _RE_DAMAGE = re.compile(r"\b(damage (check|report|status)|any damage|is the car (ok|okay|damaged)|"
                             r"how bad is the damage)\b")
     _RE_NEAREST = re.compile(r"\b(nearest cars?|cars? around( me)?|who('s| is) (ahead|in front|behind)|car (ahead|in front|behind))\b")
-    _RE_PIT_COST = re.compile(r"\b(how (long|much time) (is|does|will) (a|the|my) (pit ?stop|stop)|(pit ?stop|pit|stop) (loss|cost|time)"
+    _RE_PIT_COST = re.compile(r"\b(how (long|much time) (is|does|will) (a|the|my) (pit ?stop|stop)|pit ?(stop|lane)? ?(loss|cost)"
                               r"|what does (a|the) (pit ?stop|stop) cost|(cost|lose|losing) (of|in|for|with) (a|the) (pit ?stop|stop|pits))\b")
     _RE_PIT = re.compile(r"\b(should i (pit|box)|when (to|should i) (pit|box)|pit (window|stop|strategy|now)|good time to (make a )?pit( stop)?|box this lap)\b")
     _RE_DEBRIEF = re.compile(r"\b(after[- ]?race (report|debrief)|race debrief|full debrief)\b")
