@@ -4260,6 +4260,151 @@ class SimCastLink:
                 pass
 
 
+# --- installing the SimHub plugin and dashboard (Settings > Install SimHub dashboard) ------------------------
+SIMHUB_EXE = "SimHubWPF.exe"
+SIMHUB_DLL = "SimCoach.SimHub.dll"
+
+
+def _simhub_ok(d):
+    return bool(d) and os.path.isfile(os.path.join(d, SIMHUB_EXE))
+
+
+def simhub_dir():
+    """The folder SimHub is installed in, or None."""
+    found = []
+    if sys.platform == "win32":
+        import winreg
+        for hive, key in ((winreg.HKEY_CURRENT_USER, r"Software\SimHub"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\SimHub"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\SimHub")):
+            try:
+                with winreg.OpenKey(hive, key) as k:
+                    found.append(str(winreg.QueryValueEx(k, "InstallDirectory")[0]))
+            except OSError:
+                pass
+    for env in ("ProgramFiles(x86)", "ProgramFiles"):
+        if os.environ.get(env):
+            found.append(os.path.join(os.environ[env], "SimHub"))
+    return next((os.path.normpath(d) for d in found if _simhub_ok(d)), None)
+
+
+def _run_hidden(*args):
+    import subprocess
+    return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=30,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def simhub_running():
+    if sys.platform != "win32":
+        return False
+    try:
+        return SIMHUB_EXE.lower() in _run_hidden("tasklist", "/FI", f"IMAGENAME eq {SIMHUB_EXE}", "/NH").stdout.lower()
+    except Exception:
+        return False
+
+
+def close_simhub(wait=15.0):
+    """Close SimHub: politely, then by force. False if it is still open (it runs as administrator and we don't)."""
+    for force in ((), ("/F",)):
+        if not simhub_running():
+            return True
+        try:
+            _run_hidden("taskkill", *force, "/IM", SIMHUB_EXE)
+        except Exception:
+            pass
+        end = time.monotonic() + (5.0 if force else wait)
+        while simhub_running() and time.monotonic() < end:
+            time.sleep(0.4)
+    return not simhub_running()
+
+
+def simhub_dash_state(dest, src=None):
+    """None (not installed), "old" (another version of the plugin) or "current"."""
+    src = src or os.path.join(SCRIPT_DIR, "simhub")
+    try:
+        with open(os.path.join(dest, SIMHUB_DLL), "rb") as a, open(os.path.join(src, SIMHUB_DLL), "rb") as b:
+            return "current" if a.read() == b.read() else "old"
+    except OSError:
+        return None
+
+
+def copy_simhub_files(dest, src=None):
+    """Copy the plugin and the dashboard into SimHub's folder. PermissionError: needs an administrator."""
+    src = src or os.path.join(SCRIPT_DIR, "simhub")
+    if not _simhub_ok(dest):
+        raise FileNotFoundError(f"SimHub isn't in {dest}.")
+    dash = os.path.join(src, "dashboard", "SimCoach")
+    if not os.path.isfile(os.path.join(src, SIMHUB_DLL)) or not os.path.isdir(dash):
+        raise FileNotFoundError("SimCoach's simhub folder is missing: run SimCoach-Setup.exe again.")
+    dll, old = os.path.join(dest, SIMHUB_DLL), os.path.join(dest, SIMHUB_DLL + ".old")
+    if simhub_dash_state(dest, src) != "current":
+        try:
+            os.remove(old)                        # left by an update made while SimHub was open
+        except OSError:
+            pass
+        try:
+            shutil.copyfile(os.path.join(src, SIMHUB_DLL), dll)
+        except PermissionError:
+            if not os.path.exists(dll):
+                raise
+            os.replace(dll, old)                  # loaded by SimHub: Windows lets it be renamed, not overwritten
+            try:
+                shutil.copyfile(os.path.join(src, SIMHUB_DLL), dll)
+            except OSError:
+                os.replace(old, dll)
+                raise
+    to = os.path.join(dest, "DashTemplates", "SimCoach")
+    os.makedirs(to, exist_ok=True)
+    for name in os.listdir(dash):
+        a, b = os.path.join(dash, name), os.path.join(to, name)
+        if os.path.exists(b):
+            with open(a, "rb") as fa, open(b, "rb") as fb:
+                if fa.read() == fb.read():
+                    continue
+            shutil.copyfile(b, b + ".bak")        # it may have been edited in Dash Studio
+        shutil.copyfile(a, b)
+
+
+def _simhub_as_admin(dest, close):
+    """Do the copy (and the closing) in a copy of SimCoach that Windows asks permission for. True when it worked."""
+    import subprocess
+    import win32con
+    import win32event
+    import win32process
+    from win32com.shell import shell, shellcon
+    args = [os.path.abspath(__file__), "--install-simhub", dest] + (["--close-simhub"] if close else [])
+    h = shell.ShellExecuteEx(fMask=shellcon.SEE_MASK_NOCLOSEPROCESS, lpVerb="runas", lpFile=sys.executable,
+                             lpParameters=subprocess.list2cmdline(args), nShow=win32con.SW_HIDE)["hProcess"]
+    win32event.WaitForSingleObject(h, 90_000)
+    return win32process.GetExitCodeProcess(h) == 0
+
+
+def install_simhub_dash(dest, restart=False, as_admin=_simhub_as_admin):
+    """Install the plugin and dashboard into SimHub (at dest); restart: close SimHub first and start it again.
+    Returns what to tell the driver; raises when it couldn't."""
+    was_open = simhub_running()
+    closed = close_simhub() if (was_open and restart) else False
+    stuck = was_open and restart and not closed
+    try:
+        if stuck:
+            raise PermissionError("SimHub is running as administrator")
+        copy_simhub_files(dest)
+    except PermissionError:
+        try:
+            ok_ = as_admin(dest, stuck)
+        except Exception as e:
+            raise RuntimeError("Windows permission wasn't given, so nothing was installed." if
+                               getattr(e, "winerror", None) == 1223 else f"Couldn't get Windows permission: {e}") from e
+        if not ok_:
+            raise RuntimeError("Couldn't copy into SimHub's folder. Exit SimHub from its tray icon and try again.")
+        closed = closed or stuck
+    finally:
+        if closed:                                # also after a failed copy: leave SimHub as we found it
+            os.startfile(os.path.join(dest, SIMHUB_EXE))
+    first = "Installed. " if (restart or not was_open) else "Installed. Restart SimHub to load it. "
+    return first + "If SimHub asks to enable the SimCoach plugin, say yes. Then: Dash Studio > SimCoach > Play."
+
+
 class SimHubLink:
     """Feeds SimHub dashboards. Ten times a second this sends one JSON datagram with what the coach knows (delta,
     the coach's last line, focus corners, goals, pace against the target, corner losses, recent laps...) to SimCoach's
@@ -15667,6 +15812,14 @@ class App:
                              variable=self.vars["simhub_link"])
         w_.pack(anchor="w", pady=(4, 0))
         self._adv(w_)
+        sf = ttk.Frame(c, style="Card.TFrame")
+        sf.pack(anchor="w", pady=(6, 2), fill="x")
+        self.simhub_btn = ttk.Button(sf, text="Install SimHub dashboard", style="Small.TButton",
+                                     command=self.install_simhub)
+        self.simhub_btn.pack(side="left")
+        self.simhub_lbl = ttk.Label(sf, text="", style="Mut.TLabel", wraplength=330, justify="left")
+        self.simhub_lbl.pack(side="left", padx=8)
+        self._simhub_state()
         self.vars["second_screen"] = tk.BooleanVar(value=bool(self.cfg.get("second_screen")))
         w_ = ttk.Checkbutton(c, text="Phone / tablet live screen (see the Phone screen button up top)",
                              variable=self.vars["second_screen"])
@@ -16376,6 +16529,49 @@ class App:
         return d
 
     # --- SimHub dashboards (simhub/ and docs/simhub-link.md) ---------------------------------------------------
+    def _simhub_state(self):
+        """The Settings button and its note: is SimHub here, and is the dashboard in it?"""
+        d = simhub_dir()
+        state = simhub_dash_state(d) if d else None
+        self.simhub_btn.configure(text={"old": "Update SimHub dashboard", "current": "Reinstall SimHub dashboard"}.get(
+            state, "Install SimHub dashboard"))
+        self.simhub_lbl.configure(text="SimHub not found on this PC." if not d else {
+            "old": "A newer version is ready.", "current": "Installed: Dash Studio > SimCoach > Play."}.get(
+            state, "SimHub found. One click puts the coaching on it."))
+
+    def install_simhub(self):
+        from tkinter import filedialog, messagebox
+        d = simhub_dir()
+        if not d:
+            if not messagebox.askyesno("SimCoach", "SimCoach couldn't find SimHub. If it's installed, choose "
+                                       f"{SIMHUB_EXE} in its folder.\n\nLook for it now?"):
+                return
+            d = os.path.dirname(filedialog.askopenfilename(title=f"Choose {SIMHUB_EXE}",
+                                                           filetypes=[("SimHub", SIMHUB_EXE)]) or "")
+            if not d:
+                return
+        restart = False
+        if simhub_running():
+            restart = messagebox.askyesnocancel("SimCoach", "SimHub is open and has to restart to load the dashboard."
+                                                "\n\nRestart SimHub now?")
+            if restart is None:
+                return
+        self.vars["simhub_link"].set(True)        # the dashboard is no use without the feed
+        self.cfg["simhub_link"] = True
+        save_config(self.cfg)
+        self._apply_simhub_link()
+        self.simhub_btn.configure(state="disabled")
+        self.simhub_lbl.configure(text="Installing… say yes if Windows asks for permission.")
+
+        def work():
+            try:
+                msg = install_simhub_dash(d, restart)
+            except Exception as e:
+                msg = f"Not installed. {e}"
+            self.log(f"SimHub dashboard: {msg}")
+            self.post(simhub_status=msg)
+        threading.Thread(target=work, daemon=True, name="simhub-install").start()
+
     def _apply_simhub_link(self):
         on = bool(self.cfg.get("simhub_link", True))
         if on and self.simhub is None:
@@ -17611,6 +17807,10 @@ class App:
                 self._update_progress(merged["update_progress"])
             if "update_status" in merged and hasattr(self, "upd_lbl"):
                 self.upd_lbl.configure(text=merged["update_status"])
+            if "simhub_status" in merged:
+                self._simhub_state()
+                self.simhub_btn.configure(state="normal")
+                self.simhub_lbl.configure(text=merged["simhub_status"])
             for ev in sheet_events:
                 if ev.get("setup_close") or (ev.get("setup_toggle") and self._sheet_open()):
                     self._close_sheet()
@@ -18280,6 +18480,9 @@ def main():
     ap.add_argument("--test", action="store_true", help="offline run against simulated laps")
     ap.add_argument("--console", action="store_true", help="no main window, just the small overlay")
     ap.add_argument("--setup", action="store_true", help="installer step: warm up packages and the speech model")
+    ap.add_argument("--install-simhub", metavar="FOLDER", nargs="?", const="",
+                    help="install the SimHub plugin and dashboard (Settings has a button for it)")
+    ap.add_argument("--close-simhub", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--capture", metavar="SECONDS", nargs="?", type=int, const=CAPTURE_DEFAULT_S, default=0,
                     help=f"record raw game data for checking (default {CAPTURE_DEFAULT_S} s) once a sim is running")
     a = ap.parse_args()
@@ -18287,6 +18490,19 @@ def main():
     CAPTURE_AT_START = max(0, a.capture or 0)
     if a.setup:
         sys.exit(first_run_setup())
+    if a.install_simhub is not None:              # also how the Settings button gets administrator rights
+        try:
+            d = a.install_simhub or simhub_dir()
+            if not d:
+                raise FileNotFoundError("SimHub not found on this PC.")
+            if a.close_simhub and not close_simhub():
+                raise RuntimeError("SimHub couldn't be closed.")
+            copy_simhub_files(d)
+        except Exception as e:
+            print(f"Not installed. {e}")
+            sys.exit(1)
+        print(f"Installed into {d}. In SimHub: Dash Studio > SimCoach > Play.")
+        return
     cfg = load_config()
     if not a.test:
         install_crash_logging()

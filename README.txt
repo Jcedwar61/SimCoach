@@ -283,8 +283,10 @@ Tabs & settings
       The same switch is the "Phone / tablet live screen" tick box in Settings. Read-only: nothing on the
       page can change SimCoach. Crew banter never holds up urgent calls: an urgent call cuts it short.
     * SimHub dashboard: "Send coaching to SimHub dashboards" (Settings, on by default) feeds SimCoach's
-      plugin for SimHub. Install it once with simhub\install.ps1 in SimCoach's folder (it copies the
-      plugin and the SimCoach dashboard into SimHub), then restart SimHub. The dashboard has four screens:
+      plugin for SimHub. To install it, click "Install SimHub dashboard" in Settings: SimCoach finds SimHub,
+      copies the plugin and dashboard in and offers to restart SimHub (say yes if Windows asks for permission,
+      and yes if SimHub asks to enable the SimCoach plugin). Then in SimHub: Dash Studio > SimCoach > Play. The
+      button also updates the dashboard after a SimCoach update. The dashboard has four screens:
       Waiting (status, today's goal, target lap), Coach (big delta with a gain/loss bar, the coach's last
       call lit up while it's new, focus corners, goal, lap / last / best / theoretical, pace against the
       target, consistency, position, gaps, fuel, and ON AIR / LISTENING / MUTED / TONES OFF lights),

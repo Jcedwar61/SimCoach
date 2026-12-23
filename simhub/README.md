@@ -13,19 +13,16 @@ control the coach.
 
 ## Install (once)
 
-1. SimCoach 6.22 or later. *Send coaching to SimHub dashboards* is on by default (Settings; it's one of the
-   settings *Show everything* shows).
-2. Run, from SimCoach's folder (the installer puts this `simhub` folder there):
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File simhub\install.ps1 -Restart
-   ```
-   It finds SimHub, copies `SimCoach.SimHub.dll` into it and the dashboard into `DashTemplates\SimCoach`.
-   `-Restart` closes and restarts SimHub; if SimHub runs as administrator, exit it from its tray icon and start
-   it again yourself.
-3. When SimHub starts, say **yes** if it asks to enable the new *SimCoach* plugin. *SimCoach* then appears in
+1. In SimCoach, open **Settings** and click **Install SimHub dashboard**. SimCoach finds SimHub, copies the plugin
+   and dashboard into it, and offers to restart SimHub if it's open. Say yes if Windows asks for permission. If your
+   SimHub is somewhere unusual, SimCoach asks you to point to `SimHubWPF.exe`.
+2. When SimHub starts, say **yes** if it asks to enable the new *SimCoach* plugin. *SimCoach* then appears in
    SimHub's left menu, saying *Connected to SimCoach …* once SimCoach is open.
-4. **Dash Studio → SimCoach → Play**, or pick *SimCoach* for your device, or open it on a phone or tablet
+3. **Dash Studio → SimCoach → Play**, or pick *SimCoach* for your device, or open it on a phone or tablet
    from SimHub's web page (`http://<this PC>:8888`).
+
+After a SimCoach update, the same button says **Update SimHub dashboard** when there's a newer version. If you edited
+the dashboard in Dash Studio, your version is kept next to it as `SimCoach.djson.bak`.
 
 Preview it without driving: close SimCoach and run `python simhub\demo_feed.py`.
 
@@ -84,5 +81,6 @@ Events (for LED effects, ShakeIt and sounds): `SimCoach.CoachLine`, `SimCoach.Ne
   against your SimHub's own DLLs (no Visual Studio); the result is `SimCoach.SimHub.dll`.
 * `make_dashboard.py`: writes `dashboard/SimCoach/`. Change the dashboard there and regenerate, or edit it
   in Dash Studio.
+* `install.ps1`: the same install as a script, for working from a clone.
 * `demo_feed.py`: a made-up session for designing without a sim.
 * The wire format between SimCoach and the plugin: [docs/simhub-link.md](../docs/simhub-link.md).

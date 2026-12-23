@@ -44,6 +44,38 @@ jobs:
           if (-not (Select-String -Path "$inst\install.log" -Pattern 'Ready\.' -Quiet)) { 'The downloads did not finish'; exit 1 }
           if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SimCast') { 'A silent install must not install SimCast'; exit 1 }
           "INST=$inst" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Install SimHub dashboard (Settings button) into a stand-in SimHub
+        run: |
+          # a stand-in SimHub that holds an older plugin loaded, as the real one does while it's open
+          $hub = "$env:RUNNER_TEMP\SimHub"; New-Item -ItemType Directory -Force $hub | Out-Null
+          $dll = "$hub\SimCoach.SimHub.dll"
+          Add-Type -TypeDefinition 'public class OldPlugin {}' -OutputAssembly $dll -OutputType Library
+          Add-Type -TypeDefinition 'class P { static void Main() { System.Reflection.Assembly.LoadFrom(System.AppDomain.CurrentDomain.BaseDirectory + "SimCoach.SimHub.dll").GetTypes(); System.Threading.Thread.Sleep(600000); } }' -OutputAssembly "$hub\SimHubWPF.exe" -OutputType ConsoleApplication
+          New-Item 'HKCU:\Software\SimHub' -Force | Out-Null
+          Set-ItemProperty 'HKCU:\Software\SimHub' InstallDirectory $hub
+          $want = (Get-FileHash "$env:INST\simhub\SimCoach.SimHub.dll").Hash
+          $uv = (Get-Command uv.exe -ErrorAction SilentlyContinue).Source
+          if (-not $uv) { $uv = @("$env:INST\uv.exe", "$env:USERPROFILE\.local\bin\uv.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1 }
+          $py = (& $uv python find --script "$env:INST\sim_coach.py" | Select-Object -Last 1)
+          "SimCoach's Python: $py"
+          Start-Process "$hub\SimHubWPF.exe"; Start-Sleep 3
+          # open: the loaded plugin is set aside and the new one put in its place
+          & $py "$env:INST\sim_coach.py" --install-simhub
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ((Get-FileHash $dll).Hash -ne $want -or -not (Test-Path "$dll.old")) { 'The loaded plugin was not replaced'; exit 1 }
+          if (-not (Test-Path "$hub\DashTemplates\SimCoach\SimCoach.djson")) { 'No dashboard'; exit 1 }
+          # the permission route: a second copy of SimCoach, run as administrator, closes SimHub and copies
+          Remove-Item "$hub\DashTemplates" -Recurse -Force
+          $code = "import sys; sys.path.insert(0, sys.argv[1]); import sim_coach as s; d = s.simhub_dir(); print(d, s.simhub_running()); sys.exit(0 if s._simhub_as_admin(d, True) and not s.simhub_running() else 1)"
+          & $py -c $code $env:INST
+          if ($LASTEXITCODE -ne 0) { 'The permission route failed'; exit 1 }
+          if (-not (Test-Path "$hub\DashTemplates\SimCoach\SimCoach.djson")) { 'No dashboard after the permission route'; exit 1 }
+          # the whole button: SimHub open -> closed, files in, started again
+          Start-Process "$hub\SimHubWPF.exe"; Start-Sleep 2
+          $code = "import sys; sys.path.insert(0, sys.argv[1]); import sim_coach as s; print(s.install_simhub_dash(s.simhub_dir(), True)); import time; time.sleep(3); sys.exit(0 if s.simhub_running() else 1)"
+          & $py -c $code $env:INST
+          if ($LASTEXITCODE -ne 0) { 'SimHub was not started again'; exit 1 }
+          Get-Process SimHubWPF | Stop-Process -Force
       - name: The SimCast option installs SimCast (latest release, checksum-checked)
         run: |
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$env:INST\install.ps1" -Dest "$env:INST" -Step simcast

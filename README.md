@@ -43,6 +43,30 @@ through every tab.
 | ![Phone screen with live delta, lap, fuel and focus](docs/media/phone-screen.png) | ![Session report](docs/media/reports.png) |
 | **Phone screen**: live delta, lap, fuel and focus on a phone or tablet on the same Wi-Fi. | **Reports**: a written report for each session. |
 
+## SimHub dashboard
+
+![SimCoach's SimHub dashboard: live delta, the coach's last call, focus corners, lap times, gaps and fuel](simhub/screenshots/coach.jpg)
+
+Already use SimHub? Put the coaching on your wheel display, tablet, phone, second monitor or in-game overlay.
+It's included with SimCoach.
+
+**Install it, no commands or file copying:**
+
+1. In SimCoach, open **Settings** and click **Install SimHub dashboard**. SimCoach finds SimHub, copies everything in
+   and offers to restart SimHub. Say yes if Windows asks for permission.
+2. If SimHub asks to enable the **SimCoach** plugin, say yes.
+3. In SimHub, open **Dash Studio → SimCoach → Play**. On a phone or tablet on the same Wi-Fi, open
+   `http://<your PC's address>:8888`.
+
+**Use it:** start SimCoach and drive. Tap the bottom-left or bottom-right of the dash to change screen.
+
+| ![Corners and laps screen](simhub/screenshots/corners.jpg) | ![Controls screen](simhub/screenshots/controls.jpg) |
+|---|---|
+| **Corners & laps**: where the time went last lap and why, your last eight laps, and your goal corners. | **Controls**: touch buttons to repeat the last call, mute, and switch braking tones, the overlay, the setup sheet and data capture. |
+
+You can also map those controls and push-to-talk to any button SimHub sees, such as a button box or Stream Deck, and
+use every value in your own dashboards. The [SimHub guide](simhub/README.md) has the details.
+
 ## Get going in three steps
 
 1. **Install:** run `SimCoach-Setup.exe`. It installs Python, SimCoach's packages and free offline speech
@@ -92,7 +116,8 @@ with SimHub. iRacing has no spotter or tyre calls (see [README.txt](README.txt))
   share your own best laps in one click (free GitHub sign-in).
 - **Overlay and phone screen:** a click-through overlay with delta and pedal traces, and a live page for a
   phone or tablet on the same Wi-Fi.
-- **SimHub dashboard:** the coaching on any SimHub screen, with buttons for the coach; see [simhub/](simhub/).
+- **SimHub dashboard:** the coaching on any SimHub screen, installed with one click; see
+  [SimHub dashboard](#simhub-dashboard).
 - **Talk to it:** push-to-talk with offline speech recognition; optional AI answers, banter, setup briefings
   and commands in your own words through OpenAI, Google Gemini, DeepSeek or Anthropic (Claude), with automatic fallback.
 - **Works with [SimCast](https://github.com/Jcedwar61/SimCast):** its commentary booth lowers while the coach and
