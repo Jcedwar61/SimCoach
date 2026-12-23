@@ -53,8 +53,9 @@ One-time game settings
       shares rain, track wetness, puddles, and Pure Planner weather transitions, and applies the setup
       changes you tick on the setup sheet to your car. Restart AC once after installing or updating
       SimCoach so it loads the app.
-    * Spotter & gaps: uses the CrewChiefEx Python app (Content Manager > Settings > Assetto Corsa > Python
-      apps). Make sure CrewChiefEx is ticked there; SimCoach does not switch it on for you.
+    * Spotter & gaps: with Custom Shaders Patch there is nothing to set up, the same SimCoach app shares
+      every car's position. Without Custom Shaders Patch, SimCoach uses the CrewChiefEx Python app if it is
+      ticked in Content Manager > Settings > Assetto Corsa > Python apps.
   - ACC, AC Rally, LMU, RaceRoom: nothing needed. (RaceRoom cars are named from SimCoach's built-in list of
     360 cars; a car added to RaceRoom after this version shows as "car <number>" until SimCoach is updated.)
   - Running SimHub and SimCoach together: no setup needed. SimCoach shares UDP port 20777 with SimHub when
@@ -65,6 +66,10 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Assetto Corsa spotter and gaps without CrewChiefEx (6.30):
+    * With Custom Shaders Patch, SimCoach's own in-game app shares every car's position: nothing to set up.
+      Restart Assetto Corsa once after updating.
+    * CrewChiefEx is still used as a fallback when Custom Shaders Patch or SimCoach's app isn't available.
   - Bug-fix release (6.29): a review of the whole app found and fixed about 70 problems.
     * Setup sheet: brake-bias direction, pressure ranges, hot-pressure targets, one-stop and no-refuel plans and
       "1-2 clicks" are applied correctly.
@@ -136,8 +141,8 @@ What's new (latest updates)
       Full-course yellows work in LMU and rFactor 2. Safety car and virtual safety car calls work in F1 25,
       and the "Green flag" call (when a caution ends) works in LMU, rFactor 2, and F1 25.
     * Built-in spotter ("Car left / Car right / Three wide / Clear / Still there") and live gaps to cars
-      ahead and behind work natively in ACC, LMU, rFactor 2, AMS2, RaceRoom, F1 25, and AC (via
-      CrewChiefEx), with automatic tyre-radius calibration for lock-up and wheelspin detection across all
+      ahead and behind work natively in ACC, LMU, rFactor 2, AMS2, RaceRoom, F1 25, and AC (with
+      Custom Shaders Patch), with automatic tyre-radius calibration for lock-up and wheelspin detection across all
       wheel-speed sims.
 
 

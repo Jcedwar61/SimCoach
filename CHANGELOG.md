@@ -2,6 +2,13 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.30
+* **Assetto Corsa spotter and gaps without CrewChiefEx:** with Custom Shaders Patch, the app SimCoach already installs into
+  Assetto Corsa now shares every car's position, so "Car left / Car right" and the gaps to the cars ahead and behind
+  work with nothing else to set up. Restart Assetto Corsa once after updating so it loads the new version.
+* **CrewChiefEx is still a fallback:** without Custom Shaders Patch, or if SimCoach's own app isn't running or can't be
+  read, SimCoach uses CrewChiefEx when it is switched on, exactly as before.
+
 ## What's new in 6.29
 A bug-fix release: a review of the whole app found and fixed about 70 problems.
 
