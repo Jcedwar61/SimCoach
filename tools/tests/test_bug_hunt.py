@@ -1368,4 +1368,28 @@ for row in (("Suspension", "Ride height", "Front: -1 mm"), ("Suspension", "Ride 
 check(item("Suspension", "Ride height", "More front bite: +1 mm") == ("rake_mm", "delta", 1.0), "a benefit heading does not name the end")
 check(item("Tyres", "Pressures", "All four - 0.3 psi") == ("press_all", "delta", -0.3), "all four - 0.3 psi is a drop")
 
+# round thirty
+for row, want in (
+        (("Tyres", "Starting pressures", "Raise pressures - 0.3 psi"), ("press_all", "delta", 0.3)),
+        (("Tyres", "Starting pressures", "Cold pressures - 0.3 psi higher"), ("press_all", "delta", 0.3)),
+        (("Tyres", "Starting pressures", "Baseline - 0.2 psi"), ("press_all", "delta", -0.2)),
+        (("Suspension", "Rake", "Raise 1-2 mm"), ("rake_mm", "delta", 2.0)),
+        (("Suspension", "Rake", "+1-2 mm"), ("rake_mm", "delta", 2.0)),
+        (("Suspension", "Rear ride height", "1-2 mm higher"), ("rake_mm", "delta", 2.0)),
+        (("Suspension", "Rake", "Lower 1-2 mm"), ("rake_mm", "delta", -2.0)),
+        (("Suspension", "Ride height", "Rear - lower 2 mm"), ("rake_mm", "delta", -2.0)),
+        (("Suspension", "Ride height", "Rear, lower 2 mm"), ("rake_mm", "delta", -2.0)),
+        (("Suspension", "Ride height", "Rear - raise 3 mm"), ("rake_mm", "delta", 3.0)),
+        (("Suspension", "Ride height", "Rear - 3 mm lower"), ("rake_mm", "delta", -3.0)),
+        (("Fuel", "Starting fuel", "\u201362 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "\u2013 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "\u20133 litres"), ("fuel_load", "delta", -3.0)),
+        (("Aero", "Rear wing", "- 2 clicks"), ("rear_wing", "delta", -2)),
+        (("Tyres", "Pressures", "26.5 psi when the track is hot"), ("press_all", "set", 26.5)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Tyres", "Pressures", "27.5 psi once the tires are hot"), ("Tyres", "Pressures", "27.5 psi when all four are hot"),
+            ("Tyres", "Pressures", "27.5 psi once the slicks are hot"), ("Tyres", "Pressures", "27.5 psi once the tyres are hot")):
+    check(item(*row)[0] == "custom", f"a hot target is a note: {row} (got {item(*row)})")
+
 done()

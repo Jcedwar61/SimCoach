@@ -12856,8 +12856,10 @@ class SetupApplier:
             lead = pieces[0]                        # "Softer, worth 2 % more traction"
             more = next((x for x, r in zip(pieces[1:], marked[1:]) if not r and cls._RE_SETTING_AMOUNT.search(x)
                          and not says(x) and len(x.split()) <= 3), None)
+            if not more and re.match(r"\s*(?:the\s+)?rear\s*$", pieces[0]):
+                more = next((x for x, r in zip(pieces[1:], marked[1:]) if not r and cls._RE_SETTING_AMOUNT.search(x)), None)
             if more:
-                lead = f"{lead} {more}"             # "Less wing, 2 clicks": the amount belongs to it
+                lead = f"{lead} {more}"             # "Less wing, 2 clicks": the amount belongs to it ("Rear - lower 2 mm" too)
         else:
             lead = pick(own) or pick(pieces) or c_low
             if lead in pieces and (cls._RE_SETTING_AMOUNT.search(lead) or re.fullmatch(r"\s*\d+\s*", lead)) and not points(lead):
@@ -12949,8 +12951,10 @@ class SetupApplier:
         a_low, s_low, c_low = (area or "").lower(), (setting or "").lower(), (change or "").lower()
         c_low = c_low.replace("\u2212", "-")        # a typographic minus is a minus
         # so is a dash that opens the change (or follows a colon or bracket) right before a number: "\u20131 click", "- 2 clicks"
-        c_low = re.sub(r"(^\s*|[:(]\s*)[\u2013\u2014](?=\s*\d)", r"\1-", c_low)
-        c_low = re.sub(r"(^\s*|[:(]\s*)([+-])\s+(?=\d)", r"\1\2", c_low)
+        # (not before a figure of 15 or more: "\u2013 62 litres" is the load, not 62 litres less)
+        c_low = re.sub(r"(^\s*|[:(]\s*)[\u2013\u2014](?=\s*(?:\d|1[0-4])(?:\.\d+)?(?!\d))", r"\1-", c_low)
+        c_low = re.sub(r"(^\s*|[:(]\s*)([+-])\s+(?=(?:\d|1[0-4])(?:\.\d+)?(?!\d))", r"\1\2", c_low)
+        c_low = re.sub(r"(\d)-(?=\d+(?:\.\d+)?\s*(?:mm|millimet))", r"\1 to ", c_low)        # "1-2 mm" is a range, not minus 2
         s_low, c_low = (re.sub(r"\bshock(?: absorber)?s?\b", "dampers", x) for x in (s_low, c_low))
         for w_str, d_str in cls._WORD_NUMS:
             c_low = re.sub(rf"\b{w_str}\b", d_str, c_low)
@@ -13134,7 +13138,8 @@ class SetupApplier:
             m_rng = re.search(r"(\d{2}(?:\.\d+)?)\s*(?:to|-|–)\s*(\d{2}(?:\.\d+)?)\s*psi", c_low)
             m_d = re.search(r"(?<![\d.])([+-]\s*\d+(?:\.\d+)?)\s*psi", c_low)
             if m_d and m_d.group(1)[0] == "-" and m_d.group(1)[1:2] == " " and re.search(r"[a-z)]\s$", c_low[:m_d.start()]) \
-                    and not re.search(r"\b(?:baseline|current|default|stock|standard|value|setting|pressures?)\s$", c_low[:m_d.start()]):
+                    and not (re.search(r"\b(?:baseline|current|default|stock|standard|value|setting|pressures?)\s$", c_low[:m_d.start()])
+                             and not cls._RE_MORE.search(c_low) and not re.search(r"\bbump\b", c_low)):
                 m_d = None                          # "Cold - 26.5 psi": a dash after a heading, not a minus
             if m_d and abs(float(m_d.group(1).replace(" ", ""))) >= 15:
                 m_d = None                          # nobody changes a tyre by 15 psi: "All 4 - 26.5 psi" is the value
@@ -13146,7 +13151,8 @@ class SetupApplier:
                 r"(?<!run )(?<!running )(?<!too )(?<!are )(?<! is )(?<! get )(?<!getting )\bhot\b"
                 r"(?!\s+(?:rears?|fronts?|tyres?|track|day|weather|conditions|race)\b)"
                 r"|\bon\s+hot\s+(?:tyres?|pressures?)\b|\bafter\s+\d+\s+hot\s+laps?\b"
-                r"|\b(?:when|once|until|after)\b[^,;(]{0,30}\b(?:tyres?|pressures?|they|rears?|fronts?)\s+(?:are|get|is)\s+hot\b", c_low)) \
+                r"|\b(?:when|once|until|after)\b(?![^,;(]{0,30}\b(?:track|day|weather|it|conditions|air|tarmac|asphalt|ambient|sun"
+                r"|temps?|temperatures?)\s+(?:are|gets?|is)\s+hot\b)[^,;(]{0,30}\b(?:are|gets?|is)\s+hot\b", c_low)) \
                 or bool(m_hots and not re.search(r"\d{2}(?:\.\d+)?\s*psi", c_low[:m_hots.start()]))
             if hot_p and not m_d and not re.search(verb_p, c_low.split("(")[0]) \
                     and not re.search(r"\b(?:up|raise|add|bump|increase|down|drop|bleed|lower|reduce|decrease|remove|less|more)\b",
