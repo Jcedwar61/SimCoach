@@ -1417,4 +1417,30 @@ for row, want in (
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 
+# round thirty-two
+for row, want in (
+        (("Fuel", "Fuel load", "Reduce 64 to 60 litres"), ("fuel_load", "set", 60.0)),
+        (("Fuel", "Fuel load", "Increase 58 to 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel load", "Add 2 to 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel load", "+3 to 65 litres"), ("fuel_load", "set", 65.0)),
+        (("Fuel", "Fuel load", "Add 2-3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "Add 5-10 litres"), ("fuel_load", "delta", 10.0)),
+        (("Fuel", "Fuel load", "Add two to three litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "+2 to +3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "-1 to -2 litres"), ("fuel_load", "delta", -2.0)),
+        (("Fuel", "Fuel load", "Safety margin: +3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "Wet race: +5 litres"), ("fuel_load", "delta", 5.0)),
+        (("Fuel", "Starting fuel", "Race: 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Suspension", "Rake", "-1\u20132 mm"), ("rake_mm", "delta", -2.0)),
+        (("Brakes", "Brake bias", "-0.5\u20131 %"), ("brake_bias_pct", "delta", -1.0)),
+        (("Suspension", "Rake", "Lower 1\u20132 mm"), ("rake_mm", "delta", -2.0)),
+        (("Strategy", "Pit stops", "1"), ("pit_stops", "set", 1)),
+        (("Strategy", "Pit stops", "Two"), ("pit_stops", "set", 2)),
+        (("Strategy", "Pit stops", "1 pit stop"), ("pit_stops", "set", 1)),
+        (("Strategy", "Plan", "1 pit stop, lap 14"), ("pit_stops", "set", 1)),
+        (("Strategy", "Pit stops", "One stop"), ("pit_stops", "set", 1)),
+        (("Strategy", "Pit stops", "None"), ("pit_stops", "set", 0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
 done()

@@ -12955,15 +12955,21 @@ class SetupApplier:
         c_low = re.sub(r"(^\s*|[:(]\s*)[\u2013\u2014](?=\s*(?:\d|1[0-4])(?:\.\d+)?(?!\d))", r"\1-", c_low)
         c_low = re.sub(r"(^\s*|[:(]\s*)([+-])\s+(?=(?:\d|1[0-4])(?:\.\d+)?(?!\d))", r"\1\2", c_low)
         # "1-2 mm" is a range, not minus 2; a sign in front of it covers both ends ("-1-2 mm" lowers, "+0.5-1 %" raises)
-        c_low = re.sub(r"([+-]?)(?<![\d.])(\d+(?:\.\d+)?)-(?=\d+(?:\.\d+)?\s*(?:mm|millimet|%|percent))", r"\1\2 to \1", c_low)
+        c_low = re.sub(r"([+-]?)(?<![\d.])(\d+(?:\.\d+)?)[-\u2013](?=\d+(?:\.\d+)?\s*(?:mm|millimet|%|percent))", r"\1\2 to \1", c_low)
         c_low = re.sub(r"^(\s*)-\s+(?=\d{2,}(?:\.\d+)?(?![\d.]|\s*(?:%|percent)))", r"\1", c_low)      # "- 62 litres": a list dash before a full value, not a minus
-        # a fuel amount given as a range is its upper end: "Add 2-3 litres" adds 3, it does not set the tank to 3
-        c_low = re.sub(r"(?<![\d.])\d+(?:\.\d+)?(?:[-\u2013]|\s+to\s+)(?=\d+(?:\.\d+)?\s*(?:litres?|liters?|kilos?|kg|l\b))", "", c_low)
         if re.search(r"\bcooling\b", s_low) and "brake" in f"{a_low} {s_low}" and "duct" not in s_low:
             s_low = s_low.replace("cooling", "ducts")       # "Brake cooling: open 1 click" is the ducts, not the bias
         s_low, c_low = (re.sub(r"\bshock(?: absorber)?s?\b", "dampers", x) for x in (s_low, c_low))
         for w_str, d_str in cls._WORD_NUMS:
             c_low = re.sub(rf"\b{w_str}\b", d_str, c_low)
+
+        def fuel_range(m_r):
+            # a small fuel amount given as a range is its upper end: "Add 2-3 litres" adds 3, it does not set the tank to 3
+            # ("Reduce 64 to 60 litres" and "Add 2 to 62 litres" are not ranges: the second figure is the load)
+            lo, hi = float(m_r.group(1)), float(m_r.group(2))
+            return m_r.group(2) if lo < 15 and lo < hi <= max(2 * lo, lo + 10) else m_r.group(0)
+        c_low = re.sub(r"(?<![\d.])(\d+(?:\.\d+)?)(?:[-\u2013]|\s+to\s+)[+-]?(\d+(?:\.\d+)?)(?=\s*(?:litres?|liters?|kilos?|kg|l\b))",
+                       fuel_range, c_low)
         # Which setting the row is about. A row that names it in its setting name stays on it, whatever its area or its
         # reason say ("Rear anti-roll bar: soften 1 click, allowing better rotation", "Brakes / ABS: +1"). Otherwise the
         # instruction decides, up to the first mention of a different setting ("Raise TC 1 click to cover the low wing").
@@ -13032,6 +13038,10 @@ class SetupApplier:
                 or (not re.search(r"\d+(?:\.\d+)?" + unit_f, lead_f) and len(re.findall(r"\d+(?:\.\d+)?", lead_f)) == 1)
             m = (re.match(r"\s*([+-])\s*" + num_f + unit_f, lead_f)
                  or re.fullmatch(r"\s*([+-])\s*" + num_f + r"\s*", lead_f)) if one_amount else None
+            if one_amount and not m:                 # "Safety margin: +3 litres": a small signed amount after a label
+                m = re.search(r":\s*([+-])\s*" + num_f + unit_f, lead_f)
+                if m and float(m.group(2)) >= 15:
+                    m = None
             m2 = None
             if one_amount and not m:
                 sep_f = (r"(?:^|[,:;]|\s[-\u2013]\s|\bso\b)\s*"
@@ -13091,7 +13101,8 @@ class SetupApplier:
                     and not re.search(r"click|psi|%|percent|\bmm\b", lead_c)):
             if "no stop" in c_low or "no-stop" in c_low or "no refuel" in c_low or "0-stop" in c_low:
                 return {"key": "pit_stops", "op": "set", "val": 0, "badge": "0 stops ✓"}
-            m = re.search(r"(\d+)[- ]stop", c_low)
+            m = re.search(r"(\d+)[- ](?:pit[- ]?)?stop", c_low) \
+                or (re.search(r"\bstops?\b", s_low) and re.match(r"\s*(\d)(?![\d.])(?!\s*(?:laps?|litres?|liters?|l\b|kg|min|sec|%|x\b))", c_low))
             if m:
                 n_st = int(m.group(1))
                 return {"key": "pit_stops", "op": "set", "val": n_st, "badge": f"{n_st} stop{'s' if n_st != 1 else ''} ✓"}
