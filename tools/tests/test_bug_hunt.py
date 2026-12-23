@@ -2179,4 +2179,35 @@ for ch, want in (
 ):
     check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
 
+# round fifty-six
+for ch, want in (
+        ("Softs or mediums: softs won't last, mediums", "medium"),
+        ("Wets or slicks, wets will overheat, slicks", "slick"),
+        ("Softs or mediums? Softs won't last, so start on mediums", "medium"),
+        ("Inters or slicks? Slicks won't switch on, inters", "wet"),
+        ("Softs or mediums? Softs to start, mediums to finish", "slick"),
+        ("Softs or mediums? Mediums to start, softs to finish", "medium"),
+        ("Softs or mediums? Mediums: softs overheat", "medium"),
+        ("Slicks? Yes, the wets would overheat", "slick"),
+        ("Softs and mediums: softs last", "medium"),
+        ("Softs won't last, medium slick", "medium"),
+        ("Wets will overheat, soft slick", "slick"),
+        ("Softs won't last, stay on mediums", "medium"),
+        ("Softs won't last, mediums are the safer bet", "medium"),
+        ("Slicks won't work, full wets", "wet"),
+        ("Wets off and then go to slicks", "slick"),
+        ("Take off the wets and go to slicks", "slick"),
+        ("Softs come off and we go to mediums", "medium"),
+        ("Wets off and go back to slicks", "slick"),
+        ("Wets? No. Slicks", "slick"),
+        ("Slicks? No. Wets", "wet"),
+        ("Medium slick: softs won't last 20 laps", "medium"),
+        ("Mediums, softs won't last", "medium"),
+        ("Wet track, slicks are too slow", "slick"),
+        ("Softs? Mediums", "medium"),
+        ("Softs or hards? Hards for the long run", "hard"),
+        ("Compound: softs or mediums? Mediums", "medium"),
+):
+    check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
+
 done()

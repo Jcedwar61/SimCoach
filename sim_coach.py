@@ -13325,6 +13325,7 @@ class SetupApplier:
                 before = toks[i - 1].strip() if i else ""
                 prev = toks[i - 2] if i else ""
                 after = toks[i + 1].strip() if i + 1 < len(toks) else ""
+                x = re.sub(r"^\s*no[.!]\s+(?=\S)", "", x) if before == "?" else x     # "Wets? No. Slicks"
                 if not re.search(named, x) or re.match(r"\s*(?:no|not|don'?t|never|avoid)\b", x):
                     continue
                 if re.search(r"\b(?:track|circuit|surface|line|weather|conditions?|it)\s+(?:is|are|was|looks?|stays?|will\s+be|'s)\s+(?:still\s+|very\s+|too\s+)?"
@@ -13334,7 +13335,9 @@ class SetupApplier:
                 goes = r"\b(?:go(?:ing)?|switch\w*|mov\w*|opt\w*|start\w*|stay\w*|stick\w*|back|over|straight)\b"
                 if before in ("to", "for", "over") and (re.search(swap, prev) or not prev.strip()
                                                         or (re.search(goes, prev) and not re.search(named, prev))
-                                                        or re.search(r"\boff\s+and\s+(?:then\s+)?(?:go|switch|change|move)\w*\s*$", prev)):
+                                                        or re.search(r"(?:\boff\b.*|^\s*(?:remove|ditch|bin|lose|dump)\b.*)\s+and\s+(?:we\s+)?(?:go|switch|change|move)\w*(?:\s+back)?\s*$", prev)
+                                                        or (re.search(goes, prev) and not re.search(named, prev) and i >= 4 and toks[i - 3].strip() == "then"
+                                                            and re.search(r"\boff\s+and\s*$", toks[i - 4]))):
                     if re.search(swap, prev) and prev in now:
                         now.remove(prev)            # "change from wets to slicks": the first one comes off
                 elif before in ("(", "if", "until", "unless", "instead", "rather", "because", "as", "when", "once", "since", "to",
@@ -13350,7 +13353,8 @@ class SetupApplier:
             t_any = r"\b(wet|inter|slick|soft|medium|hard)"
             off_w = (r"\b(?:wets?|inters?|intermediates?|slicks?|softs?|mediums?|hards?)\s+(?:(?:are|is)\s+)?(?:com(?:e|es|ing)\s+)?off(?:\s+(?:the\s+car|now))?\s*$"
                      r"|^\s*(?:take\s+off|(?:remove|ditch|bin|lose|dump)(?:\s+off)?)\s+the\s+\w+\s*$|\b(?:is|are)\s+too\s+\w+\s*$")
-            now = [re.sub(r"(\boff)\s+and\s+(?:then\s+)?(?:go|switch|change|move)\w*\s*$", r"\1", x.rstrip(" .!")) for x in now]
+            now = [re.sub(r"\s+and(?:\s+(?:we\s+)?(?:go|switch|change|move)\w*(?:\s+back)?)?\s*$", "", x.rstrip(" .!"))
+                   if re.search(r"\boff\b|^\s*(?:remove|ditch|bin|lose|dump)\b", x) else x.rstrip(" .!") for x in now]
             for k in range(len(now) - 1, -1, -1):   # "Take the slicks off and fit the wets": two halves
                 m_and = re.match(r"(.*?)\s+and\s+((?:(?:fit|put|bolt|go|run)\s+)?(?:on\s+)?(?:the\s+)?(?:wets?|inters?|intermediates?|slicks?|softs?|mediums?|hards?)\b.*)$", now[k])
                 if m_and and re.search(off_w, m_and.group(1)):
@@ -13359,22 +13363,28 @@ class SetupApplier:
             pick_w = (r"\s*(?:(?:definitely|probably|just|clearly|it\s+has\s+to\s+be|has\s+to\s+be|i'd\s+go(?:\s+with)?|i\s+would\s+go(?:\s+with)?)\s+)?"
                       r"(?:(?:go|take|fit|use|run|start)\s+(?:with\s+|on\s+)?)?(?:the\s+)?(wet|inter|slick|soft|medium|hard)\w*"
                       r"(?:\s+(?:from\s+the\s+start|now|for\s+sure|all\s+race|it\s+is|first|then\b.*))?\s*")
-            m_col = re.search(r"^(?:.*:)?([^:]*)[:?]" + pick_w + r"(?:$|[,.!;(\u2013\u2014]|\s-\s|\s+(?:for|last|because|as|since|so)\b)", c_low)   # "Inters or slicks: slicks, the line is dry"
+            m_col = re.search(r"^(?:.*:)?([^:]*)[:?]" + pick_w + r"(?:$|[,.!;:(\u2013\u2014]|\s-\s|\s+(?:for|last\s+(?:longer|\d)|because|as|since|so)\b)", c_low)   # "Inters or slicks: slicks, the line is dry"
             choice_w = r"\b(?:or|and|vs|versus|between)\b|/"
             m_last = len(now) > 1 and re.search(choice_w, c_low) and re.match(pick_w + "$", now[-1])
             rej_w = (r"n't\b|\bnot\b|\boverheat|\bdegrad|\bwear|\b(?:drops?|falls?|go|goes)\s+off\b|\bonly\s+last|\btoo\b|\boff\s+the\s+pace\b|\bgrain|\bblister"
                      r"|\bwon'?t\b")
             if m_col and m_col.group(2) in set(re.findall(t_any, m_col.group(1))) and len(set(re.findall(t_any, m_col.group(1)))) > 1:
                 now = [m_col.group(2)]              # the choice between the two comes after the colon (not "Stint 1: softs, stint 2: mediums")
-            elif len(now) > 1 and any(a_ in now[:-1] for a_ in asked):
-                now = now[max(k for k, x in enumerate(now[:-1]) if x in asked) + 1:]      # "Softs? Mediums": the answer, not the question
-            elif len(now) > 1 and re.match(pick_w + "$", now[-1]) and any(re.search(rej_w, x) for x in now[:-1]):
-                kept = [x for x in now[:-1] if not re.search(rej_w, x)]
-                now = kept + [now[-1]]              # "Softs won't last, mediums": the one ruled out first is not the choice
-            elif m_last:                            # "Inters and slicks, slicks" (not a stint list: "Mediums, hards, hards")
+            else:
+                if len(now) > 1 and any(a_ in now[:-1] for a_ in asked) and not re.search(r"\?\s*(?:yes|yep|yeah|sure|ok|okay)\b", c_low):
+                    now = now[min(k for k, x in enumerate(now[:-1]) if x in asked) + 1:]      # "Softs? Mediums": the answer, not the question
+                last_k = set(re.findall(t_any, now[-1])) if now else set()
+                last_k = last_k - {"slick"} if len(last_k) > 1 else last_k         # "medium slick"
+                bare_l = len(now) > 1 and (re.match(pick_w + "$", now[-1]) or (
+                    len(last_k) == 1 and not re.search(rej_w + r"|\b(?:later|stops?|stint|then|after|ready|standby|second|finish|end)\b", now[-1])
+                    and not last_k & set(re.findall(t_any, " ".join(x for x in now[:-1] if re.search(rej_w, x))))))
+                if bare_l and any(re.search(rej_w, x) for x in now[:-1]):
+                    kept = [x for x in now[:-1] if not re.search(rej_w, x)]
+                    now = kept + [now[-1]]              # "Softs won't last, mediums": the one ruled out first is not the choice
+                m_last = len(now) > 1 and re.search(choice_w, c_low) and re.match(pick_w + "$", now[-1])
                 seen_t = set(re.findall(t_any, " ".join(now[:-1])))
-                if m_last.group(1) in seen_t and len(seen_t) > 1:
-                    now = [now[-1]]
+                if m_last and m_last.group(1) in seen_t and len(seen_t) > 1:
+                    now = [now[-1]]                 # "Inters and slicks, slicks" (not a stint list: "Mediums, hards, hards")
             def cut_t(y):                           # "slicks and wets ready": the first is the one to fit
                 m_k = re.search(r"(?<=s)(?:\s+(?:from\s+(?:the\s+)?(?:start|off|green|lights|lap\s+(?:1|one))|at\s+the\s+start|on\s+the\s+car|on))?"
                                 r"\s+(?:and|with)\s+(?:keep\s+|have\s+)?(?:a\s+set\s+of\s+)?(?:the\s+)?(?:wets?|inters?|slicks?)\b\s*(.*)$", y)
