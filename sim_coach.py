@@ -15972,7 +15972,7 @@ class App:
         ttk.Button(bar, text="Share to library…", command=self.share_ref).pack(side="left")
         ttk.Button(bar, text="Update from library", command=lambda: (
             self.share_lbl.configure(text="Checking the library…"), self.sync_library(manual=True))).pack(side="left", padx=8)
-        self.share_lbl = ttk.Label(bar, text="", style="Mut.TLabel", wraplength=520)
+        self.share_lbl = ttk.Label(bar, text="", style="BgMut.TLabel", wraplength=520)
         self.share_lbl.pack(side="left", padx=10)
         self._wrap(ttk.Label(t, text="Your reference laps (one per sim, track and car). Import a friend's or a quicker "
                           "driver's export to be coached against their lap. New laps shared to the SimCoach library "
@@ -15987,7 +15987,7 @@ class App:
         self.starter_tv = self._tree(t, [("track", "Circuit"), ("len", "Length"), ("kind", "Starter lap"),
                                          ("gt3", "GT3"), ("gt4", "GT4"), ("proto", "Prototype"), ("f1", "F1"),
                                          ("targets", "Real target times (sim, class or car, lap)")],
-                                     (170, 70, 120, 70, 70, 80, 70, 520), 8)
+                                     (170, 84, 120, 70, 70, 96, 70, 520), 8)
         self._starter_sig = None
         self.load_refs()
 
@@ -16494,7 +16494,7 @@ class App:
         self.cap_btn = ttk.Button(bar, text=f"Capture {CAPTURE_DEFAULT_S} s of game data", command=self._capture_click)
         self.cap_btn.pack(side="left")
         ttk.Button(bar, text="Open captures folder", command=self._open_captures).pack(side="left", padx=8)
-        self.cap_lbl = ttk.Label(bar, text="", style="Mut.TLabel")
+        self.cap_lbl = ttk.Label(bar, text="", style="BgMut.TLabel")
         self._wrap(self.cap_lbl).pack(side="left", padx=8)
         self._cap_shown = None
         self.root.after(500, self._cap_refresh)
