@@ -1,0 +1,394 @@
+"""Regression checks for the bugs found in the whole-app bug hunt: setup items read the wrong way, voice
+commands firing on ordinary sentences, fuel calls from a stale plan, settings lost to a locked or odd config
+file, a lagging last-lap time, and a few more. No game, network or audio needed."""
+import builtins
+import json
+import os
+import tempfile
+import threading
+
+from _common import check, done, load
+
+sc = load()
+P = sc.SetupApplier.parse_item
+
+# --- setup sheet items ---------------------------------------------------------------------------------------
+d = P("Brakes", "Brake bias", "0.8 % forward (the rears are locking)")
+check(d["key"] == "brake_bias_pct" and d["val"] == 0.8, "bias 'forward (the rears are locking)' moves forward")
+check(P("Brakes", "Brake bias", "0.8 % rearward (the fronts are locking)")["val"] == -0.8, "bias rearward stays rearward")
+check(P("Brakes", "Brake bias", "Move 1% to the rear")["val"] == -1.0, "bias 'to the rear' moves rearward")
+d = P("Strategy", "Plan", "One-stop, about 150 litres for the race")
+check(d["key"] == "pit_stops" and d["val"] == 1, "a one-stop plan is a pit-stop count, not 150 litres of fuel")
+d = P("Strategy", "Plan", "No refuelling: lift and coast to make the distance")
+check(d["key"] == "pit_stops" and d["val"] == 0, "'No refuelling' doesn't set a fuel load")
+d = P("Tyres", "Cold pressures", "26.5-27.5 psi")
+check(d["op"] == "set" and d["val"] == 27.0, "a pressure range is its middle, not minus 27.5")
+check(P("Tyres", "Front pressures", "+0.3 psi") == {"key": "press_front", "op": "delta", "val": 0.3, "badge": "+0.3 PSI ✓"},
+      "a signed pressure change still works")
+check(P("Tyres", "Hot pressures", "27.0 to 27.4 psi on slicks")["key"] == "custom", "a hot pressure target isn't set as the cold pressure")
+check(P("Aero", "Rear wing", "Add 1-2 clicks")["val"] == 1, "'1-2 clicks' of wing adds, never removes")
+check(P("Aero", "Rear wing", "Trim 2 clicks")["val"] == -2, "trimming wing still removes")
+check(P("Other", "Driving", "Switch to a later apex in turn 3")["key"] == "custom", "'switch' isn't traction control")
+check(P("Electronics", "TC", "-1 click") == {"key": "tc", "op": "delta", "val": -1, "badge": "TC -1 ✓"}, "TC rows still work")
+check(P("Suspension", "Bump stop rate", "+2 clicks")["key"] == "custom", "a bump stop isn't a pit stop or a damper")
+check(P("Fuel", "Fuel load", "Fuel for 22 laps plus 1 formation lap")["key"] == "custom", "'fuel for 22 laps' isn't 22 litres")
+check(P("Fuel", "Fuel load", "60 litres for 22 laps")["val"] == 60.0, "litres with a lap count still sets the litres")
+
+# --- AC live sync: a refused revert, and an item that was already set ------------------------------------------
+car = {7: 3.0, 1: 60.0}
+in_pits = [True]
+
+
+def fake_send(cmds, timeout=1.5):
+    out = []
+    for kind, op, val in cmds:
+        before = car[kind]
+        if not in_pits[0]:
+            out.append((kind, 4, before, before))
+            continue
+        after = val if op == 2 else before + val
+        car[kind] = after
+        out.append((kind, 3 if after == before else 1, before, after))
+    return {"flags": 2 if in_pits[0] else 0, "results": out}
+
+
+real_send, sc.CSPSetupLink.send = sc.CSPSetupLink.send, staticmethod(fake_send)
+sheet = {"items": [("Aero", "Rear wing", "+2 clicks")]}
+sc.SetupApplier._live_sync(sheet, {0}, log=None)
+in_pits[0] = False
+r = sc.SetupApplier._live_sync(sheet, set(), log=None)
+check(car[7] == 5.0 and r.get("reticked") == {0} and 0 in sheet["live"], "a revert the game refuses stays ticked")
+in_pits[0] = True
+sc.SetupApplier._live_sync(sheet, {0}, log=None)
+check(car[7] == 5.0, "...so ticking it again doesn't add the change twice")
+sheet = {"items": [("Fuel", "Fuel load", "60 litres")]}
+sc.SetupApplier._live_sync(sheet, {0}, log=None)
+sc.SetupApplier._live_sync(sheet, set(), log=None)
+car[1] = 30.0
+sc.SetupApplier._live_sync(sheet, {0}, log=None)
+check(car[1] == 60.0, "an 'already set' item is sent again after the driver changed the car")
+sc.CSPSetupLink.send = real_send
+
+# --- voice commands ------------------------------------------------------------------------------------------
+
+
+class Stub:
+    history, last_setup_sheet, last_frame, crew, last_setup_briefing, best_time, last_text = [], None, None, None, None, None, ""
+
+    def post(self, **k):
+        pass
+
+
+conv = sc.Conversation.__new__(sc.Conversation)
+conv.cfg = {"talk_level": 0, "coach_personality": "apex", "brake_callouts": "all", "driver_name": ""}
+conv.coach, conv.overlay, conv.voice, conv.log = Stub(), Stub(), Stub(), print
+
+
+def local(t):
+    try:
+        return conv.local(t)
+    except AttributeError:          # went past the instant commands into parts the stub doesn't have
+        return None
+
+
+check(local("am i back on pace") is None and conv.cfg["talk_level"] == 0, "'am I back on pace' doesn't unmute")
+check(local("coach back on") == "Copy, normal coaching." and conv.cfg["talk_level"] == 1, "'coach back on' unmutes")
+check(local("i keep missing the brake markers") is None and conv.cfg["brake_callouts"] == "all",
+      "mentioning brake markers doesn't change the tones")
+check(local("braking tones on") and conv.cfg["brake_callouts"] == "focus", "'braking tones on' still works")
+check(local("how does it feel coach") is None and conv.cfg["coach_personality"] == "apex", "a question doesn't switch the coach")
+check(not sc.Conversation._RE_SETUP_APPLY.search("apply the setup") is None
+      and sc.Conversation._RE_NEGATED.search("don't apply the setup yet")
+      and sc.Conversation._RE_QUESTION.search("should i load the race setup"), "negations and questions don't apply the setup")
+check("thanks" in sc.HALLUCINATIONS and "okay" in sc.HALLUCINATIONS, "'Thanks.' and 'Okay.' from silence are ignored")
+
+# --- settings file ---------------------------------------------------------------------------------------------
+os.makedirs(sc.APP_DIR, exist_ok=True)
+with open(sc.CONFIG_PATH, "w", encoding="utf-8-sig") as fh:
+    json.dump({"driver_name": "Jo", "ai_tasks": {"chat": ["openai"], "banter": "deepseek"}}, fh)
+cfg = sc.load_config()
+check(cfg["driver_name"] == "Jo" and cfg["ai_tasks"] == {"banter": "deepseek"},
+      "a settings file with a BOM and a damaged ai_tasks entry loads")
+real_open, locked = builtins.open, [True]
+
+
+def lock_open(path, *a, **k):
+    mode = a[0] if a else k.get("mode", "r")
+    if locked[0] and os.path.abspath(str(path)) == os.path.abspath(sc.CONFIG_PATH) and "w" not in mode:
+        raise PermissionError(13, "locked")
+    return real_open(path, *a, **k)
+
+
+builtins.open, real_sleep, sc.time.sleep = lock_open, sc.time.sleep, (lambda s: None)
+try:
+    blank = sc.load_config()
+    sc.real_save_config(blank)
+    with real_open(sc.CONFIG_PATH, encoding="utf-8-sig") as fh:
+        kept = json.load(fh)["driver_name"]
+    check(blank["driver_name"] == "" and kept == "Jo", "a locked settings file isn't overwritten with defaults")
+    locked[0] = False
+    sc.real_save_config(blank)
+    copies = [f for f in os.listdir(sc.APP_DIR) if ".unread-" in f]
+    check(len(copies) == 1, "...and a copy is kept before the first save once the lock is gone")
+finally:
+    builtins.open, sc.time.sleep = real_open, real_sleep
+for k in ("OPENAI_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"):
+    os.environ.pop(k, None)
+check(sc.ai_any_key({"ai_provider": "openai", "ai_fallback": False, "ai_tasks": {"banter": "deepseek"}, "deepseek_api_key": "k"}),
+      "a job's own provider key counts with fallback off")
+
+# --- starter-lap car classes -------------------------------------------------------------------------------------
+check(sc.car_class("AC", "mclaren_mp412c_gt3") == "gt3" and sc.car_class("AMS2", "McLaren F1 GTR") == "gt3",
+      "McLaren MP4-12C GT3 and F1 GTR aren't Formula 1 cars")
+check(sc.car_class("AC", "ks_ferrari_sf70h") == "f1" and sc.car_class("ACC", "Porsche 991 II GT3 Cup") == "cup",
+      "F1 and Cup cars keep their class")
+check(sc.car_class("iRacing", "Porsche 919 Hybrid") == "proto" and sc.car_class("iRacing", "Dallara P217") == "proto",
+      "the 919 and P217 are prototypes")
+
+# --- iRacing field size, AMS2 time left --------------------------------------------------------------------------
+YAML = """---
+SessionInfo:
+ Sessions:
+ - SessionNum: 0
+   SessionType: Practice
+   ResultsFastestLap:
+   - CarIdx: 255
+     FastestLap: 0
+ - SessionNum: 1
+   SessionType: Race
+   ResultsFastestLap:
+   - CarIdx: 255
+     FastestLap: 0
+DriverInfo:
+ DriverCarIdx: 1
+ Drivers:
+ - CarIdx: 0
+   UserName: Pace Car
+   CarScreenName: Pace
+   CarIsPaceCar: 1
+   IsSpectator: 0
+ - CarIdx: 1
+   UserName: Me
+   CarScreenName: GT3 A
+   CarIsPaceCar: 0
+   IsSpectator: 0
+ - CarIdx: 2
+   UserName: Them
+   CarScreenName: GT3 B
+   CarIsPaceCar: 0
+   IsSpectator: 0
+"""
+info = sc._ir_session_info(YAML)
+check(info["cars"] == 2 and sorted(info["drivers"]) == [0, 1, 2], "iRacing counts drivers, not fastest-lap entries")
+ams = sc.AMS2Reader.__new__(sc.AMS2Reader)
+ams._tl = ams._tl_scale = None
+ams._time_left(1_200_000.0, 1, 0.0)
+ams._time_left(1_199_000.0, 1, 1.0)
+ams._time_left(1_198_500.0, 1, 601.5)           # a long pause
+check(ams._tl_scale is None, "AMS2: a pause doesn't fix the time-left unit")
+for i in range(1, 6):
+    left = ams._time_left(1_198_500.0 - i * 1000.0, 1, 601.5 + i)
+check(ams._tl_scale == 0.001 and abs(left - 1193.5) < 0.01, "AMS2: milliseconds are recognised after the pause")
+
+# --- strategist and engineer fuel calls --------------------------------------------------------------------------
+
+
+class V:
+    def __init__(self):
+        self.on_straight, self.out = threading.Event(), []
+        self.on_straight.set()
+
+    def say(self, text, now, pri, voice=None, who=None):
+        self.out.append((who, pri, text))
+
+    def idle(self, now):
+        return True
+
+    def prefetch(self, *a, **k):
+        pass
+
+
+def race(use, **over):
+    c = dict(sc.DEFAULT_CONFIG)
+    c.update(crew_chatter="off", briefing_mode="off", **over)
+    v = V()
+    crew = sc.Crew(c, v, sc.NullOverlay(), log=lambda *a: None)
+    crew._first_session_today = lambda f: False
+    now, fuel = 0.0, 27.0
+    for lap in range(10):
+        per = use(lap)
+        for s in range(100):
+            f = sc.Frame("ACC", "spa", "gt3", lap, s / 100.0, 150.0, 1, 0, 0, 4, 7000, float(s), 100.0 if lap else 0.0,
+                         False, False, fuel=fuel - per * s / 100.0, session="race", position=5, cars=20,
+                         race_laps=10, fuel_cap=60.0)
+            crew.update(f, now)
+            now += 1.0
+        fuel -= per
+    return [t for _w, _p, t in v.out]
+
+
+said = race(lambda lap: 3.0 if lap == 0 else 2.4)
+check(any("one stop" in t for t in said) and not any("Box this lap" in t for t in said),
+      "an early one-stop call isn't followed by 'Box this lap' once the fuel reaches the flag")
+said = race(lambda lap: 2.5, strategist_on=False)
+check(not any("laps of fuel" in t or "three more laps" in t or "run dry" in t for t in said),
+      "no practice-style fuel warnings in a race the fuel finishes")
+
+# --- coach: lagging last-lap time, drill into a race ---------------------------------------------------------------
+
+
+class Sim(sc.SimReader):
+    session = "practice"
+
+    def read(self):
+        fr = super().read()
+        if fr is not None and self.session != "race":
+            fr.session, fr.race_laps, fr.race_over, fr.position = self.session, 0, False, 0
+        return fr
+
+
+def coach():
+    c = sc.load_config()
+    c["shared_refs"] = c["starter_laps"] = False
+    voice = sc.Voice(c, enabled=False)
+    voice.idle = lambda now, v=voice: now >= v.busy_until
+    return sc.Coach(c, voice, sc.NullOverlay(), tempfile.mkdtemp(), log=lambda m: None)
+
+
+c, s, now = coach(), Sim(laps=50), 0.0
+true, shown, lag, seen = [], 0.0, 0, 0
+while s.done < 5:
+    f = s.read()
+    now += 1 / sc.LOOP_HZ
+    if f.laps_done != seen:
+        true.append(f.last_time)
+        seen, lag = f.laps_done, 40
+    if lag > 0:
+        lag, f.last_time = lag - 1, shown
+    else:
+        shown = f.last_time
+    c.update(f, now)
+got = [h["time"] for h in c.history]
+check(len(got) == len(true) and all(abs(a - b) < 0.1 for a, b in zip(got, true)),
+      f"a last-lap time that updates late isn't recorded a lap behind ({[round(x, 2) for x in got]})")
+
+c, s, now = coach(), Sim(laps=50), 0.0
+started = False
+while s.done < 5:
+    f = s.read()
+    now += 1 / sc.LOOP_HZ
+    if s.done == 2 and not started:
+        started = True
+        c.start_drill(2, laps=5)
+    if s.done >= 3:
+        s.session = "race"
+    if f.session == "race":
+        f.race_over, f.race_laps = False, 40
+    c.update(f, now)
+check(started and c.drill is None and c.session == "race", "a practice drill ends when the race starts")
+
+# --- report: analysis for a session that has ended --------------------------------------------------------------
+path = os.path.join(tempfile.mkdtemp(), "r.html")
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(f"<p>focus</p>{sc._AI_MARK[0]}{sc._AI_MARK[1]}<p>rest</p>")
+ok = sc.add_analysis_to_report(path, {"headline": "Tidy session.", "strengths": ["Smooth"], "time_loss": [], "plan": ["Brake later"]})
+with open(path, encoding="utf-8") as fh:
+    page = fh.read()
+check(ok and "Tidy session." in page and page.endswith("<p>rest</p>"), "the analysis can be added to a finished session's report")
+
+# --- round two: saved laps and history files -------------------------------------------------------------------
+import glob  # noqa: E402
+import time  # noqa: E402
+
+
+def lap_file(key, best):
+    n = 200
+    ref = {"t": [best * i / n for i in range(n + 1)], "v": [150.0] * (n + 1), "thr": [1.0] * (n + 1),
+           "brk": [0.0] * (n + 1), "gear": [4] * (n + 1), "steer": [0.0] * (n + 1)}
+    return {"key": list(key), "ref": ref, "best_time": best, "corners": [], "best_corner": {}, "source": "own"}
+
+
+def frame(g, t, c, **k):
+    return sc.Frame(g, t, c, 0, 0.01, 150.0, 1, 0, 0, 4, 7000, 1.0, 0.0, False, False, **k)
+
+
+KA, KB = ("Assetto Corsa", "鈴鹿サーキット", "mazda_mx5"), ("Assetto Corsa", "筑波", "mazda_mx5")
+c = coach()
+os.makedirs(c.store_dir, exist_ok=True)
+c.key = KA
+path = c._path()
+c.key = KB
+same = c._path() == path
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(lap_file(KA, 95.0), fh)
+loaded = c.load()
+check(same and not loaded and c.ref is None, "a lap saved for another track with the same file name isn't loaded")
+if sc.ref_problem(lap_file(KB, 99.0), need_key=False) is None:
+    d = lap_file(KB, 99.0)
+    c.ref, c.best_time, c.corners, c.best_corner, c.ref_source = d["ref"], 99.0, [], {}, "own"
+    c.save()
+    time.sleep(1.0)
+    kept = glob.glob(path + ".kept-*")
+    check(len(kept) == 1 and json.load(open(kept[0], encoding="utf-8"))["best_time"] == 95.0,
+          "...and saving the new lap keeps the other one as a copy")
+
+c = coach()
+c.key = ("ACC", "spa", "gt3")
+os.makedirs(c.store_dir, exist_ok=True)
+with open(c._sessions_path(), "w", encoding="utf-8") as fh:
+    json.dump([{}, {"date": "2026-11-01", "best": None, "laps": 4}, {"best": 138.2, "laps": "x"},
+               {"date": "d", "best": 137.0, "laps": 3, "goals": [{"ci": 0, "apex": 10, "avg": 0.3}]}], fh)
+past = c.past_sessions()
+check([x["best"] for x in past] == [138.2, 137.0] and past[0]["date"] == "" and past[0]["laps"] == 0,
+      "damaged session-history entries are skipped")
+check(sc.carry_goals(past, [(0, 10, 20)]) == [], "a goal without its loss isn't carried")
+real_open2 = builtins.open
+
+
+def locked2(pth, *a, **k):
+    if os.path.abspath(str(pth)) == os.path.abspath(c._sessions_path()):
+        raise PermissionError(13, "locked")
+    return real_open2(pth, *a, **k)
+
+
+builtins.open = locked2
+try:
+    empty = c.past_sessions()
+finally:
+    builtins.open = real_open2
+check(empty == [] and c._sess_unread == c._sessions_path(), "a locked history file is remembered as unreadable, not empty")
+
+# --- round two: telemetry -----------------------------------------------------------------------------------------
+crew = sc.Crew(dict(sc.DEFAULT_CONFIG), V(), sc.NullOverlay(), log=lambda *a: None)
+f = frame("LMU", "spa", "gt3")
+f.tyre_wear, f.tyre_wear_frac = [0.45] * 4, True
+first = crew._wear_pct(f)
+f.tyre_wear = [1.0] * 4
+check(abs(first[0] - 55.0) < 1e-6 and crew._wear_pct(f) == [0.0] * 4, "worn tyres at the start don't flip the wear reading")
+
+# --- fixes to the fixes ---------------------------------------------------------------------------------------------
+d = P("Tyres", "Starting pressures", "+0.5 psi, for 27.0 to 27.5 psi hot by lap two")
+check(d["key"] == "press_all" and d["op"] == "delta" and d["val"] == 0.5, "'+0.5 psi, for 27.0 to 27.5 psi hot' is still +0.5")
+check(P("Tyres", "Front pressures", "+0.3 psi front, 26.5-27.0 psi target")["op"] == "delta", "a change beside a range is the change")
+d = P("Strategy", "Fuel load", "62 litres")
+check(d["key"] == "fuel_load" and d["val"] == 62.0, "a Strategy row for the fuel load still sets fuel")
+conv.cfg["talk_level"] = 0
+check(local("back on") == "Copy, normal coaching.", "'back on' alone unmutes")
+conv.cfg["brake_callouts"] = "off"
+check(local("coach, braking tones") and conv.cfg["brake_callouts"] == "focus", "'coach, braking tones' turns them on")
+conv.cfg["brake_callouts"] = "off"
+check(local("i need the braking tones") and conv.cfg["brake_callouts"] == "focus", "'i need the braking tones' turns them on")
+
+# --- round three ----------------------------------------------------------------------------------------------------
+conv.cfg["brake_callouts"] = "off"
+check(local("i need better brake markers") is None and conv.cfg["brake_callouts"] == "off",
+      "'i need better brake markers' doesn't switch the tones on")
+c = coach()
+c.key = ("ACC", "Spa", "Porsche")
+os.makedirs(c.store_dir, exist_ok=True)
+with open(c._path(), "w", encoding="utf-8") as fh:
+    json.dump(lap_file(("acc", "spa", "porsche"), 95.0), fh)
+c.load()
+check(c._ref_keep is None, "a saved lap whose name differs only in capitals isn't taken for another car's")
+
+done()
