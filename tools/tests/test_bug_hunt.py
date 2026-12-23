@@ -894,4 +894,49 @@ for row, want in (
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 
+# round eighteen: which setting a row is about
+for row, want in (
+        (("Suspension", "Balance", "Rear wing: +1 click"), ("rear_wing", "delta", 1)),
+        (("Electronics", "Traction", "Diff preload: -1 click"), ("diff_preload", "delta", -1)),
+        (("Other", "Traction", "Rear anti-roll bar: soften 1 click"), ("arb_rear", "delta", -1)),
+        (("Other", "Balance", "Brake bias: 1 % rearward"), ("brake_bias_pct", "delta", -1.0)),
+        (("From the radio", "", "Raise TC 1 click to cover the low wing"), ("tc", "delta", 1)),
+        (("From the radio", "", "Raise TC 1 click because the diff is spinning the inside wheel"), ("tc", "delta", 1)),
+        (("From the radio", "", "Soften the rear anti-roll bar 1 click so the wing can stay where it is"), ("arb_rear", "delta", -1)),
+        (("From the radio", "", "Go up 1 click on ABS because the brake bias is forward"), ("abs", "delta", 1)),
+        (("From the radio", "", "Stiffen the rear anti-roll bar 1 click to work with the higher rake"), ("arb_rear", "delta", 1)),
+        (("From the radio", "", "Raise the rear ride height 2 millimetres to help the wing work"), ("rake_mm", "delta", 2.0)),
+        (("From the radio", "", "Lower diff preload 1 click to help the car rotate without touching the anti-roll bars"), ("diff_preload", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "Soften 1 click with the higher rear wing"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "Soften 1 click instead of adding wing"), ("arb_rear", "delta", -1)),
+        (("Electronics", "TC", "+1 click now the wing is lower"), ("tc", "delta", 1)),
+        (("Electronics", "ABS", "+1 with the forward brake bias"), ("abs", "delta", 1)),
+        (("Differential", "Preload", "Up 1 click with the softer rear ARB"), ("diff_preload", "delta", 1)),
+        (("Brakes", "Brake bias", "1 % rearward rather than opening the ducts"), ("brake_bias_pct", "delta", -1.0)),
+        (("Suspension", "Rear anti-roll bar", "Soften 1 click, rears peaked at 28.5 psi"), ("arb_rear", "delta", -1)),
+        (("Electronics", "TC", "+1 click, rear pressures hit 28.4 psi"), ("tc", "delta", 1)),
+        (("Aero", "Rear wing", "Reduction of 1 click"), ("rear_wing", "delta", -1)),
+        (("Brakes", "Brake bias", "Reduction of 1 %"), ("brake_bias_pct", "delta", -1.0)),
+        (("Electronics", "TC", "+1 click, ABS is fine"), ("tc", "delta", 1)),
+        (("Electronics", "ABS", "-1 click, TC stays"), ("abs", "delta", -1)),
+        (("Brakes", "Brake ducts", "Reduce by 1 click"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Lower 2 clicks"), ("brake_ducts", "delta", -2)),
+        (("Brakes", "Brake ducts", "Open 1 click"), ("brake_ducts", "delta", 1)),
+        (("Suspension", "Rear ride height", "-2 clicks"), ("rake_mm", "delta", -2.0)),
+        (("Brakes", "ABS", "+1 click"), ("abs", "delta", 1)),
+        (("Suspension", "Diff preload", "-1 click"), ("diff_preload", "delta", -1)),
+        (("Differential", "TC", "+1 click"), ("tc", "delta", 1)),
+        (("Suspension", "Rear bar", "-1 click, the wing is fine"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Rear bar", "Soften 1 click to help the dampers"), ("arb_rear", "delta", -1)),
+        (("Electronics", "TC / ABS", "+1 click"), ("tc_abs", "delta", 1)),
+        (("Tyres", "Cold pressures", "Fronts 26.5 psi"), ("press_front", "set", 26.5)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+check(item("Fuel", "Starting fuel", "20 laps x 3.1 litres + 2 litres reserve")[0] == "custom", "a fuel sum with no total is a note")
+
+check(item("Tyres", "Compound", "As is")[0] == "custom" and item("Tyres", "Compound", "n/a")[0] == "custom", "a compound row naming no tyre changes nothing")
+check(item("Tyres", "Compound", "Soft") == ("tyre_compound", "set", "slick"), "soft is the default slick")
+
+check(item("Tyres", "Compound", "Track is drying so slicks") == ("tyre_compound", "set", "slick"), "slicks named after a reason")
+
 done()

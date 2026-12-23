@@ -12695,7 +12695,7 @@ class SetupApplier:
     # "+2 clicks", "2 clicks", "1-2 clicks", "1 to 2 clicks" (a range reads as its first number, never as minus)
     # words that mean "less of it", whatever the setting
     _RE_LESS = re.compile(r"\b(?:lower(?:ing|ed)?|drop(?:ping|ped)?|reduc(?:e|ing|ed)|remov(?:e|ing|ed)|less|minus|down"
-                          r"|decreas(?:e|ing|ed)|trim(?:ming|med)?|take\s+(?:[\w.%]+\s+){0,5}(?:off|out)|off"
+                          r"|decreas(?:e|ing|ed)|trim(?:ming|med)?|take\s+(?:[\w.%]+\s+){0,5}(?:off|out)|off|reduction(?=\s+of\s+\d|:\s*\d)|(?<=of )reduction"
                           r"|(?<=click )reduction|(?<=clicks )reduction|(?<=step )reduction|(?<=steps )reduction|(?<=mm )reduction"
                           r"|(?<=% )reduction|(?<=psi )reduction)\b")
     _RE_MORE = re.compile(r"\b(?:up|rais(?:e|ing|ed)|add(?:ing|ed)?|more|increas(?:e|ing|ed)|higher|extra|plus|crank(?:ing|ed)?)\b")
@@ -12838,18 +12838,36 @@ class SetupApplier:
             return re.match(r"([+-]?\d+)", m.group(1) or m.group(3)) if m else None
     _RE_CLICKS = _Clicks()
 
+    # the settings a row can be about, each with the area it belongs to
+    _ITEMS = (("aero", r"\bwings?\b|downforce"), ("aero", r"splitter"), ("brakes", r"\bduct"),
+              ("brakes", r"\bbias\b|brake balance"), ("tyres", r"pressures?\b|\bpsi\b"), ("tyres", r"compound"),
+              ("suspension", r"damper|rebound|\bbump stops?\b|\b(?:slow|fast|front|rear) bump\b|\bbump\s*$"),     # ("bump TC up" is a verb)
+              ("suspension", r"anti-roll|\barbs?\b|roll bars?|sway|\b(?:front|rear) bars?\b"),
+              ("suspension", r"ride height|\brake\b"), ("suspension", r"camber|\btoe\b|\bsprings?\b"),
+              ("differential", r"preload|\bdiff(?:s|erential\w*)?\b"), ("electronics", r"\btc\b|\babs\b|traction control"))
+
     @classmethod
     def parse_item(cls, area: str, setting: str, change: str) -> dict:
         a_low, s_low, c_low = (area or "").lower(), (setting or "").lower(), (change or "").lower()
         c_low = c_low.replace("\u2212", "-")        # a typographic minus is a minus
         for w_str, d_str in cls._WORD_NUMS:
             c_low = re.sub(rf"\b{w_str}\b", d_str, c_low)
-        text = f"{a_low} {s_low} {c_low}"
-        if re.search(r"\b(?:wings?|downforce|ducts?|bias|balance|pressures?|dampers?|bump|rebound|anti-roll|arbs?|roll bars?|sway"
-                     r"|preload|diff\w*|tc|abs|traction|ride height|rake|splitter|compound|camber|toe|springs?)\b", s_low):
-            # the row says which setting it is: a word in its reason ("allowing", "reduction", "low downforce trim",
-            # "carbon") doesn't make it a different one
-            text = f"{a_low} {s_low} {cls._lead(c_low)}"
+        # Which setting the row is about. A row that names it in its setting name stays on it, whatever its area or its
+        # reason say ("Rear anti-roll bar: soften 1 click, allowing better rotation", "Brakes / ABS: +1"). Otherwise the
+        # instruction decides, up to the first mention of a different setting ("Raise TC 1 click to cover the low wing").
+        named = next(((ar, rx) for ar, rx in cls._ITEMS if re.search(rx, s_low)), None)
+        if named and named[0] == "tyres" and re.search(r"brake|\bpads?\b|\bdiscs?\b", s_low):
+            named = None
+        c_route = c_low
+        if named:
+            a_low, c_route = named[0], ""
+        else:
+            lead_r = cls._lead(c_low)
+            base = lead_r if any(re.search(rx, lead_r) for _ar, rx in cls._ITEMS) else c_low
+            hits = sorted((m.start(), n) for n, (_ar, rx) in enumerate(cls._ITEMS) for m in re.finditer(rx, base))
+            other = next((pos for pos, n in hits if n != hits[0][1]), None) if hits else None
+            c_route = base if other is None else base[:other]
+        text = f"{a_low} {s_low} {c_route}"
         strategy = (a_low == "strategy" and "fuel" not in s_low) or s_low.strip() == "plan"
         m_pl = re.search(r"(\d+(?:\.\d+)?)\s*(?:litres?|liters?|kilos?|kg|l)?\s*(?:/|per|a)\s*lap\b", c_low)
         m_1st = re.search(r"(\d+(?:\.\d+)?)", c_low)
@@ -12930,6 +12948,7 @@ class SetupApplier:
                       or re.match(r"\s*(?:(?:/|per|a)\s*lap\b|(?:x|\u00d7|times|\*)\s*\d+\s*laps?\b)", c_low[m.end():])):
                 # "18 laps at 3.2 litres a lap, so 58 litres": the first amount is the use per lap, the last is the load
                 rest = list(re.finditer(r"(\d+(?:\.\d+)?)\s*(?:litres?|liters?|kilos?|kg|l\b)", c_low[m.end():]))
+                rest = [r for r in rest if float(r.group(1)) > float(m.group(1))]     # ("+ 2 litres reserve" is not the load)
                 if not rest:
                     return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
                 m = max(rest, key=lambda r: float(r.group(1)))
@@ -12991,10 +13010,10 @@ class SetupApplier:
                 return {"key": "tyre_compound", "op": "set", "val": "medium", "badge": "Med slick ✓"}
             if "hard" in lead:
                 return {"key": "tyre_compound", "op": "set", "val": "hard", "badge": "Hard slick ✓"}
-            if "compound" not in s_low and not re.search(r"\b(?:slicks?|softs?|dry|dries)\b", lead):
+            if not re.search(r"\b(?:slicks?|softs?|supersofts?|dry|dries|race|sport|street|semi)\b", " ".join([lead] + now)):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # no compound named
             return {"key": "tyre_compound", "op": "set", "val": "slick", "badge": "Slicks ✓"}
-        if ("pressure" in text and "brake" not in f"{a_low} {s_low}") or "psi" in c_low:
+        if ("pressure" in text and "brake" not in f"{a_low} {s_low}") or "psi" in c_route:
             scope = cls._scope(s_low, c_low, both_name="all")
             m_rng = re.search(r"(\d{2}(?:\.\d+)?)\s*(?:to|-|–)\s*(\d{2}(?:\.\d+)?)\s*psi", c_low)
             m_d = re.search(r"(?<![\d.])([+-]\s*\d+(?:\.\d+)?)\s*psi", c_low)
@@ -13046,8 +13065,8 @@ class SetupApplier:
         if re.search(r"\bduct", text):
             m = cls._RE_CLICKS.search(c_low) or re.search(bare, cls._lead(c_low))
             d = int(m.group(1)) if m else (1 if "open" in c_low else (-1 if "close" in c_low else 0))
-            if "close" in c_low and d > 0:
-                d = -d
+            if d > 0 and m and m.group(1)[0] not in "+-" and ("close" in c_low or (cls._dir(c_low) < 0 and "open" not in c_low)):
+                d = -d                              # "Close 2 clicks", "Reduce by 1 click"
             return {"key": "brake_ducts", "op": "delta", "val": d, "badge": f"Ducts {d:+d} ✓" if d else "Ducts bal ✓"}
         if a_low == "brakes" and "bias" not in text and "balance" not in text \
                 and re.search(r"\b(?:pads?|discs?|rotors?|pressure|engine|migration|compound|temps?|temperature)\b", s_low):
@@ -13094,7 +13113,8 @@ class SetupApplier:
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # no bump-stop control
         if re.search(r"\brake\b", text) or "ride height" in text:
             m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*(?:mm|millimetre)", cls._lead(c_low)) \
-                or re.search(r"(?<![\d.])([+-]\d+(?:\.\d+)?)(?![\d.]*\s*(?:%|psi|click|percent))", cls._lead(c_low))
+                or re.search(r"(?<![\d.])([+-]\d+(?:\.\d+)?)(?![\d.]*\s*(?:%|psi|click|percent))", cls._lead(c_low)) \
+                or re.search(r"(?<![\d.])([+-]\d+)\s*clicks?\b", cls._lead(c_low))       # a click of ride height is a millimetre
             where = f"{s_low} {cls._lead(c_low)}"
             if ("front" in where and "rear" not in where and not re.search(r"\brake\b", where)) \
                     or (m and m.group(1)[0] not in "+-" and float(m.group(1)) >= 20
@@ -13184,8 +13204,8 @@ class SetupApplier:
             else:
                 way = cls._dir(c_low)
                 d = -abs(n) if way < 0 else (abs(n) if way > 0 else n)
-            has_tc = bool(re.search(r"\btc\b", f"{s_low} {c_low}")) or "traction" in s_low or "both" in c_low
-            has_abs = bool(re.search(r"\babs\b", f"{s_low} {c_low}")) or "both" in c_low
+            has_tc = bool(re.search(r"\btc\b", f"{s_low} {c_route}")) or "traction" in s_low or "both" in c_low
+            has_abs = bool(re.search(r"\babs\b", f"{s_low} {c_route}")) or "both" in c_low
             k = "tc_abs" if (has_tc and has_abs) else ("abs" if has_abs else "tc")
             return {"key": k, "op": "delta", "val": d, "badge": f"{k.upper().replace('_', '/')} {d:+d} ✓"}
         return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}
