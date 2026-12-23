@@ -981,4 +981,43 @@ check(item("Brakes", "Brake ducts", "1 click less cooling") == ("brake_ducts", "
 check(item("Electronics", "TC", "Too much cut in turn 3, drop 1") == ("tc", "delta", -1), "TC cut is not a count")
 check(item("From the radio", "", "Soften the rear anti-roll bar for the wets")[0] != "tyre_compound", "soften is not a soft tyre")
 
+# round twenty
+D = ("Brakes", "Brake ducts")
+for row, want in (
+        ((*D, "1 click more in the heat"), 1), ((*D, "Add 1 click in the heat"), 1), ((*D, "Increase 1 click with higher temps"), 1),
+        ((*D, "Open 1 click with more heat expected"), 1), ((*D, "More heat expected: open 1 click"), 1),
+        ((*D, "Keep brake temps down: open 1 click"), 1), ((*D, "More open by 1 click with track temp at 40"), 1),
+        ((*D, "Decrease cooling by 1 click"), -1), ((*D, "Drop cooling 1 click"), -1), ((*D, "Take 1 click of cooling off"), -1),
+        ((*D, "Cooling down 1 click"), -1), ((*D, "Reduce 1 click on a cool day"), -1), ((*D, "1 click less in cooler conditions"), -1),
+        ((*D, "Down 1 click with brake temps too low"), -1), ((*D, "Lower brake temps: 1 click"), 1), ((*D, "Bring temps down 1 click"), 1),
+        ((*D, "Take the heat down with 1 click"), 1), ((*D, "Bring brake temps up 1 click"), -1), ((*D, "Add 1 click of tape"), -1),
+        ((*D, "1 click to reduce temps"), 1), ((*D, "-1 click"), -1), ((*D, "+1 click"), 1),
+):
+    check(item(*row) == ("brake_ducts", "delta", want), f"setup item {row} -> {want} (got {item(*row)})")
+for row, want in (
+        (("Suspension", "Rear anti-roll bar", "Stiffen 1 click and dial out the mid-corner push"), ("arb_rear", "delta", 1)),
+        (("Suspension", "Rear anti-roll bar", "Dial out understeer with 1 click stiffer"), ("arb_rear", "delta", 1)),
+        (("Aero", "Rear wing", "Dial out the oversteer with more wing"), ("rear_wing", "delta", 1)),
+        (("Aero", "Rear wing", "Dial out the oversteer: 1 click"), ("rear_wing", "delta", 1)),
+        (("Electronics", "ABS", "Fewer lockups with more ABS"), ("abs", "delta", 1)),
+        (("Suspension", "Rear anti-roll bar", "Stiffen 1 click and reduce the mid-corner push"), ("arb_rear", "delta", 1)),
+        (("Suspension", "Rear anti-roll bar", "Take 2 clicks of stiffness out"), ("arb_rear", "delta", -2)),
+        (("Suspension", "Front anti-roll bar", "Less stiff by 1 click"), ("arb_front", "delta", -1)),
+        (("Aero", "Rear wing", "Dial back 1 click"), ("rear_wing", "delta", -1)),
+        (("Suspension", "Rear ride height", "+2 mm, front stays at 55 mm"), ("rake_mm", "delta", 2.0)),
+        (("Suspension", "Rear anti-roll bar", "Soften 1 click, front stays at 4"), ("arb_rear", "delta", -1)),
+        (("Aero", "Rear wing", "-1 click to stay at 280 kph"), ("rear_wing", "delta", -1)),
+        (("Electronics", "TC", "Up 1 click to stay on 2 stops"), ("tc", "delta", 1)),
+        (("Aero", "Rear wing", "Lower a click to keep the same balance"), ("rear_wing", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "Stiffen a click to maintain the platform"), ("arb_rear", "delta", 1)),
+        (("Differential", "Preload", "Lower to maintain the rotation"), ("diff_preload", "delta", -1)),
+        (("Suspension", "Front dampers", "Softer, do not adjust the rears"), ("dampers_front", "delta", -1)),
+        (("Electronics", "TC", "Back to default: -2 clicks"), ("tc", "delta", -2)),
+        (("Suspension", "Rear ride height", "Back to default: -2 mm"), ("rake_mm", "delta", -2.0)),
+        (("Brakes", "Brake bias", "Back to default: +1 %"), ("brake_bias_pct", "delta", 1.0)),
+        (("Differential", "Preload", "Back to default: -2 clicks"), ("diff_preload", "delta", -2)),
+        (("Fuel", "Starting fuel", "40 laps x 2.9 litres with 1 stop: start on 60 litres"), ("fuel_load", "set", 60.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
 done()

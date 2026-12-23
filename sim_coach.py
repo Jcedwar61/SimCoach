@@ -12694,7 +12694,9 @@ class SetupApplier:
 
     # "+2 clicks", "2 clicks", "1-2 clicks", "1 to 2 clicks" (a range reads as its first number, never as minus)
     # words that mean "less of it", whatever the setting
-    _RE_LESS = re.compile(r"\b(?:fewer|dial(?:ling|ing)?\s+(?:it\s+)?(?:back|out|down)|back\s+(?:it\s+)?off|cut(?=\s+(?:it\s+)?(?:by\s+)?\d)|lower(?:ing|ed)?|drop(?:ping|ped)?|reduc(?:e|ing|ed)|remov(?:e|ing|ed)|less|minus|down"
+    # ("dial out the understeer" and "fewer lock-ups" are about the car: those words count only before an amount)
+    _RE_LESS = re.compile(r"\b(?:fewer(?=\s+(?:clicks?|steps?|notch|mm|litres?|liters?|psi)\b)"
+                          r"|(?:dial(?:ling|ing)?\s+(?:it\s+)?(?:back|out|down)|back\s+(?:it\s+)?off)(?=\s+(?:by\s+)?(?:\d|a\s+click))|cut(?=\s+(?:it\s+)?(?:by\s+)?\d)|lower(?:ing|ed)?|drop(?:ping|ped)?|reduc(?:e|ing|ed)|remov(?:e|ing|ed)|less|minus|down"
                           r"|decreas(?:e|ing|ed)|trim(?:ming|med)?|take\s+(?:[\w.%]+\s+){0,5}(?:off|out)|off|reduction(?=\s+of\s+\d|:\s*\d)|(?<=of )reduction"
                           r"|(?<=click )reduction|(?<=clicks )reduction|(?<=step )reduction|(?<=steps )reduction|(?<=mm )reduction"
                           r"|(?<=% )reduction|(?<=psi )reduction)\b")
@@ -12727,13 +12729,20 @@ class SetupApplier:
                           r"|no (?:adjustment|changes)|stays? (?:where|put|the same)|maintain (?:current|this|the)|leave unchanged|untouched)\b"
                           r"|^\s*(?:same|default|stock|standard|none|n/?a|hold|maintain|keep|ok|fine|-+)\s*[.!]?\s*$")
     # "Keep at 6 clicks", "Hold at 3": where it already is, not a change of that many
-    _RE_STAY = re.compile(r"\b(?:keep|hold|stay|stays|leave|maintain|remain|remains)\s+(?:it\s+|them\s+|this\s+)?(?:at|on)\s+\d")
+    _RE_STAY = re.compile(r"^\s*(?:please\s+)?(?:keep|hold|stay|stays|leave|maintain|remain|remains)\s+(?:it\s+|them\s+|this\s+)?(?:at|on)\s+\d")
 
     @classmethod
     def _no_change(cls, c_low):
         """ "No change", "Baseline", "Leave it": the row asks for nothing."""
         plain = re.sub(r"\([^)]*\)?", " ", c_low)
-        return bool(cls._RE_SAME.search(plain)) and not re.search(r"\d", plain) or bool(cls._RE_STAY.search(plain))
+        if cls._RE_STAY.search(plain):
+            return True
+        m = cls._RE_SAME.search(plain)
+        if not m or re.search(r"\d", plain):
+            return False
+        before = plain[:m.start()]                  # "Lower a click to keep the same balance" does ask for something
+        return not (cls._RE_MORE.search(before) or cls._RE_LESS.search(before)
+                    or re.search(r"soft|stiff|firm|forward|rearward|\ba click\b|\bopen|\bclos", before))
 
     @classmethod
     def _lead(cls, c_low):
@@ -12769,7 +12778,8 @@ class SetupApplier:
             return next((x for x in ps if cls._RE_SETTING_AMOUNT.search(x)), None) \
                 or next((x for x in ps if cls._RE_AMOUNT.search(x) and says(x)), None) \
                 or next((x for x in ps if cls._RE_AMOUNT.search(x) or says(x)), None)
-        if len(pieces) > 1 and not marked[0] and cls._RE_PURE.match(pieces[0]):
+        if len(pieces) > 1 and not marked[0] and cls._RE_PURE.match(pieces[0]) \
+                and not (pieces[0].strip() == "back" and len(toks) > 1 and toks[1].strip() == "to"):     # "Back to default: -2 clicks"
             lead = pieces[0]                        # "Softer, worth 2 % more traction"
             more = next((x for x, r in zip(pieces[1:], marked[1:]) if not r and cls._RE_SETTING_AMOUNT.search(x)
                          and not says(x) and len(x.split()) <= 3), None)
@@ -12957,7 +12967,10 @@ class SetupApplier:
                 rest = list(re.finditer(r"(\d+(?:\.\d+)?)\s*(?:litres?|liters?|kilos?|kg|l\b)", c_low[m.end():]))
                 laps_f = re.search(r"(\d+)\s*laps?\b", c_low)
                 need_f = float(m.group(1)) * (0.8 * int(laps_f.group(1)) if laps_f else 1.0001)
-                rest = [r for r in rest if float(r.group(1)) >= need_f]      # ("+ 4 litres reserve" is not the load)
+                tail_f = c_low[m.end():]                # ("+ 4 litres reserve" is not the load; "start on 60 litres" is)
+                rest = [r for r in rest if float(r.group(1)) >= need_f
+                        or re.search(r"(?:start(?:ing)?\s+(?:on|with)|=|\bso|\btotal(?:\s+of)?|\bload|\bfill(?:\s+to)?|\bgives|\bmakes)\s*$",
+                                     tail_f[:r.start()])]
                 if not rest:
                     return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
                 m = max(rest, key=lambda r: float(r.group(1)))
@@ -13078,13 +13091,22 @@ class SetupApplier:
             m = cls._RE_CLICKS.search(c_low) or re.search(bare, cls._lead(c_low))
             d = int(m.group(1)) if m else (1 if "open" in c_low else (-1 if "close" in c_low else 0))
             lead_d = cls._lead(c_low)
-            shut = bool(re.search(r"clos|less open|too open|reduc\w*\s+(?:the\s+)?(?:duct\s+)?opening|opening\s+(?:down|by)"
-                                  r"|(?:less|reduc\w*|lower)\s+(?:the\s+)?cooling", c_low))
-            if re.search(r"temp|heat|cool|fade|\bhot\b", lead_d):
-                # the direction word is about the brakes' temperature: cooler means more open
-                shut = shut or bool(re.search(r"\b(?:rais\w+|more|increas\w+|add\w*|keep|build|warm\w*)\b[^,;]*\b(?:temp|heat)|warm", lead_d))
-            elif cls._dir(c_low) < 0 and not re.search(r"\bopen\b", lead_d):
-                shut = True                         # "Reduce by 1 click", "Lower 2 clicks"
+            # which way: "close", "less cooling", tape; else "open"; else what it does to the brake temperatures
+            # ("lower the temps" opens, "keep heat in" closes); else a plain "less" closes
+            if re.search(r"clos|less open|too open|reduc\w*\s+(?:the\s+)?(?:duct\s+)?opening|opening\s+(?:down|by)|\btap(?:e|ing)\b"
+                         r"|(?:less|reduc\w*|lower|decreas\w*|drop|cut|remov\w*)\s+(?:the\s+)?cooling|of cooling off|cooling\s+(?:down|off)", c_low):
+                shut = True
+            elif re.search(r"\bopen", lead_d):
+                shut = False
+            elif re.search(r"\b(?:lower|reduc\w*|drop|cut|cool)\s+(?:the\s+|brake\s+)*(?:brakes?\s+)?(?:temps?|temperatures?|heat|brakes)\b"
+                           r"|(?:temps?|temperatures?|heat)\s+down\b|\bcool\s+(?:the\s+)?brakes", lead_d):
+                shut = False
+            elif re.search(r"\b(?:rais\w*|increas\w*|build|add|more)\s+(?:the\s+|some\s+|brake\s+)*(?:temps?|temperatures?|heat)\b"
+                           r"(?!\s+(?:down|under|below|in check|expected))|(?:temps?|temperatures?)\s+up\b"
+                           r"|\bkeep\s+(?:the\s+|some\s+)?heat\s+in\b", c_low):
+                shut = True
+            else:
+                shut = cls._dir(c_low) < 0          # "Reduce by 1 click", "Lower 2 clicks"
             if d > 0 and m and m.group(1)[0] not in "+-" and shut:
                 d = -d
             return {"key": "brake_ducts", "op": "delta", "val": d, "badge": f"Ducts {d:+d} ✓" if d else "Ducts bal ✓"}
@@ -13159,7 +13181,8 @@ class SetupApplier:
                 d = int(m.group(1))
             else:
                 lead = cls._lead(c_low)
-                way = -1 if "soft" in lead else (cls._dir(c_low) or (1 if ("stiff" in lead or "firm" in lead) else 0))
+                way = -1 if "soft" in lead else (1 if re.search(r"stiffen|stiffer|firmer|firm up", lead) else
+                                                 (cls._dir(c_low) or (1 if ("stiff" in lead or "firm" in lead) else 0)))
                 d = -n if (way < 0 or (not way and "soft" in c_low)) else n
             return {"key": f"dampers_{scope}", "op": "delta", "val": d, "badge": f"Damp {d:+d} ✓"}
         if a_low == "suspension" and not re.search(r"anti-roll|\barbs?\b|roll bar|sway", text) \
@@ -13175,7 +13198,8 @@ class SetupApplier:
                 d = int(m.group(1))
             else:
                 lead = cls._lead(c_low)
-                way = -1 if "soft" in lead else (cls._dir(c_low) or (1 if ("stiff" in lead or "firm" in lead) else 0))
+                way = -1 if "soft" in lead else (1 if re.search(r"stiffen|stiffer|firmer|firm up", lead) else
+                                                 (cls._dir(c_low) or (1 if ("stiff" in lead or "firm" in lead) else 0)))
                 d = n if (way > 0 or (not way and "stiff" in c_low and "soft" not in c_low)) else -n
             return {"key": f"arb_{scope}", "op": "delta", "val": d, "badge": f"ARB {d:+d} ✓"}
         if a_low == "differential" or "preload" in text or re.search(r"\bdiff(?:s|erential\w*)?\b", text):
