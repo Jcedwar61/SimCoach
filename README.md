@@ -19,9 +19,11 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.26)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.27)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
 ![The three quick-setup steps](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/screenshots/6.10/quick-setup.png)
 
@@ -101,6 +103,15 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in 6.27
+
+- **Readable dropdown menus:** every dropdown in Settings is now wide enough for its longest option, including long
+  headset and microphone names, and an open list is never narrower than its text.
+- **Settings fits small windows:** the two columns stack when they don't fit side by side, instead of cutting off the
+  left one. Hints sit under their fields, and each crew dropdown has its own row.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
 ### What's new in 6.26
 

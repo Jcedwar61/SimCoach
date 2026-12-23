@@ -357,6 +357,27 @@ def run():
         app.cfg["simhub_link"] = False
         app._apply_simhub_link()
         check(app.simhub is None, "switching it off in Settings stops the link")
+
+        # every dropdown shows its longest option in full, long headset names included, and sits inside the window
+        long_name = "Headphones (3- HP Reverb Virtual Reality Headset G2 Audio)"
+        app.nb.select(app.tab_set)
+        app.post(devices=([long_name], [long_name]))
+        wait_for(lambda: long_name in app.mic_combo.cget("values"), 5)
+
+        def combos(w):
+            for c in w.winfo_children():
+                if c.winfo_class() == "TCombobox":
+                    yield c
+                yield from combos(c)
+        for size in ("1340x900", "1080x820"):
+            root.geometry(size)
+            pump(0.6)
+            boxes = [c for c in combos(app.tab_set) if c.winfo_ismapped()]
+            right = root.winfo_rootx() + root.winfo_width()
+            cut = [c.get() for c in boxes if app._combo_need(c)[0] + 30 > c.winfo_width()
+                   or c.winfo_rootx() + c.winfo_width() > right
+                   or c.winfo_x() + c.winfo_width() > c.master.winfo_width()]
+            check(boxes and not cut, f"no Settings dropdown is cut off at {size} {cut}")
     except Exception:
         import traceback
         traceback.print_exc()
