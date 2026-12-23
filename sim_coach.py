@@ -12701,6 +12701,9 @@ class SetupApplier:
     _RE_WHY = re.compile(r"\(|[,;\u2014]|\s[-\u2013]\s|\b(?:to(?!\s+(?:the\s+)?(?:rear\w*|front\w*|back|forward\w*)\b)|for|so|because|as|when|since|if|which|that|but)\s+(?=[a-z])")
 
     _RE_AMOUNT = re.compile(r"\d|\b(?:one|two|three|four|five|half|couple)\b")
+    # an amount of something that can be set: signed, or with a unit ("turn 3" and "20 laps" are not)
+    _RE_SETTING_AMOUNT = re.compile(r"(?<![\d.])[+-]\s*\d|\d\s*(?:%|(?:clicks?|percent|mm|millimet\w*|psi|nm|steps?|notch(?:es)?"
+                                    r"|litres?|liters?|kg|kilos?)\b)|\b(?:half|couple)\b")
 
     @classmethod
     def _lead(cls, c_low):
@@ -12709,8 +12712,13 @@ class SetupApplier:
         change ("More top speed: drop 1 click")."""
         def says(x):
             return bool(cls._RE_MORE.search(x) or cls._RE_LESS.search(x))
+        plain = re.sub(r"\([^)]*\)?", " ", c_low)   # what's in brackets is never the instruction
+        if plain.strip():
+            c_low = plain
         pieces = [x for x in cls._RE_WHY.split(c_low) if x and x.strip()]
-        lead = next((x for x in pieces if cls._RE_AMOUNT.search(x)), None) \
+        lead = next((x for x in pieces if cls._RE_SETTING_AMOUNT.search(x)), None) \
+            or next((x for x in pieces if cls._RE_AMOUNT.search(x) and says(x)), None) \
+            or next((x for x in pieces if cls._RE_AMOUNT.search(x)), None) \
             or next((x for x in pieces if says(x)), None) or c_low
         if ":" in lead:
             parts = [x for x in lead.split(":") if x.strip()]
@@ -12745,11 +12753,18 @@ class SetupApplier:
             c_low = re.sub(rf"\b{w_str}\b", d_str, c_low)
         text = f"{a_low} {s_low} {c_low}"
         strategy = (a_low == "strategy" and "fuel" not in s_low) or s_low.strip() == "plan"
-        if "per lap" in s_low or "use per lap" in s_low or ("per lap" in c_low and "fuel" in text):
-            m = re.search(r"(\d+(?:\.\d+)?)", c_low)
+        m_pl = re.search(r"(\d+(?:\.\d+)?)\s*(?:litres?|liters?|kilos?|kg|l)?\s*(?:/|per|a)\s*lap\b", c_low)
+        m_1st = re.search(r"(\d+(?:\.\d+)?)", c_low)
+        if "per lap" in s_low or ("per lap" in c_low and "fuel" in text and not (m_pl and m_1st and m_pl.start(1) != m_1st.start())):
+            # (a load with the use per lap in its reason, "62 litres (2.9 per lap)", is a load: handled below)
+            m = m_pl or m_1st
             v = float(m.group(1)) if m else 2.4
             return {"key": "fuel_per_lap", "op": "set", "val": v, "badge": f"{v:.1f}/lap ✓"}
-        if not strategy and (a_low == "fuel" or "fuel" in s_low or ("fuel" in c_low and "save" not in c_low)) or not strategy and re.search(r"\b\d+(?:\.\d+)?\s*(?:litres?|liters?|kilos?)\b", c_low):
+        lead_c = cls._lead(c_low)
+        says_fuel = "fuel" in lead_c and "save" not in c_low \
+            and a_low not in ("tyres", "tyre", "tires", "suspension", "electronics", "brakes", "aero", "differential") \
+            and not re.search(r"click|psi|%|percent|\bmm\b", lead_c)      # "+1 click (heavy fuel load)" isn't a fuel row
+        if not strategy and (a_low == "fuel" or "fuel" in s_low or says_fuel) or not strategy and re.search(r"\b\d+(?:\.\d+)?\s*(?:litres?|liters?|kilos?)\b", c_low):
             if "reserve" in c_low and not re.search(r"\d+\s*(?:litre|liter|kilo|kg)", c_low):
                 return {"key": "fuel_load", "op": "delta", "val": 4.0, "badge": "+1.5 laps ✓"}
             if re.search(r"\d\s*laps?\b", c_low) and not re.search(r"\d\s*(?:litres?|liters?|kilos?|kg|l\b)", c_low):
@@ -12809,7 +12824,9 @@ class SetupApplier:
         if names_tyres and re.search(r"driv|\blines?\b|condition|weather|advice|notes?\b|kerb|technique|track|forecast", s_low):
             names_tyres = False                     # "Driving: stay on the inters until..." is advice, not a tyre choice
         if ("compound" in s_low and not other_area) or ((tyre_item or (names_tyres and not other_area)) and "psi" not in c_low and "pressure" not in text and "click" not in c_low and "bias" not in text):
-            lead = c_low.split("(")[0]
+            lead = re.split(r"[(,;\u2014]|\s[-\u2013]\s|\bthen\b|\bif\b|\bnot\b|\buntil\b|\bunless\b", c_low)[0]
+            if not re.search(r"wet|rain|inter|slick|soft|medium|hard|dry", lead):
+                lead = c_low.split("(")[0]
             if re.search(r"\b(?:wets?|rain|inters?|intermediates?)\b", lead) and "slick" not in lead:
                 return {"key": "tyre_compound", "op": "set", "val": "wet", "badge": "Wets ✓"}
             if "medium" in lead:
@@ -12925,7 +12942,7 @@ class SetupApplier:
             return {"key": "rake_mm", "op": "delta", "val": d, "badge": f"Rake {d:+.0f}mm ✓"}
         if "damper" in text or "bump" in s_low or "rebound" in s_low:
             scope = cls._scope(s_low, c_low, both_name="both")
-            m = cls._RE_CLICKS.search(c_low)
+            m = cls._RE_CLICKS.search(c_low) or re.search(r"(?<![\d.])([+-]\d+)(?![\d.]*\s*(?:mm|%|psi|percent))", cls._lead(c_low))
             n = abs(int(m.group(1))) if m else 1
             if m and m.group(1)[0] in "+-":
                 d = int(m.group(1))
@@ -12939,7 +12956,7 @@ class SetupApplier:
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # not an anti-roll bar
         if "anti-roll" in text or "arb" in text or a_low == "suspension":
             scope = cls._scope(s_low, c_low, both_name="both")
-            m = cls._RE_CLICKS.search(c_low)
+            m = cls._RE_CLICKS.search(c_low) or re.search(r"(?<![\d.])([+-]\d+)(?![\d.]*\s*(?:mm|%|psi|percent))", cls._lead(c_low))
             n = abs(int(m.group(1))) if m else 1
             if m and m.group(1)[0] in "+-":
                 d = int(m.group(1))
@@ -12949,7 +12966,11 @@ class SetupApplier:
                 d = n if (way > 0 or (not way and "stiff" in c_low and "soft" not in c_low)) else -n
             return {"key": f"arb_{scope}", "op": "delta", "val": d, "badge": f"ARB {d:+d} ✓"}
         if a_low == "differential" or "preload" in text or "diff" in text:
-            m = re.search(r"([+-]?\d+)", c_low)
+            lead = cls._lead(c_low)
+            m = cls._RE_CLICKS.search(lead) or re.search(r"(?<![\d.])([+-]?\d+)", lead)
+            if m and m.group(1)[0] not in "+-" and (re.search(r"\bto\s+\d", lead) or int(m.group(1)) >= 20
+                                                   or (not cls._dir(c_low) and not re.search(r"click|step|notch", lead))):
+                return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # a value to set, not steps
             if m:
                 d = int(m.group(1))
                 if d > 0 and m.group(1)[0] != "+" and cls._dir(c_low) < 0:
@@ -12961,11 +12982,14 @@ class SetupApplier:
         if a_low == "electronics" and not names_aid \
                 and re.search(r"\b(?:map|engine|mix|turbo|boost|ers|mgu|brake|pit limiter|lights?|wipers?)\b", f"{s_low} {c_low}"):
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # not TC or ABS
-        if (a_low == "electronics" or names_aid) and re.search(r"\b(?:set|level|position|setting|switch|turn)\b", cls._lead(c_low)) \
+        if (a_low == "electronics" or names_aid) and re.search(r"\b(?:set|level|position|setting)\b", cls._lead(c_low)) \
                 and not re.search(r"click|(?<![\d.])[+-]\s*\d", cls._lead(c_low)) and not cls._dir(c_low):
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "set TC to 5": not a step count
         if a_low == "electronics" or names_aid:
-            m = cls._RE_CLICKS.search(c_low) or re.search(r"(?<![\d.])([+-]?\d+)", c_low)
+            lead = cls._lead(c_low)
+            m = cls._RE_CLICKS.search(lead) or re.search(r"(?<![\d.])([+-]?\d+)", lead)
+            if m and m.group(1)[0] not in "+-" and not cls._dir(c_low) and not re.search(r"click|step|notch", lead):
+                return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "TC: 4" is a level, not steps
             n = int(m.group(1)) if m else 1
             if m and m.group(1)[0] in "+-":
                 d = n

@@ -575,4 +575,39 @@ check(item("Suspension", "Rear ride height", "Raise to 72 mm")[0] == "custom" an
 check(item("Other", "Start", "Full wets") == ("tyre_compound", "set", "wet") and item("Other", "Conditions", "Track is wet in sector 2")[0] == "custom"
       and item("Other", "Lines", "Use the wet line")[0] == "custom", "a tyre choice under any heading; conditions and lines are notes")
 
+# round eight: numbers in the reason (turns, laps, times) aren't the amount, and a row is about what it says it is
+for row, want in (
+        (("Aero", "Rear wing", "Slow in sector 3, drop 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "On a 20 lap race, lower 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "You lose 0.3 s on the straight, so 1 click less"), ("rear_wing", "delta", -1)),
+        (("Brakes", "Brake bias", "Fronts locking into turn 1, 0.8 % rearward"), ("brake_bias_pct", "delta", -0.8)),
+        (("Brakes", "Brake bias", "Rears locked 3 times \u2014 0.5 % forward"), ("brake_bias_pct", "delta", 0.5)),
+        (("Electronics", "ABS", "No lock-ups in 10 laps, lower 1 click"), ("abs", "delta", -1)),
+        (("Electronics", "TC", "Wheelspin out of turn 2, up 1 click"), ("tc", "delta", 1)),
+        (("Suspension", "Rear ARB", "Understeer in turn 3, up 1 click"), ("arb_rear", "delta", 1)),
+        (("Suspension", "Rear dampers", "Hopping over the turn 2 kerb, down 2 clicks"), ("dampers_rear", "delta", -2)),
+        (("Suspension", "Rear ride height", "Bottoming at T6 - lower 2 mm"), ("rake_mm", "delta", -2.0)),
+        (("Differential", "Preload", "For turn 3, drop 1 click"), ("diff_preload", "delta", -1)),
+        (("Tyres", "Pressures", "Too hot after 5 laps - drop 0.5 psi"), ("press_all", "delta", -0.5)),
+        (("Aero", "Rear wing", "-1 click (helps fuel use)"), ("rear_wing", "delta", -1)),
+        (("Brakes", "Brake bias", "0.5 % rearward as the fuel burns off"), ("brake_bias_pct", "delta", -0.5)),
+        (("Electronics", "TC", "+1 click with a heavy fuel load"), ("tc", "delta", 1)),
+        (("Fuel", "Starting fuel", "62 litres (2.9 litres per lap)"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "58 litres, 2.9 per lap over 20 laps"), ("fuel_load", "set", 58.0)),
+        (("Fuel", "Fuel per lap", "2.9 litres"), ("fuel_per_lap", "set", 2.9)),
+        (("Suspension", "Rear anti-roll bar", "+2"), ("arb_rear", "delta", 2)),
+        (("Suspension", "Front dampers", "-2"), ("dampers_front", "delta", -2)),
+        (("Tyres", "Compound", "Hard, the mediums grain after 8 laps"), ("tyre_compound", "set", "hard")),
+        (("Tyres", "Compound", "Wets, then slicks when it dries"), ("tyre_compound", "set", "wet")),
+        (("Tyres", "Compound", "Soft, not the hard"), ("tyre_compound", "set", "slick")),
+        (("Electronics", "TC", "+1"), ("tc", "delta", 1)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Differential", "Preload", "80 Nm"), ("Differential", "Preload", "Reduce to 50 Nm"), ("Electronics", "TC", "4")):
+    check(item(*row)[0] == "custom", f"setup item {row} is a value to set: a note (got {item(*row)})")
+
+check(item("Electronics", "Traction control", "Level 5 (down from 7)")[0] == "custom"
+      and item("Aero", "Rear wing", "+1 click (was 2 clicks lower at Monza)") == ("rear_wing", "delta", 1),
+      "what's in brackets is never the instruction")
+
 done()
