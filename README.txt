@@ -65,6 +65,9 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Readable dropdown menus (6.27):
+    * Every dropdown in Settings is wide enough for its longest option, long headset names included. In a small
+      window the two Settings columns stack, so nothing is cut off.
   - ElevenLabs voices removed (6.26):
     * The voice option added in 6.25 is gone. Any role set to an ElevenLabs voice goes back to its default voice.
   - Claude as an AI provider (6.24):

@@ -2,6 +2,12 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.27
+* **Readable dropdown menus:** every dropdown in Settings is now wide enough for its longest option, including long
+  headset and microphone names, and an open list is never narrower than its text.
+* **Settings fits small windows:** the two columns stack when they don't fit side by side, instead of cutting off the
+  left one. Hints sit under their fields, and each crew dropdown has its own row.
+
 ## What's new in 6.26
 * **ElevenLabs voices removed:** the ElevenLabs voice option and its two Settings fields, added in 6.25, are gone. If
   the coach or a crew member was set to an ElevenLabs voice, that role goes back to its default voice, and the saved
