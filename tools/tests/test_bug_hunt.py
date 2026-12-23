@@ -837,4 +837,27 @@ for row in (("Fuel", "Fuel load", "30 litres at the first stop"), ("Fuel", "Fuel
             ("Fuel", "Fuel load", "30 litres at the pit stop"), ("Fuel", "Pit stop fuel", "40 litres")):
     check(item(*row)[0] == "custom", f"fuel for a stop stays a note: {row} (got {item(*row)})")
 
+# round sixteen
+for row, want in (
+        (("Suspension", "Rear anti-roll bar", "Softer, the rear at turn 3 steps out"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "The rear at turn 3 steps out: -1 click"), ("arb_rear", "delta", -1)),
+        (("Aero", "Rear wing", "The rear at turn 8 steps out, +1 click"), ("rear_wing", "delta", 1)),
+        (("Suspension", "Rear dampers", "Rear at turn 6 steps out, soften 1 click"), ("dampers_rear", "delta", -1)),
+        (("Aero", "Rear wing", "One step at a time, start with -1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "2 step change, -2 clicks"), ("rear_wing", "delta", -2)),
+        (("Electronics", "TC", "Up 1, the rear at turn 5 steps out"), ("tc", "delta", 1)),
+        (("Differential", "Preload", "Rear at turn 5 steps out, lower 1 click"), ("diff_preload", "delta", -1)),
+        (("Suspension", "Rear anti-roll bar", "Stiffen 3 steps"), ("arb_rear", "delta", 3)),
+        (("Fuel", "Fuel load", "52 litres with a stop on lap 15"), ("fuel_load", "set", 52.0)),
+        (("Fuel", "Fuel load", "52 litres with a pit stop at lap 15"), ("fuel_load", "set", 52.0)),
+        (("Fuel", "Fuel load", "62 litres to be safe at lap 22"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel load", "60 litres for the stop-free strategy"), ("fuel_load", "set", 60.0)),
+        (("Fuel", "Fuel load", "62"), ("fuel_load", "set", 62.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Fuel", "Fuel strategy", "1 stop"), ("Fuel", "Fuel saving", "Lift and coast into turn 1"),
+            ("Fuel", "Fuel saving", "Lift and coast from lap 10"), ("Fuel", "Fuel map", "2"), ("Fuel", "Fuel mix", "Mix 2 for the race"),
+            ("Fuel", "Fuel load", "Add 30 litres on lap 20"), ("Fuel", "Fuel load", "40 litres at lap 20")):
+    check(item(*row)[0] in ("custom", "pit_stops"), f"not a fuel load: {row} (got {item(*row)})")
+
 done()

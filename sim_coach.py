@@ -12702,8 +12702,9 @@ class SetupApplier:
 
     _RE_AMOUNT = re.compile(r"\d|\b(?:one|two|three|four|five|half|couple)\b")
     # an amount of something that can be set: signed, or with a unit ("turn 3" and "20 laps" are not)
-    _RE_SETTING_AMOUNT = re.compile(r"(?<![\d.])[+-]\s*\d|\d\s*(?:%|(?:clicks?|percent|mm|millimet\w*|psi|nm|steps?|notch(?:es)?"
-                                    r"|litres?|liters?|kg|kilos?)\b)|\b(?:half|couple)\b")
+    # ("the rear at turn 3 steps out" is not 3 steps)
+    _RE_SETTING_AMOUNT = re.compile(r"(?<![\d.])[+-]\s*\d|\d\s*(?:%|(?:clicks?|percent|mm|millimet\w*|psi|nm|litres?|liters?|kg|kilos?)\b)"
+                                    r"|(?<!turn )(?<!corner )(?<!lap )(?<!\bt)(?<![\d.])\d+\s*(?:steps?|notch(?:es)?)\b(?!\s+(?:out|at a time|change|by step))|\b(?:half|couple)\b")
 
     # ("so" isn't one: "it's a 20 lap race so drop the wing 1 click")
     _RE_REASON = re.compile(r"^\s*(?:to|for|because|as|when|since|if|which|that)\b")
@@ -12818,7 +12819,14 @@ class SetupApplier:
             return min(words)[2]
         return min(words, key=lambda w: (min(abs(w[0] - num.start()), abs(w[1] - num.start())), w[0]))[2]
 
-    _RE_CLICKS = re.compile(r"(?<![\d.])([+-]?\d+)(?:\s*(?:to|-|–)\s*[+-]?\d+)?\s*(?:extra\s+)?(?:click|steps?\b|notch)")
+    class _Clicks:
+        """"2 clicks", "+1 click"; failing that "2 steps", "3 notches" - but not "turn 3 steps out" or "one step at a time"."""
+        _A = re.compile(r"(?<![\d.])([+-]?\d+)(?:\s*(?:to|-|–)\s*[+-]?\d+)?\s*(?:extra\s+)?click")
+        _B = re.compile(r"(?<!turn )(?<!corner )(?<!lap )(?<!\bt)(?<![\d.])([+-]?\d+)(?:\s*(?:to|-|–)\s*[+-]?\d+)?\s*(?:extra\s+)?(?:steps?|notch(?:es)?)\b(?!\s+(?:out|at a time|change|by step))")
+
+        def search(self, text):
+            return self._A.search(text) or self._B.search(text)
+    _RE_CLICKS = _Clicks()
 
     @classmethod
     def parse_item(cls, area: str, setting: str, change: str) -> dict:
@@ -12859,8 +12867,8 @@ class SetupApplier:
             # the row is about a stop when its name says so, or the amount goes in at a stop or a lap; a starting load
             # that only mentions the plan ("45 litres with 1 pit stop") is still the starting load
             names_f = bool(re.search(r"stop|refuel|splash|\bpit\b", s_low)) and not re.search(r"\bstart", s_low)
-            at_f = re.search(r"\b(?:at|in|during|for|on)\s+(?:the|your|each|every)\s+(?:(?:first|second|third|next|final|last|pit)\s+)*stops?\b"
-                             r"|\bwhen\s+(?:you|we)\s+pit\b|\b(?:at|on)\s+lap\s+\d+|^\s*(?:then\s+)?refuel|\brefuel(?:ling)?\s+(?:with\s+)?\d"
+            at_f = re.search(r"\b(?:at|in|during|for|on)\s+(?:the|your|each|every)\s+(?:(?:first|second|third|next|final|last|pit)\s+)*stops?\b(?!-free)"
+                             r"|\bwhen\s+(?:you|we)\s+pit\b|\d\s*(?:litres?|liters?|kilos?|kg|l)?\s+(?:more\s+|extra\s+)?(?:at|on)\s+lap\s+\d+|^\s*(?:then\s+)?refuel|\brefuel(?:ling)?\s+(?:with\s+)?\d"
                              r"|\bsplash\s+of\b|^\s*(?:a\s+)?splash\b", clause_f)
             if (names_f and not re.search(no_stop_f, s_low)) or (at_f and not starts_f and not re.search(no_stop_f, clause_f)):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}   # fuel for a stop, not the start
@@ -12902,7 +12910,11 @@ class SetupApplier:
                     # "Starting fuel: add 62 litres": what goes in the tank, not an amount on top
                     return {"key": "fuel_load", "op": "set", "val": d, "badge": f"{d:g} {u} ✓"}
                 return {"key": "fuel_load", "op": "delta", "val": d, "badge": f"{d:+g} {u} ✓"}
-            m = re.search(r"(\d+(?:\.\d+)?)\s*(?:litres?|liters?|kilos?|kg|l\b)", c_low) or re.search(r"(\d+(?:\.\d+)?)", c_low)
+            m = re.search(r"(\d+(?:\.\d+)?)\s*(?:litres?|liters?|kilos?|kg|l\b)", c_low)
+            if not m and not re.search(r"strateg|saving|\bmap\b|\bmix\b|\bplan\b|\bmode\b", s_low):
+                # a bare number is the load ("62") unless it counts something else ("1 stop", "turn 1", "lap 10", "mix 2")
+                m = re.search(r"(?<!turn )(?<!corner )(?<!lap )(?<!map )(?<!mix )(?<!mode )(?<!\bt)(?<![\d.])(\d+(?:\.\d+)?)"
+                              r"(?![\d.]*[- ]*(?:stops?|laps?|minutes?|mins?|hours?|%|percent)\b)", c_low)
             if not m:                                # "full tank", "enough for the race": no amount to set
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
             v = float(m.group(1))
