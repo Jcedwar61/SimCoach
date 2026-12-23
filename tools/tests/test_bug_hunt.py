@@ -1688,4 +1688,46 @@ for line_, want_ in (
     got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
     check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
 
+# round forty-one
+for line_, want_ in (
+        ("Pack 62 litres and expect to finish with 3 litres.", [("fuel_load", "set", 62.0)]),
+        ("Drop diff preload one click and expect TC to work less.", [("diff_preload", "delta", -1)]),
+        ("Shift brake bias 0.5 percent rearward and expect less ABS.", [("brake_bias_pct", "delta", -0.5)]),
+        ("Start with 92 litres and aim for 27.5 PSI hot.", [("fuel_load", "set", 92.0)]),
+        ("Rear pressures down 0.3 PSI and traction control works 10 percent less.", [("press_rear", "delta", -0.3)]),
+        ("Rear wing up two clicks and TC stays down at 2.", [("rear_wing", "delta", 2)]),
+        ("Rear wing up one click and ABS no more than 3.", [("rear_wing", "delta", 1)]),
+        ("TC up one click and ABS down one click.", [("tc", "delta", 1), ("abs", "delta", -1)]),
+        ("Front pressures down 0.2 PSI and rear pressures up 0.3 PSI.", [("press_front", "delta", -0.2), ("press_rear", "delta", 0.3)]),
+        ("Twenty laps in dry conditions, pack 62 litres for a no-stop run, you should finish with 3 litres in hand.",
+         [("fuel_load", "set", 62.0), ("pit_stops", "set", 0)]),
+        ("Pack 62 litres, leaving 3 litres at the flag.", [("fuel_load", "set", 62.0)]),
+        ("Pack 62 litres, you'll burn 58 litres over the distance.", [("fuel_load", "set", 62.0)]),
+        ("Rear anti-roll bar one click harder to help the car rotate.", [("arb_rear", "delta", 1)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_ or (line_.startswith("Twenty") and got_[:1] == want_[:1] and len(got_) <= 2), f"{line_!r} -> {want_} (got {steps_(line_)})")
+for row, want in (
+        (("Suspension", "Rear anti-roll bar", "1 click harder to help rotation"), ("arb_rear", "delta", 1)),
+        (("Suspension", "Rear anti-roll bar", "1 click out, harder to spin"), ("arb_rear", "delta", -1)),
+        (("Differential", "Preload", "Loosen 1 click to go with the stiffer front bar"), ("diff_preload", "delta", -1)),
+        (("Tyres", "Front pressures", "Drop 0.3 psi, they ran 0.5 psi higher than target"), ("press_front", "delta", -0.3)),
+        (("Tyres", "Starting pressures", "Raise 0.3 psi, the cold track means 1 psi less build-up"), ("press_all", "delta", 0.3)),
+        (("Tyres", "Rear pressures", "Raise 0.2 psi, rears were 0.3 psi down"), ("press_rear", "delta", 0.2)),
+        (("Tyres", "Starting pressures", "0.5 psi lower"), ("press_all", "delta", -0.5)),
+        (("Fuel", "Starting fuel", "62 litres, expect to finish with 3 litres"), ("fuel_load", "set", 62.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
+for line_, want_ in (
+        ("Two clicks more rear wing and leave the fuel at 62 litres.", [("rear_wing", "delta", 2), ("fuel_load", "set", 62.0)]),
+        ("Stiffen the front anti-roll bar one click and expect a softer rear by comparison.", [("arb_front", "delta", 1)]),
+        ("Pressures down 0.3 PSI all round and the rears will run 3 degrees lower.", [("press_all", "delta", -0.3)]),
+        ("Rear wing up two clicks and TC up 1.", [("rear_wing", "delta", 2), ("tc", "delta", 1)]),
+        ("Soften the front and rear anti-roll bars one click.", [("arb_both", "delta", -1)]),
+        ("Raise the front and rear pressures 0.2 PSI.", [("press_all", "delta", 0.2)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+
 done()

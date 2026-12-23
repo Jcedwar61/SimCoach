@@ -12457,12 +12457,22 @@ def _radio_steps(text):
             # unless it carries an amount ("... and reduce TC one click")
             amt_w = r"(?:\d|\b(?:one|two|three|four|half|a)\s+(?:clicks?|notch|step|percent|psi|mm))"
             way_w = r"\b(?:stiffer|softer|up|down|higher|lower|more|less|forwards?|rearwards?)\b"
+            if re.match(r"(?i)(?:aim|aiming|look\s+for|expect|you\s+want|you\s+should|you'll|you\s+will|that\s+leaves|which\s+leaves|leaving)\b", chunk) \
+                    and not re.search(r"(?i)\b(?:pit|stop|box)\w*\b|\d{2}(?:\.\d+)?\s*psi\b", chunk):
+                continue                            # "... and expect to finish with 3 litres": a prediction, not a step
             if "," not in sep and re.match(r"(?i)(?:the\s+)?(?:fronts?|rears?|tc|abs|traction\s+control|brake\s+bias)\b|"
                                            + amt_w + r".*\bon\s+the\s+(?:front|rear)\b", chunk):
                 # "Rear bar two clicks stiffer and front bar one click softer" is two steps; "the front and rear bars" is one
-                if re.search("(?i)" + amt_w, parts[-1]) and re.search("(?i)" + way_w, parts[-1]) \
-                        and re.search("(?i)" + amt_w, chunk) and re.search("(?i)" + way_w, chunk):
+                # ("... and traction control works 10 percent less" describes the car: neither a step nor part of this one)
+                done_w = re.search("(?i)" + amt_w, parts[-1]) and re.search("(?i)" + way_w, parts[-1])
+                says_w = re.search(r"(?i)\b(?:is|are|was|were|will|would|should|stays?|works?|cuts?|kicks?|interven\w+|goes|go|gets?|feels?"
+                                   r"|activat\w+|won't|can|needs?|has|have|comes?|drops?|rises?|no\s+more)\b", chunk)
+                if done_w and not says_w and re.search("(?i)" + way_w, chunk) and (
+                        re.search(r"(?i)(?:\d|\b(?:one|two|three|four|half|a))\s*(?:clicks?|notch\w*|steps?|psi|mm|millimet\w*|percent|%)", chunk)
+                        or re.match(r"(?i)(?:the\s+)?(?:tc|abs|traction\s+control)\s+(?:up|down)\s+(?:to\s+|by\s+)?\d+\s*$", chunk.strip(" .!?"))):
                     parts.append(chunk)
+                elif done_w and says_w:
+                    continue
                 else:
                     parts[-1] += sep + chunk
             elif re.search(r"(?i)\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", parts[-1]) and re.match(r"(?i)(?:take|add|fill|fuel|put)\b", chunk) \
@@ -13016,7 +13026,8 @@ class SetupApplier:
         # a turn, corner or sector number is never the amount ("increase traction out of turn 4")
         c_low = re.sub(r"\b(turn|corner|sector)s?\s+\d+(?:\s*(?:and|&|,|-|to)\s*\d+)*(?![\d.]|\s*(?:clicks?|notch\w*|steps?|%|percent|psi|mm|litres?|liters?|kg))",
                        r"\1", c_low)
-        if re.search(r"\bbars?\b|\barbs?\b|anti-?roll", s_low + " " + c_low) and "diff" not in s_low:
+        if re.search(r"\bbars?\b|\barbs?\b|anti-?roll", s_low + " " + c_low) and "diff" not in s_low and "preload" not in s_low:
+            c_low = re.sub(r"\b(clicks?|notch(?:es)?|steps?)\s+harder\b", r"\1 stiffer", c_low)
             # "1 click harder", "Tighten the front anti-roll bar": a stiffer bar
             c_low = re.sub(r"(?<!brake )(?<!braking )(?<!push )(?<!pushing )\bharder\b(?!\s+(?:compound|tyres?|tires?|braking|on\s+the\s+brakes|to\b))", "stiffer", c_low)
             c_low = re.sub(r"\btighter\b(?!\s+(?:corners?|turns?|sections?|hairpins?|lines?|radius))", "stiffer", c_low)
@@ -13081,6 +13092,11 @@ class SetupApplier:
             at_f = re.search(r"\b(?:at|in|during|for|on)\s+(?:the|your|each|every)\s+(?:(?:first|second|third|next|final|last|pit)\s+)*stops?\b(?!-free)"
                              r"|\bwhen\s+(?:you|we)\s+pit\b|\d\s*(?:litres?|liters?|kilos?|kg|l)?\s+(?:more\s+|extra\s+)?(?:at|on)\s+lap\s+\d+|^\s*(?:then\s+)?refuel|\brefuel(?:ling)?\s+(?:with\s+)?\d"
                              r"|\bsplash\s+of\b|^\s*(?:a\s+)?splash\b", clause_f)
+            if not s_low.strip() and re.search(
+                    r"\b(?:finish\w*|leav(?:es|ing)|left|in\s+hand|at\s+the\s+(?:flag|end|finish)|cross\w*\s+the\s+line|us(?:e|ing)|burn\w*|consum\w+)\b", c_low) \
+                    and not re.search(r"\b(?:start\w*|pack|load|fill|fuel\s+to|go\s+with|run|take|carry)\b", c_low):
+                # spoken "you should finish with 3 litres in hand", "you'll burn 58 litres": what is left or used, not the load
+                return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
             stop_frag = not s_low.strip() and re.search(
                 r"\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b|^\s*(?:(?:then|for|taking|take|with)\s+)?(?:(?:\d+|new|fresh)\s+)*"
                 r"(?:tyres?|tires?|mediums?|softs?|hards?|slicks?|wets?|inters?)\s+and\s+\d", c_low)
@@ -13292,8 +13308,9 @@ class SetupApplier:
             lead_p = c_low.split("(")[0]
             rng = r"(?:\s*(?:to|-|\u2013)\s*\d(?:\.\d+)?)?"     # "1-2 psi": a range reads as its first number
             m_after = re.search(r"(?<![\d.])(\d(?:\.\d+)?)" + rng + r"\s*psi\s+(lower|less|down|off|out|higher|more|up)\b", lead_p)
-            if m_after and re.search(r"\d{2}(?:\.\d+)?\s*psi", lead_p[:m_after.start()]):
-                m_after = None                       # "27 psi, 1 psi lower than usual": the 27 is the target
+            if m_after and re.search(r"\d(?:\.\d+)?\s*psi", lead_p[:m_after.start()]):
+                m_after = None                       # "27 psi, 1 psi lower than usual": the 27 is the target;
+                #                                      "Drop 0.3 psi, they ran 0.5 psi higher": the first amount is the instruction
             if m_after and not m_rng:                # "1 psi lower"
                 d = float(m_after.group(1)) * (-1 if m_after.group(2) in ("lower", "less", "down", "off", "out") else 1)
                 return {"key": f"press_{scope}", "op": "delta", "val": d, "badge": f"{d:+.1f} PSI ✓"}
