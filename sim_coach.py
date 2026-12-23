@@ -14696,8 +14696,7 @@ class App:
                 note.configure(text="Pick your headset or speakers (a VR headset shows up here too), then play a test "
                                     "call. Nothing heard? Pick another and try again.")
                 var = self.vars["audio_out"]
-                ttk.Combobox(body, textvariable=var, values=list(self.out_combo.cget("values")) or [var.get()],
-                             state="readonly", width=40).pack(anchor="w")
+                self._combo(body, var, self.out_combo.cget("values") or [var.get()]).pack(anchor="w", fill="x")
                 ttk.Button(body, text="Play test call", command=self.test_voice).pack(anchor="w", pady=(10, 0))
                 next_btn.configure(text="Next")
             else:
@@ -15087,6 +15086,38 @@ class App:
         self._settings_canvas = cv
         return inner
 
+    COMBO_CHARS = (25, 60)                           # narrowest (so short lists line up) and widest a dropdown gets
+
+    def _combo(self, parent, var=None, values=(), state="readonly"):
+        """A dropdown wide enough for its longest option; its open list is never narrower than its text."""
+        kw = {"textvariable": var} if var is not None else {}
+        cb = self.ttk.Combobox(parent, values=list(values), state=state, height=16, **kw)
+        cb.configure(postcommand=lambda: self._combo_post(cb))
+        self._combo_fit(cb)
+        return cb
+
+    def _combo_need(self, cb):
+        """Pixels the longest option (or the current value) takes, and the width of a "0" (ttk's width unit)."""
+        import tkinter.font as tkfont
+        f = self.__dict__.setdefault("_combo_font", None) or tkfont.Font(root=self.root, font=self._font(10))
+        self._combo_font = f
+        texts = [str(v) for v in self.root.tk.splitlist(cb.cget("values"))] + [cb.get()]
+        return max(f.measure(x) for x in texts), max(1, f.measure("0"))
+
+    def _combo_fit(self, cb):
+        need, zero = self._combo_need(cb)
+        lo, hi = self.COMBO_CHARS
+        cb.configure(width=min(hi, max(lo, -(-(need + 6) // zero))))
+
+    def _combo_post(self, cb):
+        """Just before the list opens: widen it to its longest option, and keep it on the window's side of the edge."""
+        need, _ = self._combo_need(cb)
+        extra = max(0, need + 34 - cb.winfo_width())          # 34: the list's borders and scrollbar
+        x, r = cb.winfo_rootx(), self.root
+        over = x + cb.winfo_width() + extra - (r.winfo_rootx() + r.winfo_width())
+        shift = -min(extra, max(0, over))
+        self.ttk.Style(r).configure("TCombobox", postoffset=(shift, 0, extra, 0))
+
     def _card(self, parent, **pack):
         f = self.ttk.Frame(parent, style="CardBox.TFrame", padding=16)
         f.pack(**pack)
@@ -15184,6 +15215,7 @@ class App:
             else:
                 w.pack(**info)
         self.view_btn.configure(text="Show everything" if simple else "Simple view")
+        self.root.after_idle(self._arrange_settings)
         note = getattr(self, "adv_note", None)
         if note is not None:
             note.configure(text="More settings: click Show everything (top right)." if simple else "")
@@ -15436,27 +15468,40 @@ class App:
         foot = ttk.Frame(t)
         foot.pack(side="bottom", fill="x", pady=(10, 4))
         cols = self._scroll_area(t)
-        # the right column always gets the width it asks for (its Set / Clear buttons and options must stay in
-        # view); the left one takes the rest, where only the grey hints can run out of room
-        right = ttk.Frame(cols)
-        right.pack(side="right", fill="y")
-        left = ttk.Frame(cols)
-        left.pack(side="left", fill="both", expand=True, padx=(0, 8))
+        # side by side when both columns fit at the width they ask for (the left one takes any spare room), else
+        # stacked, so no dropdown, button or hint is ever cut off
+        left, right = ttk.Frame(cols), ttk.Frame(cols)
+        cols.columnconfigure(0, weight=1)
+        state = {"stacked": None}
+
+        def arrange(_e=None):
+            have = cols.winfo_width()
+            stacked = have > 1 and left.winfo_reqwidth() + right.winfo_reqwidth() + 8 > have
+            if stacked == state["stacked"]:
+                return
+            state["stacked"] = stacked
+            left.grid(row=0, column=0, sticky="new", padx=(0, 0 if stacked else 8))
+            right.grid(row=1 if stacked else 0, column=0 if stacked else 1, sticky="new", pady=(8 if stacked else 0, 0))
+        arrange()
+        for f_ in (cols, left, right):
+            f_.bind("<Configure>", arrange, add="+")
+        self._arrange_settings = arrange
         self.vars = {}
 
         def grid_rows(card):
             g = ttk.Frame(card, style="Card.TFrame")
             g.pack(fill="x")
+            g.columnconfigure(1, weight=1)
             return g
 
-        def row(g, r, label, widget, hint="", adv=False):
-            lab = ttk.Label(g, text=label, style="Card.TLabel", width=17)
-            lab.grid(row=r, column=0, sticky="w", pady=5)
-            widget.grid(row=r, column=1, sticky="w", pady=5)
+        def row(g, r, label, widget, hint="", adv=False, lw=17):
+            lab = ttk.Label(g, text=label, style="Card.TLabel", width=lw)
+            lab.grid(row=2 * r, column=0, sticky="w", pady=5)
+            widget.grid(row=2 * r, column=1, sticky="w", pady=5)
             h = None
-            if hint:
-                h = ttk.Label(g, text=hint, style="Mut.TLabel")
-                h.grid(row=r, column=2, sticky="w", padx=8)
+            if hint:                            # under its field, where it always has room
+                h = ttk.Label(g, text=hint, style="Mut.TLabel", font=self._font(9))
+                h.grid(row=2 * r + 1, column=1, sticky="w", pady=(0, 5))
             if adv:
                 self._adv(lab, widget, h)
 
@@ -15467,7 +15512,7 @@ class App:
         row(g, 0, "Your name", ttk.Entry(g, textvariable=self.vars["driver_name"], width=30))
         vnames = _VOICE_NAMES
         self.vars["voice"] = tk.StringVar(value=_LABEL_BY_VOICE.get(self.cfg.get("voice"), vnames[0]))
-        row(g, 1, "Coach voice", ttk.Combobox(g, textvariable=self.vars["voice"], values=vnames, state="readonly", width=28))
+        row(g, 1, "Coach voice", self._combo(g, self.vars["voice"], vnames))
         self.vars["speech_rate"] = tk.IntVar(value=int(self.cfg.get("speech_rate", 8)))
         row(g, 2, "Speaking speed", ttk.Scale(g, from_=-20, to=40, variable=self.vars["speech_rate"], length=200),
             "slower / faster")
@@ -15475,21 +15520,19 @@ class App:
         row(g, 3, "Volume", ttk.Scale(g, from_=0.1, to=1.0, variable=self.vars["volume"], length=200))
         self.out_names = ["Windows default"]
         self.vars["audio_out"] = tk.StringVar(value=self.cfg.get("audio_out") or "Windows default")
-        self.out_combo = ttk.Combobox(g, textvariable=self.vars["audio_out"], values=self.out_names, state="readonly", width=28)
+        self.out_combo = self._combo(g, self.vars["audio_out"], self.out_names)
         row(g, 4, "Speaker / headset", self.out_combo, "e.g. your VR headset")
         self.vars["mic"] = tk.StringVar(value=self.cfg.get("mic") or "Windows default")
-        self.mic_combo = ttk.Combobox(g, textvariable=self.vars["mic"], values=["Windows default"], state="readonly", width=28)
+        self.mic_combo = self._combo(g, self.vars["mic"], ["Windows default"])
         row(g, 5, "Microphone", self.mic_combo)
         self.vars["mic_api"] = tk.StringVar(value=_LABEL_BY_MIC_API.get(self.cfg.get("mic_api"), _MIC_API_LABELS[0]))
-        row(g, 6, "Mic input", ttk.Combobox(g, textvariable=self.vars["mic_api"], values=_MIC_API_LABELS,
-                                            state="readonly", width=28), "WASAPI is the clearest", adv=True)
+        row(g, 6, "Mic input", self._combo(g, self.vars["mic_api"], _MIC_API_LABELS), "WASAPI is the clearest", adv=True)
         self.vars["mic_gain"] = tk.DoubleVar(value=float(self.cfg.get("mic_gain", 1.0)))
         row(g, 7, "Mic boost", ttk.Scale(g, from_=0.5, to=3.0, variable=self.vars["mic_gain"], length=200),
             "quiet headset: raise it", adv=True)
         mnames = _WHISPER_NAMES
         self.vars["whisper_model"] = tk.StringVar(value=_LABEL_BY_WHISPER.get(self.cfg.get("whisper_model"), mnames[0]))
-        row(g, 8, "Speech recognition", ttk.Combobox(g, textvariable=self.vars["whisper_model"], values=mnames,
-                                                     state="readonly", width=28), adv=True)
+        row(g, 8, "Speech recognition", self._combo(g, self.vars["whisper_model"], mnames), adv=True)
         b = ttk.Frame(a, style="Card.TFrame")
         b.pack(fill="x", pady=(8, 0))
         ttk.Button(b, text="Test voice & tones", command=self.test_voice).pack(side="left")
@@ -15499,8 +15542,7 @@ class App:
         ttk.Label(cv, text="Conversation (AI)", style="Sec.TLabel").pack(anchor="w", pady=(0, 6))
         cg_ai = grid_rows(cv)
         self.vars["ai_provider"] = tk.StringVar(value=AI_PROVIDERS[ai_provider(self.cfg)]["label"])
-        prov_combo = ttk.Combobox(cg_ai, textvariable=self.vars["ai_provider"], values=_AI_LABELS, state="readonly",
-                                  width=28)
+        prov_combo = self._combo(cg_ai, self.vars["ai_provider"], _AI_LABELS)
         row(cg_ai, 0, "AI provider", prov_combo, "answers, banter & setups")
         self.key_entries = {}
         for i, (pid, spec) in enumerate(AI_PROVIDERS.items(), start=1):
@@ -15514,13 +15556,14 @@ class App:
             row(cg_ai, i, f"{spec['name']} API key", kf, "also used for online speech" if pid == "openai" else "")
             self.vars[f"{pid}_model"] = tk.StringVar(value=ai_model(self.cfg, pid))
         self.key_entry = self.key_entries["openai"]
-        self.model_combo = ttk.Combobox(cg_ai, width=28)
+        self.model_combo = self._combo(cg_ai, state="normal")
         row(cg_ai, len(AI_PROVIDERS) + 1, "Model", self.model_combo, adv=True)
 
         def on_provider(_e=None):
             pid = _AI_BY_LABEL.get(self.vars["ai_provider"].get(), "openai")
             self.model_combo.configure(textvariable=self.vars[f"{pid}_model"], values=AI_PROVIDERS[pid]["models"])
             self.model_combo.set(self.vars[f"{pid}_model"].get())
+            self._combo_fit(self.model_combo)
             if hasattr(self, "key_lbl"):
                 self.key_lbl.configure(text="")
         prov_combo.bind("<<ComboboxSelected>>", on_provider)
@@ -15545,8 +15588,7 @@ class App:
         for i, (tid, tlabel) in enumerate(AI_TASKS.items()):
             self.vars[f"ai_task_{tid}"] = tk.StringVar(value=AI_PROVIDERS[task_tasks[tid]]["label"]
                                                        if task_tasks.get(tid) in AI_PROVIDERS else _AI_TASK_MAIN)
-            row(cg_task, i, tlabel, ttk.Combobox(cg_task, textvariable=self.vars[f"ai_task_{tid}"],
-                                                 values=[_AI_TASK_MAIN] + _AI_LABELS, state="readonly", width=28))
+            row(cg_task, i, tlabel, self._combo(cg_task, self.vars[f"ai_task_{tid}"], [_AI_TASK_MAIN] + _AI_LABELS), lw=max(17, *map(len, AI_TASKS.values())))
         kb = ttk.Frame(cv, style="Card.TFrame")
         kb.pack(fill="x", pady=(8, 0))
         ttk.Button(kb, text="Get an API key", command=lambda: self._open(
@@ -15559,6 +15601,7 @@ class App:
         w = self._card(right, fill="x", pady=(0, 8))
         ttk.Label(w, text="Wheel buttons", style="Sec.TLabel").pack(anchor="w", pady=(0, 6))
         wg = grid_rows(w)
+        wg.columnconfigure(1, weight=0)         # Set / Clear stay next to their button's name
         self.bind_lbls = {}
         for r_, (action, label) in enumerate(BUTTON_ACTIONS):
             ttk.Label(wg, text=label, style="Card.TLabel", width=21).grid(row=r_, column=0, sticky="w", pady=4)
@@ -15585,7 +15628,7 @@ class App:
             value=_LABEL_BY_PERSONALITY.get(self.cfg.get("coach_personality", DEFAULT_CONFIG["coach_personality"]), pnames[0])
         )
         row(cg, 1, "Coach personality",
-            ttk.Combobox(cg, textvariable=self.vars["coach_personality"], values=pnames, state="readonly", width=38))
+            self._combo(cg, self.vars["coach_personality"], pnames))
         bc = ttk.Frame(cg, style="Card.TFrame")
         self.vars["brake_callouts"] = tk.StringVar(value=self.cfg.get("brake_callouts", "focus"))
         for val, txt in (("focus", "Focus corners"), ("all", "Every corner"), ("off", "Off")):
@@ -15650,20 +15693,19 @@ class App:
         vnames = _VOICE_NAMES
         for r_, (role, label, default_voice) in enumerate(CREW_ROLES):
             self.vars[f"{role}_on"] = tk.BooleanVar(value=bool(self.cfg.get(f"{role}_on", True)))
-            ttk.Checkbutton(crg, text=label, variable=self.vars[f"{role}_on"]).grid(row=r_, column=0, sticky="w", pady=3)
+            ttk.Checkbutton(crg, text=label, variable=self.vars[f"{role}_on"]).grid(row=r_, column=0, sticky="w", pady=4)
             cur = self.cfg.get(f"{role}_voice") or default_voice
             self.vars[f"{role}_voice"] = tk.StringVar(value=_LABEL_BY_VOICE.get(cur, vnames[0]))
-            ttk.Combobox(crg, textvariable=self.vars[f"{role}_voice"], values=vnames, state="readonly",
-                         width=19).grid(row=r_, column=1, sticky="w", padx=8, pady=3)
+            self._combo(crg, self.vars[f"{role}_voice"], vnames).grid(row=r_, column=1, sticky="w", padx=(14, 0), pady=4)
         for r_, (label, key, opts, default) in enumerate((("Lap reports", "crew_updates", CREW_UPDATES, DEFAULT_CONFIG["crew_updates"]),
                                                           ("Chatter", "crew_chatter", CREW_CHATTER, "normal"),
                                                           ("Language", "crew_language", CREW_LANGUAGE, "clean"),
-                                                          ("Setup briefing", "briefing_mode", BRIEFING_MODES, "daily"))):
-            ttk.Label(crg, text=label, style="Card.TLabel").grid(row=r_, column=2, sticky="w", padx=(14, 6), pady=3)
+                                                          ("Setup briefing", "briefing_mode", BRIEFING_MODES, "daily")),
+                                                         start=len(CREW_ROLES)):
+            ttk.Label(crg, text=label, style="Card.TLabel").grid(row=r_, column=0, sticky="w", pady=4)
             self.vars[key] = tk.StringVar(value=dict((v, k) for k, v in opts).get(self.cfg.get(key, default),
                                                                                     dict((v, k) for k, v in opts)[default]))
-            ttk.Combobox(crg, textvariable=self.vars[key], values=[k for k, _ in opts], state="readonly",
-                         width=18).grid(row=r_, column=3, sticky="w", pady=3)
+            self._combo(crg, self.vars[key], [k for k, _ in opts]).grid(row=r_, column=1, sticky="w", padx=(14, 0), pady=4)
         self.vars["sheet_autopop"] = tk.BooleanVar(value=bool(self.cfg.get("sheet_autopop", True)))
         ttk.Checkbutton(rc, text="Open the setup sheet at the start of each session",
                         variable=self.vars["sheet_autopop"]).pack(anchor="w", pady=(6, 0))
@@ -15674,9 +15716,10 @@ class App:
         sw.pack(anchor="w", pady=(2, 0))
         self._adv(sw)
         swapped = self.cfg.get("spotter_swap") or []
-        for game in SPOTTER_GAMES:
+        for i, game in enumerate(SPOTTER_GAMES):
             self.vars[f"swap_{game}"] = tk.BooleanVar(value=swapped is True or game in swapped)
-            ttk.Checkbutton(sw, text=game, variable=self.vars[f"swap_{game}"]).pack(side="left", padx=(6, 0))
+            ttk.Checkbutton(sw, text=game, variable=self.vars[f"swap_{game}"]).grid(
+                row=i // 4, column=i % 4, sticky="w", padx=(0, 12), pady=2)
         tb = ttk.Frame(rc, style="Card.TFrame")
         tb.pack(anchor="w", pady=(8, 0))
         ttk.Button(tb, text="Hear the crew", command=self.test_crew).pack(side="left")
@@ -17581,6 +17624,8 @@ class App:
                 outs, mics = merged["devices"]
                 self.out_combo.configure(values=["Windows default"] + outs)
                 self.mic_combo.configure(values=["Windows default"] + mics)
+                self._combo_fit(self.out_combo)
+                self._combo_fit(self.mic_combo)
         wrote_log = False
         try:
             for _ in range(200):
