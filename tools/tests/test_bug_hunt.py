@@ -1470,4 +1470,29 @@ for row, want in (
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 
+# round thirty-four
+for row, want in (
+        (("Fuel", "Fuel load", "Carry 5 laps of fuel (14 litres)"), ("fuel_load", "set", 14.0)),
+        (("Fuel", "Qualifying fuel", "+1 lap: 12 litres"), ("fuel_load", "set", 12.0)),
+        (("Fuel", "Starting fuel", "Add 5 laps of fuel (14 litres)"), ("fuel_load", "set", 14.0)),
+        (("Fuel", "Starting fuel", "62 litres, so 20 litres lighter than qualifying"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "62 litres, so 40 litres at the stop"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "62 litres to 18 litres at the stop"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "Add 3 litres to 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "+3 litres, so 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "Raise from 59 litres to 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Fuel load", "Add a lap of fuel (3 litres)"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "An extra lap of margin (3 litres)"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "+1.5 laps of margin (4 litres)"), ("fuel_load", "delta", 4.0)),
+        (("Fuel", "Starting fuel", "1 lap of margin (3 litres)"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "+1 lap of margin (3 litres)"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "+3 litres on top of 59 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "Add 3 litres to the 59 litres we planned"), ("fuel_load", "delta", 3.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+check(item("Fuel", "Starting fuel", "Add 3 laps of margin at 2.9 litres per lap")[:2] != ("fuel_load", "delta"), "laps at a per-lap figure is not that many litres")
+check(item("From the radio", "", "Four tyres and fuel to the end")[0] != "fuel_load", "four tyres is not four litres")
+steps_ = [x for x in sc._radio_steps("Increase the rear wing by one click and reduce traction control by one.")]
+check(len(steps_) == 2, f"'and reduce' starts a second step (got {steps_})")
+
 done()
