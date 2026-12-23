@@ -12467,8 +12467,14 @@ def _radio_steps(text):
                     # (the cue has to stand in the statement itself, not in its purpose: "you'll need 62 litres to finish")
                     or re.search(r"(?i)\b(?:finish\w*|left|burn\w*|us(?:e|ing)\s+(?:about\s+|around\s+|roughly\s+)?\d|in\s+hand"
                                  r"|at\s+the\s+(?:flag|end|finish)|cross\w*\s+the\s+line|margin|spare|see|feel|notice|find|be\s+able)\b",
-                                 re.split(r"(?i)\s+(?:to|so|which|with\s+a)\s+|(?<=\d)\s*(?:litres?|liters?|kilos?|kg)\b", chunk)[0])):
+                                 re.split(r"(?i)\s+(?:to|so|which|with\s+a)\s+" + (r"|(?<=\d)\s*(?:litres?|liters?|kilos?|kg)\b" if re.search(
+                                     r"(?i)\b(?:need|want|require|start\s+(?:with|on)|aim\s+for|fuel\s+to|pack|load|carry|go\s+with)\s+(?:about\s+|around\s+)?\d",
+                                     chunk) else ""), chunk)[0])):
                 continue                            # "... and expect to finish with 3 litres": a prediction, not a step
+            if parts and re.match(r"(?i)(?:(?:the|it|they|your|that)\s+)?(?:[\w-]+\s+){0,3}?(?:is|are|was|were|feels?|felt|it's|they're)\s+"
+                                  r"(?:still\s+|just\s+|way\s+|a\s+(?:bit|touch|little)\s+)?too\s+\w+", chunk) \
+                    and not re.search("(?i)" + amt_w, chunk) and not re.search(r"(?i)\bso\s+\w+", chunk):
+                continue                            # "Lower TC one click, TC is too high for the dry": why, not another step
             if "," not in sep and re.match(r"(?i)(?:the\s+)?(?:fronts?|rears?|tc|abs|traction\s+control|brake\s+bias)\b|"
                                            + amt_w + r".*\bon\s+the\s+(?:front|rear)\b", chunk):
                 # "Rear bar two clicks stiffer and front bar one click softer" is two steps; "the front and rear bars" is one
@@ -12516,6 +12522,12 @@ def _radio_steps(text):
                 parts[-1] += sep + chunk
             else:
                 parts.append(chunk)
+        both_p = []
+        for part in parts:                          # "start with 62 litres and cold pressures at 26.5 PSI": the load, and the pressures
+            m_fp = re.match(r"(?i)(.*?\d\s*(?:litres?|liters?|kilos?|kg)\b(?:\s+of\s+fuel)?)\s+(?:and|with|on)\s+"
+                            r"((?:(?!\b(?:litres?|liters?|kilos?|kg|stop|pit|box|lap)\b).)*?\d{2}(?:\.\d+)?\s*psi\b.*)$", part)
+            both_p += [m_fp.group(1), m_fp.group(2)] if m_fp else [part]
+        parts = both_p
         for part in parts:
             part = part.strip(" .!?")
             if len(part.split()) >= 2 and _RE_SETUP_WORD.search(part) and not re.match(r"(?i)(coach|copy|setup's|trust)\b", part):
@@ -12777,7 +12789,7 @@ class SetupApplier:
         m_head = re.match(r"\s*((?:\S+\s+){0,3}?(?:front|rear)\b[^:,;]{0,24}?)(?::|\s[-\u2013\u2014]\s)", c_low)     # "Rear anti-roll bar: soften 1 click"
         end_w = r"(?:just\s+|only\s+)?(?:the\s+)?((?:front|rear)s?)(?:\s+(?:only|axle|bars?|tyres?|end|dampers?|arb))?"
         m_tail = re.search(r"(?:[,;]|\s[-\u2013\u2014]\s)\s*" + end_w + r"\s*$", c_low)          # "+1 click, rear only"
-        m_open = re.match(r"\s*" + end_w + r"\s*(?:[:,;]|\s[-\u2013\u2014]\s)", c_low)             # "Rears: -0.3 psi"
+        m_open = re.match(r"\s*" + end_w + r"\s*(?:\([^)]*\)\s*)?(?:[:,;]|\s[-\u2013\u2014]\s)", c_low)     # "Rears: -0.3 psi", "Front (turn-in): soften 1 click"
         if m_first and ("front" in lead_s or "rear" in lead_s):
             c_low = c_low[m_first.start():]
         elif "front" in lead_s or "rear" in lead_s:
@@ -13133,7 +13145,7 @@ class SetupApplier:
                 r"(?:tyres?|tires?|mediums?|softs?|hards?|slicks?|wets?|inters?)\s+and\s+\d", c_low)
             first_amt = re.search(r"\d+(?:\.\d+)?" + unit_f, c_low)
             m_onlap = re.search(r"\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", c_low)
-            if stop_frag and (bool(m_onlap and first_amt and first_amt.start() < m_onlap.start() and "at the stop" not in c_low) or (re.search(r"\b(?:start\w*|pack|load|fill|fuel\s+to|go\s+with)\b", c_low[:first_amt.start()] if first_amt else "")
+            if stop_frag and (bool(m_onlap and first_amt and first_amt.start() < m_onlap.start() and "at the stop" not in c_low) or (re.search(r"\b(?:start\w*|pack|load|fill|fuel\s+to|go\s+with)\b", c_low[(m_onlap.end() if m_onlap and first_amt and m_onlap.end() < first_amt.start() else 0):first_amt.start()].replace("fill", " ") if m_onlap and first_amt and m_onlap.end() < first_amt.start() else (c_low[:first_amt.start()] if first_amt else ""))
                               or re.search(r"\b(?:for|at)\s+the\s+start\b|\bto\s+start\b|\bfirst\s+stint\b|\bno[- ]stop\b|\bin\s+the\s+tank\b|\bon\s+board\b", c_low)
                               or (not re.search(r"\b(?:stop|pit|box|pitting|stopping|boxing|com(?:e|ing)\s+in)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", c_low)
                                   and not re.match(r"\s*(?:then|for|taking|take|with)\b", c_low) and "at the stop" not in c_low))):
@@ -13239,10 +13251,12 @@ class SetupApplier:
             target_f = re.search(r"\b(?:to|at|with|on)\s+" + n_f + unit_f + r"\b", c_low) or re.match(
                 r"\s*(?:(?:run|use|carry|load|fill|go\s+with|start\s+(?:with|on))\s+)?" + n_f + unit_f
                 + r"\b\s*(?:$|[(,:;-]|\b(?:plus|incl\w*|for|with|and)\b)", c_low)
-            if target_f and (re.search(n_f + unit_f + r"\b\s+(?:(?:of|in|as|for\s+the|for)\s+)?(?:spare|margin|reserve|extra|more|safety|formation)\b",
+            if target_f and (re.search(n_f + unit_f + r"\b\s+(?:(?:of|in|as|for\s+the|for)\s+)?(?:spare|margin|reserve|extra|more|safety|formation|buffer|cushion)\b",
                                        c_low)
-                             or re.search(r"\b(?:margin|reserve|spare|top\s+up|buffer)\b", c_low[:target_f.start() + 1])):
+                             or re.search(r"\b(?:margin|reserve|spare|top\s+up|buffer|cushion)\b", c_low[:target_f.start() + 1])):
                 target_f = None                      # "with 3 litres spare", "set the reserve to 3 litres": the margin, not the tank
+            if v < 10 and re.search(n_f + r"\s*(?:litres?|liters?|l|kilos?|kg)\s+(?:of\s+)?(?:buffer|cushion|margin|reserve)\b", c_low):
+                return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}     # "with a 3 litre buffer"
             if v < 10 and (not target_f or "saving" in s_low) and re.search(r"\b(?:add\w*|extra|plus|more|another|remov\w*|take|drop\w*|reduc\w*|decreas\w*|increas\w*|rais\w*|lower\w*"
                                     r"|less|fewer|minus|cut|trim|bump|margin|reserve|spare|top\s+up|short-?fill|safety|formation|sav\w+\s+(?:about\s+|around\s+|roughly\s+|up\s+to\s+|another\s+)?\d[\d.]*|(?:litres?|liters?|kilos?|kg|l)\s+saved)\b", c_low + (" add" if "saving" in s_low else "")):
                 # a few litres in a row that talks about a change is not the whole tank: say nothing rather than drain it
@@ -13284,6 +13298,9 @@ class SetupApplier:
                 after = toks[i + 1].strip() if i + 1 < len(toks) else ""
                 if not re.search(named, x) or re.match(r"\s*(?:no|not|don'?t|never|avoid)\b", x):
                     continue
+                if re.search(r"\b(?:track|circuit|surface|line|weather|conditions?|it)\s+(?:is|are|was|looks?|stays?|will\s+be|'s)\s+(?:still\s+|very\s+|too\s+)?"
+                             r"(?:wet|dry|damp|drying|soaked)\b", x) and any(re.search(named, y) for y in toks[i + 2::2]):
+                    continue                        # "Track is wet but drying: start on slicks"
                 goes = r"\b(?:go(?:ing)?|switch\w*|mov\w*|opt\w*|start\w*|stay\w*|stick\w*|back|over|straight)\b"
                 if before in ("to", "for", "over") and (re.search(swap, prev) or not prev.strip()
                                                         or (re.search(goes, prev) and not re.search(named, prev))):
@@ -13375,6 +13392,11 @@ class SetupApplier:
             if m_dn:
                 d = -float(m_dn.group(1))
                 return {"key": f"press_{scope}", "op": "delta", "val": d, "badge": f"{d:+.1f} PSI ✓"}
+            m_chg = m_rng and re.search(r"\b(up|raise|add|bump|increase|down|drop|bleed|lower|reduce|decrease|remove)\b[^\d(]{0,40}?"
+                                        r"(?<![\d.])(\d(?:\.\d+)?)\s*psi", re.sub(r"\ball\s+4\b", "all", c_low[:m_rng.start()]))
+            if m_chg:                                # "Raise cold pressures 0.5 psi for 27.0 to 27.5 psi hot": the change, then the window
+                d = float(m_chg.group(2)) * (1 if m_chg.group(1) in ("up", "raise", "add", "bump", "increase") else -1)
+                return {"key": f"press_{scope}", "op": "delta", "val": d, "badge": f"{d:+.1f} PSI ✓"}
             if m_rng:
                 v = round((float(m_rng.group(1)) + float(m_rng.group(2))) / 2.0, 1)
                 return {"key": f"press_{scope}", "op": "set", "val": v, "badge": f"{v:.1f} PSI ✓"}
@@ -13408,6 +13430,9 @@ class SetupApplier:
                                  r"|^\s*tape\s+off\b|^\s*tape\s*[:,]\s*(?:remov\w*|less|\d+\s+clicks?\s+(?:less|off))|\buntap", c_low)
             if tape_off:
                 shut = False
+            elif re.match(r"\s*open(?:\s+(?:up|them|the|both|brake|ducts?|fronts?|rears?))*\s+(?:by\s+)?(?:\d|a\b|one\b|two\b)", lead_d) \
+                    and not re.search(r"\bclos\w*\s+(?:by\s+)?\d|\d+\s+clicks?\s+(?:closed|less)", c_low):
+                shut = False                        # "Open 1 click, no tape", "Open 1 click, the ducts are too closed"
             elif re.search(r"clos|less open|too open|(?:reduc\w*|decreas\w*|smaller|less)\s+(?:the\s+)?(?:duct\s+)?opening|\bopening\s+down\b|\btap(?:e|ing)\b"
                          r"|(?:less|reduc\w*|lower|decreas\w*|drop|cut|remov\w*)\s+(?:the\s+)?cooling|of cooling off|cooling\s+(?:down|off)", c_low):
                 shut = True
@@ -13467,6 +13492,9 @@ class SetupApplier:
                 d = int(m.group(1))
                 if cls._dir(c_low) < 0 and d > 0 and not m.group(1).startswith("+"):
                     d = -d
+                elif d > 0 and not cls._dir(c_low) and not m.group(1).startswith("+") \
+                        and re.search(r"\b(?:less|lower|reduc\w*|cut\w*)\s+(?:the\s+)?drag\b", c_low):
+                    d = -d                          # "2 clicks for less drag": no direction given, and only one way does that
             else:
                 lead = cls._lead(c_low)
                 d = cls._dir(c_low) or (1 if "high" in lead else (-1 if "low" in lead else 0))
@@ -13485,7 +13513,16 @@ class SetupApplier:
                 # only the rear ride height is moved, and only by an amount: a front change or a height to set is a note
                 return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}
             less = cls._dir(c_low) < 0
-            if m and m.group(1)[0] in "+-":
+            nose = bool(re.search(r"\brake\b", s_low) and not re.search(r"\brake\b", cls._lead(c_low))
+                        and re.search(r"\b(?:front|nose|splitter)\b", cls._lead(c_low)) and "rear" not in cls._lead(c_low))
+            if nose and not m:                       # "Front - lower 2 mm": the amount stands after the heading
+                m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*(?:mm|millimetre)", c_low)
+                less = bool(re.search(r"\b(?:lower|drop|down|reduce|less)\b", c_low)) and not re.search(r"\b(?:raise|up|higher|increase|more)\b", c_low)
+            if nose and m:                           # "Rake | Lower the front 1 mm": the nose down is more rake
+                d = abs(float(m.group(1))) * (1 if (less or m.group(1)[0] == "-") else -1)
+            elif nose:
+                return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}
+            elif m and m.group(1)[0] in "+-":
                 d = float(m.group(1))                # an explicit sign is the direction
             elif m:
                 d = -float(m.group(1)) if less else float(m.group(1))
