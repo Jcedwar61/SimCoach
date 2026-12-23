@@ -2359,4 +2359,9 @@ for line, want in (
     got = [r for _st, r in steps_(line) if r[0] != "custom" and r[2] != 0]
     check(got == want, f"spoken {line!r} -> {want} (got {got})")
 
+# round sixty-three
+check(item("Other", "Traction", "More") == ("tc", "delta", 1), "Traction | More")
+check(item("Aids", "Traction ctrl", "Lower for the dry") == ("tc", "delta", -1), "Traction ctrl | Lower")
+check(item("Driver aids", "Traction", "Raise") == ("tc", "delta", 1), "Traction | Raise")
+
 done()

@@ -13742,6 +13742,7 @@ class SetupApplier:
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "raise to 4": a level to set
         if a_low != "electronics" and not re.search(r"\b(?:tc|abs)\b|traction\s+control", text) \
                 and not re.search(r"\d|click|step|notch|\b(?:one|two|three|four|couple)\b", c_low) \
+                and not (cls._dir(c_low) and "traction" in s_low) \
                 and not (cls._dir(c_low) and re.match(r"\W*(?:(?:let'?s|we|i'?d|please|just|then|and|go|run|give\s+(?:me|it)|have|turn|bring|put|take|wind|dial)\s+)*(?:the\s+|some\s+|a\s+(?:bit|touch|little)\s+(?:of\s+)?)?"
                                               r"(?:(?:more|less|extra|add|raise|lower|increase|reduce|drop|higher|up|down)\b[^,;.]{0,12}\btraction\b|traction\s+(?:up|down|higher|lower)\b)", c_low)):
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "overheating on traction": a reason
