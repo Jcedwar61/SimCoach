@@ -12695,7 +12695,7 @@ class SetupApplier:
     # "+2 clicks", "2 clicks", "1-2 clicks", "1 to 2 clicks" (a range reads as its first number, never as minus)
     # words that mean "less of it", whatever the setting
     _RE_LESS = re.compile(r"\b(?:lower(?:ing|ed)?|drop(?:ping|ped)?|reduc(?:e|ing|ed)|remov(?:e|ing|ed)|less|minus|down"
-                          r"|decreas(?:e|ing|ed)|trim(?:ming|med)?|take\s+(?:\w+\s+){0,3}(?:off|out)|off)\b")
+                          r"|decreas(?:e|ing|ed)|trim(?:ming|med)?|take\s+(?:\w+\s+){0,5}(?:off|out)|off)\b")
     _RE_MORE = re.compile(r"\b(?:up|rais(?:e|ing|ed)|add(?:ing|ed)?|more|increas(?:e|ing|ed)|higher|extra|plus|crank(?:ing|ed)?)\b")
 
     _RE_WHY = re.compile(r"\(|[,;\u2014]|\s[-\u2013]\s|\b(?:to(?!\s+(?:the\s+)?(?:rear\w*|front\w*|back|forward\w*)\b)|for|so|because|as|when|since|if|which|that|but)\s+(?=[a-z])")
@@ -12726,6 +12726,9 @@ class SetupApplier:
         change ("More top speed: drop 1 click")."""
         def says(x):
             return bool(cls._RE_MORE.search(x) or cls._RE_LESS.search(x))
+
+        def points(x):                              # says which way: a direction word, an end of the car, or a sign
+            return says(x) or bool(re.search(r"forward|front|rear|back|soft|stiff|firm|(?<![\d.])[+-]\s*\d", x))
         plain = re.sub(r"\([^)]*\)?", " ", c_low)   # what's in brackets is the reason...
         if plain.strip() and (cls._RE_AMOUNT.search(plain) or not cls._RE_SETTING_AMOUNT.search(c_low)):
             c_low = plain
@@ -12751,11 +12754,21 @@ class SetupApplier:
                 lead = f"{lead} {more}"             # "Less wing, 2 clicks": the amount belongs to it
         else:
             lead = pick(own) or pick(pieces) or c_low
+            if lead in pieces and cls._RE_SETTING_AMOUNT.search(lead) and not points(lead):
+                # "Drop the wing - 1 click", "Move it rearward, 1 %": the direction is in the fragment before the amount
+                k = pieces.index(lead)
+                head = next((x for x, r in zip(pieces[:k], marked[:k]) if not r and points(x) and not cls._RE_AMOUNT.search(x)), None)
+                if head:
+                    lead = f"{head} {lead}"
         if ":" in lead:
             parts = [x for x in lead.split(":") if x.strip()]
-            numbered = [x for x in parts if cls._RE_AMOUNT.search(x)]
-            if numbered and (says(numbered[-1]) or re.search(r"forward|front|rear|back|soft|stiff|firm", numbered[-1])):
-                lead = numbered[-1]                 # the part after the heading says it all
+            k = next((n for n, x in enumerate(parts) if cls._RE_SETTING_AMOUNT.search(x)), None)
+            if k is None:
+                k = max((n for n, x in enumerate(parts) if cls._RE_AMOUNT.search(x)), default=None)
+            if k is not None:
+                # what follows the amount is the reason ("-1 click: more rotation at turn 3"); a heading before it stays
+                # only when the amount doesn't say which way itself ("Less rear wing: 2 clicks")
+                lead = parts[k] if points(parts[k]) else ":".join(parts[:k + 1])
         return lead
 
     @classmethod
@@ -12810,7 +12823,7 @@ class SetupApplier:
                     and not re.search(r"\b(?:no|\d)[- ]stop\b|\bno (?:pit ?stops?|refuel\w*)|\bwithout\b", f"{s_low} {clause_f}"):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}   # fuel for a stop, not the start
             num_f = r"(\d+(?:\.\d+)?)"
-            m_tot = re.search(r"\b(?:to make|for a total of|total(?:ling)? of|to reach|up to)\s*" + num_f + unit_f, lead_f)
+            m_tot = re.search(r"(?:\b(?:to make|for a total of|total(?:ling)? of|to reach|up to)|=)\s*" + num_f + unit_f, lead_f)
             if m_tot:                                # "add 5 litres to make 62 litres": 62 is the load
                 v = float(m_tot.group(1))
                 return {"key": "fuel_load", "op": "set", "val": v, "badge": f"{v:g} {u} ✓"}
@@ -12822,7 +12835,7 @@ class SetupApplier:
             if one_amount and not m:
                 m2 = re.match(r"\s*(?:an?\s+)?(add|remove|take out|take off|extra|reduce|drop|lower|cut|top up|up|increase|raise|plus|minus)"
                               r"\s+(?:(?:the\s+)?fuel(?:\s+load)?\s+|it\s+)?(?:by\s+|another\s+|an?\s+extra\s+)?" + num_f + unit_f, lead_f) \
-                    or re.match(r"\s*(?:an?\s+)?()" + num_f + unit_f + r"\s+(more|extra|less)(?:\s*$|\s+(?:than|fuel|in|on)\b)", lead_f) \
+                    or re.match(r"\s*(?:an?\s+)?()" + num_f + unit_f + r"\s+(more|extra|less)(?:\s*$|\s*[,;(]|\s+(?:than|fuel|in|on|for|to|as|so|because|since)\b)", lead_f) \
                     or re.match(r"\s*(?:an?\s+)?()" + num_f + r"\s+(more|extra|less|fewer)\s+(?:litres?|liters?|kilos?|kg)\b", lead_f) \
                     or re.match(r"\s*take\s+()" + num_f + unit_f + r"\s+(out|off)\b", lead_f)
             if m or m2:                              # "+5 litres", "add 5 litres", "3 litres less": an amount on top
@@ -12859,7 +12872,7 @@ class SetupApplier:
         if ("compound" in s_low and not other_area) or ((tyre_item or (names_tyres and not other_area)) and "psi" not in c_low and "pressure" not in text and "click" not in c_low and "bias" not in text):
             # the tyre asked for is the first one named that isn't a reason ("... because the mediums grain"), ruled
             # out ("no wets") or only for later ("wets if it rains")
-            toks = re.split(r"([(,;:\u2014]|\s[-\u2013]\s|\b(?:then|if|until|unless|instead|rather|because|as|or|otherwise|else|when|once|but)\b)",
+            toks = re.split(r"([(,;:\u2014]|\s[-\u2013]\s|\b(?:then|if|until|unless|instead|rather|because|as|or|otherwise|else|when|once|but|since|so|to|for|given|over)\b)",
                             c_low)
             named = r"wet|rain|inter|slick|soft|medium|hard|dry|dries"
             now, later = [], []
@@ -12868,7 +12881,8 @@ class SetupApplier:
                 before = toks[i - 1].strip() if i else ""
                 after = toks[i + 1].strip() if i + 1 < len(toks) else ""
                 if not re.search(named, x) or re.match(r"\s*(?:no|not|don'?t|never|avoid)\b", x) \
-                        or before in ("(", "if", "until", "unless", "instead", "rather", "because", "as", "when", "once"):
+                        or before in ("(", "if", "until", "unless", "instead", "rather", "because", "as", "when", "once", "since", "to",
+                                      "for", "given", "over"):
                     continue
                 (later if after in ("if", "when", "once", "unless") else now).append(x)
             lead = (now or later or [c_low.split("(")[0]])[0]
