@@ -13031,6 +13031,10 @@ class SetupApplier:
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}   # fuel for a stop, not the start
             num_f = r"(\d+(?:\.\d+)?)"
             m_tot = re.search(r"(?:\b(?:to make|for a total of|total(?:ling)? of|to reach|up to)|=)\s*" + num_f + unit_f, lead_f)
+            if not m_tot:                            # "add 3 litres to 62 litres", "+3 litres, so 62 litres": 62 is the load
+                m_tot = re.search(r"\d" + unit_f + r"\s*,?\s*(?:to|\u2192|->|so|taking\s+it\s+to|to\s+get\s+to)\s+" + num_f + unit_f, lead_f)
+                if m_tot and float(m_tot.group(1)) < 15:
+                    m_tot = None
             if m_tot:                                # "add 5 litres to make 62 litres": 62 is the load
                 v = float(m_tot.group(1))
                 return {"key": "fuel_load", "op": "set", "val": v, "badge": f"{v:g} {u} ✓"}
@@ -13059,6 +13063,12 @@ class SetupApplier:
                     m2 = None                        # "62 litres, 3 extra litres for safety": the 62 is the load
             if not m and not m2:                     # "3 litres more than the calculated 58 litres"
                 m2 = re.match(r"\s*(?:an?\s+)?()" + num_f + unit_f + r"\s+(more|extra|less)\s+than\b", lead_f)
+            m_lap = re.match(r"\s*(?:\+\s*|(?:add|plus|another|allow|carry)\s+(?:an?\s+)?(?:extra\s+)?|an?\s+extra\s+|extra\s+)\d+\s+"
+                             r"(?:extra\s+|more\s+)?laps?\b|\s*\d+\s+(?:extra|more)\s+laps?\b", c_low)
+            lap_amts = re.findall(r"(\d+(?:\.\d+)?)" + unit_f, c_low)
+            if not m and not m2 and m_lap and len(lap_amts) == 1 and float(lap_amts[0]) < 15:
+                d = float(lap_amts[0])               # "+1 lap of margin (3 litres)": 3 litres on top, not a 3-litre tank
+                return {"key": "fuel_load", "op": "delta", "val": d, "badge": f"{d:+g} {u} ✓"}
             if m or m2:                              # "+5 litres", "add 5 litres", "3 litres less": an amount on top
                 if m:
                     d = float(m.group(2)) * (-1 if m.group(1) == "-" else 1)
@@ -13102,7 +13112,10 @@ class SetupApplier:
             if "no stop" in c_low or "no-stop" in c_low or "no refuel" in c_low or "0-stop" in c_low:
                 return {"key": "pit_stops", "op": "set", "val": 0, "badge": "0 stops ✓"}
             m = re.search(r"(\d+)[- ](?:pit[- ]?)?stop", c_low) \
-                or (re.search(r"\bstops?\b", s_low) and re.match(r"\s*(\d)(?![\d.])(?!\s*(?:laps?|litres?|liters?|l\b|kg|min|sec|%|x\b))", c_low))
+                or (re.search(r"\bstops\b|\b(?:number|count|mandatory)\b", s_low)        # a count, not one stop's lap or tyres
+                    and not re.search(r"lap|window|tim|tyre|tire|fuel|length|duration|first|second|last|stop\s+\d", s_low)
+                    and re.match(r"\s*(\d)(?![\d.])(?!\s*(?:-\s*\d|laps?|litres?|liters?|l\b|kg|min|sec|s\b|%|x\b|tyres?|tires?|sets?"
+                                 r"|new|fresh|st\b|nd\b|rd\b|th\b))", c_low))
             if m:
                 n_st = int(m.group(1))
                 return {"key": "pit_stops", "op": "set", "val": n_st, "badge": f"{n_st} stop{'s' if n_st != 1 else ''} ✓"}

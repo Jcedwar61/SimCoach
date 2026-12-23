@@ -1443,4 +1443,31 @@ for row, want in (
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 
+# round thirty-three
+for row, want in (
+        (("Strategy", "Pit stop", "4 tyres and fuel"), ("pit_stops", "set", 0)),
+        (("Strategy", "Stop 1", "4 tyres and 40 litres"), ("pit_stops", "set", 0)),
+        (("Strategy", "Pit stop lap", "8"), ("pit_stops", "set", 0)),
+        (("Strategy", "Pit stop window", "8-10"), ("pit_stops", "set", 0)),
+        (("Strategy", "Pit stops", "4 tyres and fuel"), ("pit_stops", "set", 0)),
+        (("Strategy", "Pit stops", "1"), ("pit_stops", "set", 1)),
+        (("Strategy", "Pit stops", "1 (lap 14)"), ("pit_stops", "set", 1)),
+        (("Strategy", "Number of stops", "2"), ("pit_stops", "set", 2)),
+        (("Strategy", "Stops", "One"), ("pit_stops", "set", 1)),
+        (("Strategy", "Plan", "1 pit stop, lap 14"), ("pit_stops", "set", 1)),
+        (("Fuel", "Starting fuel", "Increase by 3 litres to 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "Add 3 litres to 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "+3 litres, so 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "Reduce by 4 litres to 60 litres"), ("fuel_load", "set", 60.0)),
+        (("Fuel", "Starting fuel", "59 litres \u2192 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "+1 lap of margin (3 litres)"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "Add 1 lap of fuel (3 litres)"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "Add 1 lap of margin: 3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "One extra lap of fuel (+3 litres)"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "Add 2 laps of fuel (6 litres)"), ("fuel_load", "delta", 6.0)),
+        (("Fuel", "Starting fuel", "20 laps (62 litres)"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "62 litres"), ("fuel_load", "set", 62.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
 done()
