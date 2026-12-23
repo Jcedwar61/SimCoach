@@ -12480,8 +12480,11 @@ def _radio_steps(text):
     # fuel taken at the stop, said after the stop: "a single pit stop at half distance, taking 40 litres"
     text = re.sub(r"(?i)(\b(?:stop|pit|box)\b[^.;!?]*?)(?:,\s+|\s+and\s+)(?:(?:taking|adding|putting\s+in)\s+(\d+(?:\.\d+)?\s*(?:litres?|liters?|kilos?|kg))(?:\s+there|\s+then)?|(?:take|add|put\s+in)\s+(\d+(?:\.\d+)?\s*(?:litres?|liters?|kilos?|kg))\s+(?:there|then))(?=\s*(?:[.!?]|$))",
                   lambda m_s: f"{m_s.group(1)}, where we take {m_s.group(2) or m_s.group(3)}", text)
+    # "Go up 0.2 psi on the fronts and down 0.2 on the rears"
+    text = re.sub(r"(?i)\b(?:go\s+)?(up|down)\s+(\d(?:\.\d+)?)\s*psi\s+on\s+the\s+(front|rear)s?\s+and\s+(up|down)\s+(\d(?:\.\d+)?)(?:\s*psi)?\s+on\s+the\s+(front|rear)s?\b",
+                  lambda m_p: f"{m_p.group(3)}s {m_p.group(1)} {m_p.group(2)} psi and {m_p.group(6)}s {m_p.group(4)} {m_p.group(5)} psi", text)
     # "The tank holds 120 litres but we only need 64": the 64
-    text = re.sub(r"(?i)\b(?:the\s+)?(?:fuel\s+)?tank\s+(?:holds|takes)\s+\d+(?:\.\d+)?\s*(litres?|liters?|kilos?|kg)\s*,?\s+but\s+((?:we|you)\s+(?:only\s+)?need\s+\d+(?:\.\d+)?)(?!\s*(?:litres?|liters?|kilos?|kg|\.\d|\d))",
+    text = re.sub(r"(?i)\b(?:the\s+)?(?:fuel\s+)?tank\s+(?:holds|takes)\s+\d+(?:\.\d+)?\s*(litres?|liters?|kilos?|kg)\s*,?\s+but\s+((?:we|you)(?:'ll|\s+will)?\s+(?:only\s+)?(?:need|start\s+with|run|take|carry)\s+\d+(?:\.\d+)?)(?!\s*(?:litres?|liters?|kilos?|kg|\.\d|\d))",
                   r"\2 \1", text)
 
     def psi_said(sent_p):
@@ -12514,16 +12517,29 @@ def _radio_steps(text):
         if len(named) == 1 and not re.search(r"(?i)\b(?:wets?|inters?|intermediates?|slicks?|softs?|mediums?|hards?)\b", sents[n]):
             sents[n] = re.sub(r"(?i)\b(start|starting|stay|stick|sticking|go|going)\s+(on|with)\s+(?:them|those|that|it)\b(?=\s*(?:[.!,]|$))",
                               lambda m_s: f"{m_s.group(1)} {m_s.group(2)} {named.copy().pop()}s", sents[n])
+        ends = {x.lower()[0] for x in re.findall(r"(?i)\b(fronts?|rears?)\b", sents[n - 1])}
+        if len(ends) == 1 and re.search(r"(?i)psi|pressure|hot|cold", sents[n - 1] + sents[n]) and not re.search(r"(?i)\b(?:fronts?|rears?)\b", sents[n]):
+            # "Rears were at 28 hot, too high. Drop them 0.5 psi."
+            sents[n] = re.sub(r"(?i)\b(drop|lower|raise|bump|bleed|bring|take)\s+them\b", lambda m_s: f"{m_s.group(1)} the {'fronts' if 'f' in ends else 'rears'}", sents[n])
+        m_u = re.search(r"(?i)\d\s*(litres?|liters?|kilos?|kg)\b", sents[n - 1])
+        if m_u:                                     # "Fuel load is 60 litres. Actually add 3 more for the formation lap."
+            sents[n] = re.sub(r"(?i)\b(add|put\s+in|take\s+out|remove)\s+(\d+(?:\.\d+)?)\s+(more|less)\b(?!\s+(?:litres?|liters?|kilos?|kg|clicks?|psi))",
+                              lambda m_s: f"{m_s.group(1)} {m_s.group(2)} {m_s.group(3)} {m_u.group(1)}", sents[n])
+    for n, sent_n in enumerate(sents):                # "Rears were at 28 hot, too high, drop them 0.5 psi"
+        m_t = re.search(r"(?i)\b(drop|lower|raise|bump|bleed|bring|take)\s+them\b", sent_n)
+        ends = {x.lower()[0] for x in re.findall(r"(?i)\b(fronts?|rears?)\b", sent_n[:m_t.start()])} if m_t else set()
+        if len(ends) == 1 and re.search(r"(?i)psi|pressure|hot|cold", sent_n) and not re.search(r"(?i)\b(?:fronts?|rears?)\b", sent_n[m_t.end():]):
+            sents[n] = sent_n[:m_t.start()] + f"{m_t.group(1)} the {'fronts' if 'f' in ends else 'rears'}" + sent_n[m_t.end():]
     text = " ".join(sents)
     spans = []
     for sent in re.split(r"(?<=[.!?])\s+", text or ""):
         n_0 = len(steps)
-        toks = re.split(r"(?i)(,\s+(?:and\s+)?|\s+with\s+(?=hot\s+pressures\b)|\s+and\s+(?=(?:the\s+)?(?:fronts?|rears?|tc|abs|traction\s+control|brake\s+bias|not\s+(?:stop|pit))\b|(?:minus|plus)\s+(?:\d|one|two|three)\b|(?:\d|one|two|three|a)\s+clicks?\s+of\s"
+        toks = re.split(r"(?i)(,\s+(?:and\s+)?|\s+with\s+(?=hot\s+pressures\b)|\s+and\s+(?=(?:the\s+)?(?:fronts?|rears?|tc|abs|traction\s+control|brake\s+bias|not\s+(?:stop|pit))\b|(?:minus|plus)\s+(?:\d|one|two|three)\b|(?:\d|one|two|three|a)\s+clicks?\s+of\s|(?:\d|one|two|three|a)\s+(?:click\s+)?(?:more|less)\s+on\b"
                         r"|(?:the\s+)?(?:rake|rear\s+wing|wing|ride\s+height|diff\s+preload|preload|brake\s+ducts|ducts|dampers|(?:front|rear)\s+(?:bar|arb|dampers)|pressures?)\s+(?:up|down|by)\s"
                         r"|(?:\d+|one|two|three|four|half|a)\s+clicks?\s+\w+\s+on\s+the\b|aim\b|aiming\b|look\s+for\b|expect\b|you\s+want\b)"
                         r"|\s+and\s+(?=(?:set|shift|move|run|drop|bump|soften|stiffen|raise|lower|"
                         r"open|close|trim|add|take|go|keep|pack|load|fill|target|bleed|start|reduce|increase|decrease|bring|put"
-                        r"|nudge|tighten|loosen|leave)\b))", sent)
+                        r"|nudge|tighten|loosen|leave|pop|stick|bung|whack|lose)\b))", sent)
         for i_t in range(0, len(toks) - 2, 2):       # "TC is too high, lower it one click": why, then what to do to it
             m_too = re.match(too_w, toks[i_t])
             m_it = re.match(r"(?i)(\s*(?:so\s+)?(?:set|shift|move|run|drop|bump|soften|stiffen|raise|lower|open|close|trim|add|take|reduce|increase"
@@ -12563,7 +12579,7 @@ def _radio_steps(text):
                                            + amt_w + r".*\bon\s+the\s+(?:front|rear)\b", chunk):
                 # "Rear bar two clicks stiffer and front bar one click softer" is two steps; "the front and rear bars" is one
                 # ("... and traction control works 10 percent less" describes the car: neither a step nor part of this one)
-                done_w = (re.search("(?i)" + amt_w, parts[-1]) or re.search(r"(?i)\b(?:tc|abs|traction\s+control)\s+(?:up|down|by)\s+(?:one|two|three)\b", parts[-1])) and (re.search("(?i)" + way_w, parts[-1]) or re.match(
+                done_w = (re.search("(?i)" + amt_w, parts[-1]) or re.search(r"(?i)\b(?:up|down)\s+(?:one|two|three)\s*$", parts[-1]) or re.search(r"(?i)\b(?:tc|abs|traction\s+control)\s+(?:up|down|by)\s+(?:one|two|three)\b", parts[-1])) and (re.search("(?i)" + way_w, parts[-1]) or re.match(
                     r"(?i)\s*(?:drop|lower|reduce|decrease|raise|increase|soften|stiffen|trim|bump|add|take)\b", parts[-1]))
                 says_w = re.search(r"(?i)\b(?:is|are|was|were|will|would|should|stays?|works?|cuts?|kicks?|interven\w+|goes|go|gets?|feels?"
                                    r"|activat\w+|won't|can|needs?|has|have|comes?|drops?|rises?|no\s+more)\b", chunk)
@@ -12647,9 +12663,14 @@ def _radio_steps(text):
             if re.match(too_w, part) and not re.search(r"(?i)\d|\b(?:one|two|three|half|a|another)\s+(?:more\s+|couple\s+of\s+|few\s+)?(?:click|notch|step|percent|psi|mm)|\bso\s+\w+|\b(?:"
                                                        r"set|shift|move|run|drop|bump|soften|stiffen|raise|lower|open|close|trim|add|take|reduce|increase|decrease|bring|put|nudge|tighten|loosen|bleed|turn|dial)\s+(?:it|them|the)\b", part):
                 continue                            # "TC is too high": what is wrong, not what to do
-            if len(part.split()) >= 2 and _RE_SETUP_WORD.search(part) and not re.match(r"(?i)(coach|copy|setup's|trust)\b", part):
+            if (len(part.split()) >= 2 or re.fullmatch(r"(?i)(?:non-?stop|\w+-stop(?:per)?)", part.strip())) and _RE_SETUP_WORD.search(part) and not re.match(r"(?i)(coach|copy|setup's|trust)\b", part):
                 steps.append(part[:1].upper() + part[1:])
         spans.append((sent, n_0, len(steps)))
+    for sent, a, b in spans:
+        if re.match(r"(?i)\s*(?:and\s+|then\s+)?(?:(?:at|after|during)\s+(?:the|our|your)\s+(?:\w+\s+)?(?:pit\s*)?stop\b|when\s+(?:we|you)\s+(?:pit|box|stop|come\s+in)\b)", sent):
+            for n in range(a + 1, min(b, len(steps))):     # "At the stop we go to mediums and add 35 litres": still the stop
+                if re.search(r"(?i)\d\s*(?:litres?|liters?|kilos?|kg)\b", steps[n]) and not re.search(r"(?i)\bstop\b|\bpit\b", steps[n]):
+                    steps[n] = "At the stop " + steps[n][:1].lower() + steps[n][1:]
     for n in range(1, len(steps)):
         prev, cur = steps[n - 1], steps[n]
         m_p = re.search(r"(?i)\b(?:front|rear)\s+(dampers?|anti-roll\s+bars?|bars?|arbs?|springs?)\b", prev)
@@ -12665,7 +12686,7 @@ def _radio_steps(text):
     return _one_tyre_step(steps, spans)[:12]
 
 
-_RE_TYRE_SAID = re.compile(r"(?i)\b(?:(?:tyre|tire|compound)\s+is\s+the\s+(?:soft|medium|hard|wet)\b|(?:go|take|run|use|pick|choose)\s+(?:the\s+)?(?:soft|medium|hard)\s+for\s+the\s+(?:start|first\s+stint|race|opening)|(?:softer|harder)\s+option|go(?:ing)?\s+with\s+the\s+(?:soft|medium|hard)\b|tyre\s+choice\s+is|start(?:ing)?\s+compound|wet[- ]weather\s+(?:tyres?|tires?)|start(?:ing)?\s+(?:tyre|tire)|the\s+(?:soft|medium|hard)\s+is\s+the|(?:softer|harder)\s+(?:tyres?|tires?|compound)|(?:soft|medium|hard)-(?:soft|medium|hard)|(?:soft|medium|hard)(?:\s+then\s+|\s+to\s+|,\s*)(?:soft|medium|hard)|start(?:ing)?\s+on\s+the\s+(?:soft|medium|hard)|wets|inters|intermediates|slicks|softs|mediums|hards|full\s+wets?|(?:wet|rain|dry|slick|soft|medium|hard|intermediate)\s+(?:tyres?|tires?|compound|rubber))\b")
+_RE_TYRE_SAID = re.compile(r"(?i)\b(?:(?:we're|we\s+are|we'll\s+be|i'm)\s+(?:taking|using|running|fitting)\s+the\s+(?:soft|medium|hard)(?=\s*(?:[.,;!]|$))|wet[- ]weather\s+rubber|(?:tyre|tire|compound)\s+is\s+the\s+(?:soft|medium|hard|wet)\b|(?:go|take|run|use|pick|choose)\s+(?:the\s+)?(?:soft|medium|hard)\s+for\s+the\s+(?:start|first\s+stint|race|opening)|(?:softer|harder)\s+option|go(?:ing)?\s+with\s+the\s+(?:soft|medium|hard)\b|tyre\s+choice\s+is|start(?:ing)?\s+compound|wet[- ]weather\s+(?:tyres?|tires?)|start(?:ing)?\s+(?:tyre|tire)|the\s+(?:soft|medium|hard)\s+is\s+the|(?:softer|harder)\s+(?:tyres?|tires?|compound)|(?:soft|medium|hard)-(?:soft|medium|hard)|(?:soft|medium|hard)(?:\s+then\s+|\s+to\s+|,\s*)(?:soft|medium|hard)|start(?:ing)?\s+on\s+the\s+(?:soft|medium|hard)|wets|inters|intermediates|slicks|softs|mediums|hards|full\s+wets?|(?:wet|rain|dry|slick|soft|medium|hard|intermediate)\s+(?:tyres?|tires?|compound|rubber))\b")
 
 
 def _one_tyre_step(steps, spans):
@@ -12770,7 +12791,7 @@ def _one_tyre_step(steps, spans):
     return keep
 
 
-_RE_SETUP_WORD = re.compile(r"(?i)\b((?:tyre|tire|compound)\s+is\s+the\s+(?:soft|medium|hard|wet)\b|(?:go|take|run|use|pick|choose)\s+(?:the\s+)?(?:soft|medium|hard)\s+for\s+the\s+(?:start|first\s+stint|race|opening)|(?:softer|harder)\s+option|non\s+stop|wing|bias|pressures?|psi|bars?|tenths?|box(?:ing)?\s+(?:once|twice)|(?:fronts?|rears?)\s+(?:to|up|down|at)\s|go(?:ing)?\s+with\s+the\s+(?:soft|medium|hard)\b|fuel|litres?|liters?|kilos?|kg|anti-roll|arb|preload|diff\w*|"
+_RE_SETUP_WORD = re.compile(r"(?i)\b((?:we're|we\s+are|we'll\s+be|i'm)\s+(?:taking|using|running|fitting)\s+the\s+(?:soft|medium|hard)(?=\s*(?:[.,;!]|$))|wet[- ]weather\s+rubber|com(?:e|ing)\s+in\s+(?:once|twice)|\d+\s*l\b|(?:tyre|tire|compound)\s+is\s+the\s+(?:soft|medium|hard|wet)\b|(?:go|take|run|use|pick|choose)\s+(?:the\s+)?(?:soft|medium|hard)\s+for\s+the\s+(?:start|first\s+stint|race|opening)|(?:softer|harder)\s+option|non\s+stop|wing|bias|pressures?|psi|bars?|tenths?|box(?:ing)?\s+(?:once|twice)|(?:fronts?|rears?)\s+(?:to|up|down|at)\s|go(?:ing)?\s+with\s+the\s+(?:soft|medium|hard)\b|fuel|litres?|liters?|kilos?|kg|anti-roll|arb|preload|diff\w*|"
                             r"tc|abs|traction|rake|ride height|damp\w*|bump|rebound|toe|camber|ducts?|compound|wets|slicks|inters|intermediates|softs|mediums|hards|pit(?:ting)?\s+(?:once|twice)|stopping|pitting|stoppers?|(?:need|have)\s+to\s+pit|not\s+(?:stop|pit)|no\s+pit\s+stop|mandatory|tyre\s+choice\s+is|start(?:ing)?\s+compound|wet[- ]weather\s+(?:tyres?|tires?)|start(?:ing)?\s+(?:tyre|tire)|\d+\s*l|"
                             r"the\s+(?:soft|medium|hard)\s+is\s+the|(?:softer|harder)\s+(?:tyres?|tires?|compound)|(?:soft|medium|hard)-(?:soft|medium|hard)|non-?stop|"
                             r"(?:soft|medium|hard)(?:\s+then\s+|\s+to\s+|,\s*)(?:soft|medium|hard)|start(?:ing)?\s+on\s+the\s+(?:soft|medium|hard)|"
@@ -13011,8 +13032,8 @@ class SetupApplier:
                      r"|^\s*(?:so\s+|and\s+)?no\s+(?:pit\s*)?stops?\b(?!\s+(?:sign|light|board|before|until|unless))|\b(?:we|you)(?:'re|\s+are|\s+will)?\s+(?:not|aren't|won't\s+be)\s+(?:stopping|pitting)\b|^\s*(?:and\s+)?not\s+(?:stop|pit|stopping|pitting)\b"
                      r"|\bno\s+need\s+to\s+pit\b|\bdon'?t\s+need\s+to\s+pit\b|\bwith\s+no\s+(?:pit\s*)?stops?\b", c_low):
             return 0
-        for rx, n in ((r"\b(?:single|a|1)[- ](?:mandatory\s+|planned\s+|scheduled\s+)?(?:(?:pit|fuel|tyre|tire)[- ]?)?stop(?:per)?\b(?!\s*\d)|\b(?:stop|pit|box)(?:ping|s)?\s+(?:just\s+|only\s+)?(?:the\s+)?once\b|\b1[- ]stopping\b", 1),
-                      (r"\b(?:double|2)[- ](?:mandatory\s+|planned\s+|scheduled\s+)?(?:(?:pit|fuel|tyre|tire)[- ]?)?stop(?:s|per|ping)?\b|\b(?:stop|pit|box)(?:ping|s)?\s+twice\b", 2),
+        for rx, n in ((r"\b(?:single|a|1)[- ](?:mandatory\s+|planned\s+|scheduled\s+)?(?:(?:pit|fuel|tyre|tire)[- ]?)?stop(?:per)?\b(?!\s*\d)|\b(?:stop|pit|box)(?:ping|s)?\s+(?:just\s+|only\s+)?(?:the\s+)?once\b|\b1[- ]stopping\b|\bcom(?:e|ing)\s+in\s+(?:just\s+|only\s+)?once\b", 1),
+                      (r"\b(?:double|2)[- ](?:mandatory\s+|planned\s+|scheduled\s+)?(?:(?:pit|fuel|tyre|tire)[- ]?)?stop(?:s|per|ping)?\b|\b(?:stop|pit|box)(?:ping|s)?\s+twice\b|\bcom(?:e|ing)\s+in\s+twice\b", 2),
                       (r"\b(?:triple|3)[- ](?:mandatory\s+|planned\s+|scheduled\s+)?(?:(?:pit|fuel|tyre|tire)[- ]?)?stop(?:s|per|ping)?\b|\b(?:stop|pit|box)(?:ping|s)?\s+3\s+times\b", 3)):
             if re.search(rx, c_low):
                 return n
@@ -13326,14 +13347,14 @@ class SetupApplier:
         r"\s*(?:and\s+)?(?:the\s+)?(?:(?:2nd|3rd|4th|second|third|fourth|last|final|next|closing)(?:\s+(?:stint|half|part|run))?|stint\s+[2-9]|s[2-9]"
         r"|finish|end|later|qualifying|quali|laps?\s+(?!1\b)\d+(?:\s*(?:-|to)\s*\d+)?)\s*")
     # a tyre the row only measures against: "27 psi hot on slicks"
-    _TY_REF_PRE = re.compile(r"(?:\bpsi\s+(?:(?:hot|cold)\s+)?on|\b(?:have|got|there\s+are|there's)\s+(?:\w+\s+){0,3}sets?\s+of"
+    _TY_REF_PRE = re.compile(r"(?:\bpsi\s+(?:(?:hot|cold)\s+)?on|\b(?:ready|prepared?|standing\s+by|stand\s+by|look\s+out)\s+for|\b\d+\s+(?:new\s+|used\s+|fresh\s+|scrubbed\s+)?sets?\s+of|\b(?:have|got|there\s+are|there's)\s+(?:\w+\s+){0,3}sets?\s+of"
                              r"|\b(?:pace|grip|balance|lap\s*times?|times?|degradation|deg|wear|long\s+runs?|running)\s+(?:(?:was|is|were|looked|looks)\s+)?(?:\w+\s+)?on|\b(?:bars?|arbs?|wing|dampers?|springs?|bias|ducts?|tc|abs|control|clicks?|pressures?|height|camber|toe|diff\w*|preload)"
                              r"\s+(?:\w+\s+){0,3}?(?:for|to\s+suit|on))\s+" + _TY_ART + r"$")
     # the clause a tyre sits in puts it at a stop or in a later stint: "At the stop we go to mediums", "When we pit, hards"
     _TY_LATER_CLAUSE = re.compile(
         r"\b(?:at|after|from|for)\s+(?:the|our|your|that)\s+(?:\w+\s+)?(?:pit\s*)?stop\b|\bwhen\s+(?:we|you)\s+(?:pit|stop|box|come\s+in)\b"
         r"|\b(?:2nd|3rd|4th|second|third|fourth|last|final|next|closing)\s+(?:stint|half|part|run)\b|\bstint\s+[2-9]\b"
-        r"|\bthen\s+(?:we|you|i)?(?:'ll|\s+will)?\s*(?:go|switch|change|move|swap|fit|bolt|put|take)\b|\blater\s+(?:on\s+)?(?:in\s+the\s+race\s+)?(?:we|you)\b"
+        r"|\bthen\s+(?:we|you|i)?(?:'ll|\s+will)?\s*(?:go|switch|change|move|swap|fit|bolt|put|take)\b|\blater\s+(?:on\s+)?(?:in\s+the\s+race\s+)?(?:we|you)\b|\bexpect\s+to\s+(?:switch|change|go|move|swap)\b"
         r"|\b(?:we|you|i)(?:'ll|\s+will)\s+(?:put|fit|bolt|switch|go|move|change)\b[^,;]*\bthen\s*$")
     # ...or makes it depend on something: "If the rain comes we'll put inters on"
     _TY_COND_CLAUSE = re.compile(r"^\s*(?:and\s+|but\s+|then\s+)?(?:only\s+)?(?:if|when|once|should|in\s+case|in\s+which\s+case|in\s+that\s+case)\b(?!\s+(?:it'?s|it\s+is|the\s+track\s+is)\s+(?:this|that|so|as)\b)")
@@ -13349,10 +13370,10 @@ class SetupApplier:
         r"^\s*(?:(?:are|is|stay|stays|kept|both|all|sat|sitting|waiting)\s+)*(?:ready|on\s+standby|in\s+reserve|handy|spare|available|warm|on\s+hand|waiting"
         r"|in\s+the\s+(?:garage|pits?|pit\s*box|pit\s+lane|blankets|warmers)|on\s+the\s+trolley|to\s+hand|as\s+(?:a\s+|the\s+)?back-?up|(?:just\s+)?in\s+case|for\s+later)\b")
     _TY_LATER_POST = re.compile(
-        r"^\s*(?:(?:go|goes|going)\s+on\s+|on\s+)?(?:later|(?:at|after|for|from)\s+(?:the\s+)?(?:\w+\s+)?stops?\b"
+        r"^\s*(?:(?:go|goes|going)\s+on\s+|on\s+|are\s+|is\s+)?(?:later|(?:at|after|for|from)\s+(?:the\s+)?(?:\w+\s+)?stops?\b"
         r"|(?:for|in|on)\s+(?:the\s+)?(?:second|2nd|third|3rd|last|final|next|closing)\b|(?:for|in)\s+stint\s+[2-9]\b|to\s+(?:finish|end)\b"
         r"|at\s+the\s+(?:end|finish)|for\s+the\s+(?:end|finish|run-?in)|last\b(?!\s+(?:longer|well|the|\d|a\b|all|forever))|second\b|third\b|after\b"
-        r"|(?:from|on|at|around)\s+(?:then|lap\s+(?!1\b)\d+)|(?:\w+\s+)?by\s+lap\b|can\s+wait|next\b|for\s+(?:qualifying|quali)\b(?!\s+pace)"
+        r"|(?:from|on|at|around|by|after)\s+(?:then|lap\s+(?!1\b)(?:\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty))|(?:\w+\s+)?by\s+lap\b|can\s+wait|next\b|for\s+(?:qualifying|quali)\b(?!\s+pace)"
         r"|(?:for\s+the\s+run\s+)?to\s+the\s+flag\b|for\s+the\s+(?:run|dash|sprint)\s+(?:to|home)\b|again\s*$)")
     _TY_COND_POST = re.compile(r"^\s*(?:only\s+)?(?:if|when(?!\s+it'?s\s+this)|once)\b")
     # what follows a tyre and says nothing about it: "softs for the sprint", "wets and raise the wing"
@@ -13649,7 +13670,8 @@ class SetupApplier:
         s_low, c_low = (re.sub(r"\banti[ -]?roll\b", "anti-roll", x).replace("non stop", "non-stop") for x in (s_low, c_low))
         fuel_n = re.search(r"\d\s*(?:litres?|liters?|kilos?|kg|l)\b", c_low)
         if (radio and fuel_n and re.search(r"\b(?:after|out\s+of)\s+the\s+(?:pit\s*)?stop\b|\b(?:other|sister|second|team)\s+car\b|\bteam-?mate\b|(?<!than )\blast\s+(?:race|year|time|week)\b|\bran\s+out\b"
-                                        r"|\btank\s+(?:is|holds|takes|capacity)\b", c_low)) \
+                                        r"|\btank\s+(?:is|holds|takes|capacity)\b|\bcapacity\b|\bcan\s+(?:only\s+)?(?:carry|hold)\b", c_low)) \
+                or (re.search(r"\ballocation\b|\bsets\s+available\b|\bavailable\b|\bstock\b|\binventory\b", s_low) and re.search(r"\b(?:wets?|slicks?|softs?|mediums?|hards?|inters?)\b", c_low)) \
                 or ("fuel" in f"{a_low} {s_low}" and (re.search(r"\btank\s+(?:capacity|size|volume)\b|capacity|shortfall|deficit|\bstint\s+[2-9]\b|\b(?:second|third|final|last)\s+stint\b", s_low)
                                                     or ("total" in s_low and re.search(r"\bstop\b", c_low)))) \
                 or (radio and re.search(r"\b(?:tc|abs|traction\s+control)\b", c_low) and not re.search(r"\d|\b(?:one|two|three|a)\s+click", c_low)
@@ -13659,6 +13681,16 @@ class SetupApplier:
         if "duct" in f"{s_low} {c_low}" and re.search(r"\b(?:smaller|bigger|larger)\b", c_low):
             c_low = ("close " if "smaller" in c_low else "open ") + re.sub(r"\b(?:go\s+)?(\d+|one|two|a)(?:\s+(?:step|click|notch)\w*)?\s+(?:smaller|bigger|larger)\b", r"\1 click", c_low)
         c_low = re.sub(r"\banother\s+click\s+of\b", "1 click of", c_low)
+        c_low = re.sub(r"^(\s*(?:and\s+|then\s+)?)lose\s+(?=(?:\d|one|two|three|a)\s+click)", r"\1remove ", c_low)       # "Lose a click of rear wing"
+        c_low = re.sub(r"\b(?:put|bump|bring|take|push|nudge)\s+(?:the\s+)?fuel\s+(up|down)\s+(?:by\s+)?(?=\d)", lambda m_s: "add " if m_s.group(1) == "up" else "remove ", c_low)
+        if radio:
+            c_low = re.sub(r"(?<![\d.])(\d{2,3})\s*l\b(?!')", r"\1 litres", c_low)                # "Start with 75 L on board"
+            c_low = re.sub(r"^\s*(?:actually|in\s+fact|on\s+second\s+thoughts?),?\s+", "", c_low)
+            c_low = re.sub(r"^\s*we(?:'ll|\s+will)\s+add\b", "add", c_low)
+            c_low = re.sub(r"^\s*(?:stick|bung|chuck|whack|throw|pop|put)\s+(\d+(?:\.\d+)?)\s+(?:more|extra)\s+(litres?|liters?|kilos?|kg)\s+in\b", r"add \1 \2", c_low)
+            c_low = re.sub(r"^(\s*)(?:pop|stick|bung|whack)\s+(?=the\b)", r"\1move ", c_low)
+        elif not re.search(r"bias|pressure|psi|fuel|height|rake|camber|toe|litre|stop|strategy|compound", f"{a_low} {s_low}"):
+            c_low = re.sub(r"^\s*(increase|decrease|soften|stiffen|raise|lower|reduce|add|remove|drop)\s+([1-9])\s*$", r"\1 \2 clicks", c_low)   # "Soften 2"
         if radio:                                    # "You're using 2.9 litres a lap"
             c_low = re.sub(r"^\s*(?:you|we)(?:'re|\s+are)?\s+(?:using|burning|use|burn)\s+(?:about\s+|around\s+|roughly\s+)?(\d+(?:\.\d+)?\s*(?:litres?|liters?|kilos?|kg)\s+(?:a|per)\s+lap)\b", r"fuel use \1", c_low)
         s_low, c_low = (re.sub(r"\b(?:lf|fl)\s*[/&+,]\s*(?:rf|fr)\b", "front", re.sub(r"\b(?:lr|rl)\s*[/&+,]\s*(?:rr)\b", "rear", x)) for x in (s_low, c_low))
@@ -13683,7 +13715,7 @@ class SetupApplier:
         if re.search(r"pressure|\bpsi\b|\b(?:fronts?|rears?|tyres?|tires?|all\s+(?:four|round))\b", f"{s_low} {c_low}") and not re.search(r"second|lap\s*time|pace|quicker|faster|slower", c_low):
             c_low = re.sub(r"\b(\d)\s+tenths?(?:\s+of\s+a\s+psi)?\b", r"0.\1 psi", c_low)       # "2 tenths of a psi"
         if re.search(r"pressure|\bpsi\b", f"{s_low} {c_low}") or (a_low in ("tyres", "tires") and re.search(r"\b(?:fronts?|rears?)\b", c_low) and not re.search(r"compound|choice", s_low)):
-            c_low = re.sub(r"\b(up|down|by|add|drop|lower|raise)\s+a\s+psi\b", r"\1 1 psi", c_low)
+            c_low = re.sub(r"\b(up|down|by|add|drop|lower|raise|take|bleed|lose)\s+a\s+psi\b", r"\1 1 psi", c_low)
             if not re.search(r"\bpsi\b|\bkpa\b|\d\s*bar\b|click|%|percent", c_low):
                 nums = re.findall(r"(?<![\d.])\d(?:\.\d+)?(?![\d.])", c_low)
                 nums2 = re.findall(r"(?<![\d.])\d\d(?:\.\d+)?(?![\d.])", c_low)
@@ -13951,7 +13983,7 @@ class SetupApplier:
         other_area = a_low in ("suspension", "electronics", "brakes", "aero", "differential", "fuel", "strategy")
         names_tyres = bool(re.search(r"\b(?:slicks?|wets|inters?|intermediates?)\b|\bwet(?: weather)? (?:tyres?|tires?|compound|rubber|set)\b|\b(?:full|heavy) wets?\b",
                                      c_low))
-        if not names_tyres and not s_low.strip() and re.search(r"\b(?:(?:tyre|tire|compound)\s+is\s+the\s+(?:soft|medium|hard|wet)\b|(?:go|take|run|use|pick|choose)\s+(?:the\s+)?(?:soft|medium|hard)\s+for\s+the\s+(?:start|first\s+stint|race|opening)|(?:softer|harder)\s+option)|\bgo(?:ing)?\s+with\s+the\s+(?:soft|medium|hard)\b|\btyre\s+choice\s+is|\bstart(?:ing)?\s+compound|\bstart(?:ing)?\s+(?:tyre|tire)|\bthe\s+(?:soft|medium|hard)\s+is\s+the\b|\b(?:softer|harder)\s+(?:tyres?|tires?|compound)\b|\b(?:soft|medium|hard)-(?:soft|medium|hard)\b|\b(?:soft|medium|hard)(?:\s+then\s+|\s+to\s+|,\s*)(?:soft|medium|hard)\b|\bstart(?:ing)?\s+on\s+the\s+(?:soft|medium|hard)\b|\b(?:softs|mediums|hards)\b|\b(?:soft|medium|hard|dry|rain)\s+(?:tyres?|tires?|compound|rubber|slicks?)\b", c_low) \
+        if not names_tyres and not s_low.strip() and re.search(r"\b(?:(?:we're|we\s+are|we'll\s+be|i'm)\s+(?:taking|using|running|fitting)\s+the\s+(?:soft|medium|hard)(?=\s*(?:[.,;!]|$))|wet[- ]weather\s+rubber|(?:tyre|tire|compound)\s+is\s+the\s+(?:soft|medium|hard|wet)\b|(?:go|take|run|use|pick|choose)\s+(?:the\s+)?(?:soft|medium|hard)\s+for\s+the\s+(?:start|first\s+stint|race|opening)|(?:softer|harder)\s+option)|\bgo(?:ing)?\s+with\s+the\s+(?:soft|medium|hard)\b|\btyre\s+choice\s+is|\bstart(?:ing)?\s+compound|\bstart(?:ing)?\s+(?:tyre|tire)|\bthe\s+(?:soft|medium|hard)\s+is\s+the\b|\b(?:softer|harder)\s+(?:tyres?|tires?|compound)\b|\b(?:soft|medium|hard)-(?:soft|medium|hard)\b|\b(?:soft|medium|hard)(?:\s+then\s+|\s+to\s+|,\s*)(?:soft|medium|hard)\b|\bstart(?:ing)?\s+on\s+the\s+(?:soft|medium|hard)\b|\b(?:softs|mediums|hards)\b|\b(?:soft|medium|hard|dry|rain)\s+(?:tyres?|tires?|compound|rubber|slicks?)\b", c_low) \
                 and not re.search(r"\b(?:pit|box|stop)(?:ping|s)?\s+(?:once\s+|twice\s+)?(?:on|around|at|after|before|by|for|in)\b|\d\s*(?:litres?|liters?|kg)\b", c_low):
             names_tyres = True                      # spoken "Start on the mediums"
         if names_tyres and re.search(r"driv|\blines?\b|condition|weather|advice|notes?\b|kerb|technique|track|forecast", s_low):
