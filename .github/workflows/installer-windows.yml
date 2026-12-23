@@ -50,7 +50,7 @@ jobs:
           $hub = "$env:RUNNER_TEMP\SimHub"; New-Item -ItemType Directory -Force $hub | Out-Null
           $dll = "$hub\SimCoach.SimHub.dll"
           Add-Type -TypeDefinition 'public class OldPlugin {}' -OutputAssembly $dll -OutputType Library
-          Add-Type -TypeDefinition 'class P { static void Main() { System.Reflection.Assembly.LoadFrom(System.AppDomain.CurrentDomain.BaseDirectory + "SimCoach.SimHub.dll").GetTypes(); System.Threading.Thread.Sleep(600000); } }' -OutputAssembly "$hub\SimHubWPF.exe" -OutputType ConsoleApplication
+          Add-Type -TypeDefinition 'class P { static void Main() { System.Reflection.Assembly.LoadFrom(System.AppDomain.CurrentDomain.BaseDirectory + "SimCoach.SimHub.dll"); System.Threading.Thread.Sleep(600000); } }' -OutputAssembly "$hub\SimHubWPF.exe" -OutputType ConsoleApplication
           New-Item 'HKCU:\Software\SimHub' -Force | Out-Null
           Set-ItemProperty 'HKCU:\Software\SimHub' InstallDirectory $hub
           $want = (Get-FileHash "$env:INST\simhub\SimCoach.SimHub.dll").Hash
@@ -72,7 +72,7 @@ jobs:
           if (-not (Test-Path "$hub\DashTemplates\SimCoach\SimCoach.djson")) { 'No dashboard after the permission route'; exit 1 }
           # the whole button: SimHub open -> closed, files in, started again
           Start-Process "$hub\SimHubWPF.exe"; Start-Sleep 2
-          $code = "import sys; sys.path.insert(0, sys.argv[1]); import sim_coach as s; print(s.install_simhub_dash(s.simhub_dir(), True)); import time; time.sleep(3); sys.exit(0 if s.simhub_running() else 1)"
+          $code = "import sys; sys.path.insert(0, sys.argv[1]); import sim_coach as s; assert s.simhub_running(), 'the stand-in is not open'; print(s.install_simhub_dash(s.simhub_dir(), True)); import time; time.sleep(3); sys.exit(0 if s.simhub_running() else 1)"
           & $py -c $code $env:INST
           if ($LASTEXITCODE -ne 0) { 'SimHub was not started again'; exit 1 }
           Get-Process SimHubWPF | Stop-Process -Force
