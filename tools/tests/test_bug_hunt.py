@@ -2115,4 +2115,35 @@ for ch, want in (
 ):
     check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
 
+# round fifty-four
+for ch, want in (
+        ("Take the mediums, softs won't last", "medium"),
+        ("Take the slicks, wets ready", "slick"),
+        ("Take the wets, slicks are too risky", "wet"),
+        ("Take the wets off, slicks on", "slick"),
+        ("Mediums, hards, hards", "medium"),
+        ("Slicks, wets, wets", "slick"),
+        ("Mediums then softs then softs", "medium"),
+        ("Softs, mediums, hards available: mediums", "medium"),
+        ("Soft, medium, hard: medium", "medium"),
+        ("Inters or slicks: slicks.", "slick"),
+        ("Inters or slicks? Slicks", "slick"),
+        ("Slicks or wets? Wets", "wet"),
+        ("Inters or slicks: slicks, the line is dry", "slick"),
+        ("Inters or slicks: definitely slicks", "slick"),
+        ("Wets or slicks: slicks from the start", "slick"),
+        ("Softs or mediums? Mediums", "medium"),
+        ("Wets off the car, slicks on", "slick"),
+        ("Wets coming off, slicks on", "slick"),
+        ("Slicks off and wets on", "wet"),
+        ("Remove the slicks and fit the wets", "wet"),
+        ("Remove the mediums and fit softs", "slick"),
+        ("Wets off and slicks on", "slick"),
+        ("Inters and slicks, slicks", "slick"),
+        ("Wets and slicks both ready, start on wets", "wet"),
+        ("Wets (heavy rain)", "wet"),
+        ("Medium", "medium"),
+):
+    check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
+
 done()
