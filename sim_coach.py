@@ -13375,7 +13375,8 @@ class SetupApplier:
             choice_w = r"\b(?:or|and|vs|versus|between)\b|/"
             m_last = len(now) > 1 and re.search(choice_w, c_low) and re.match(pick_w + "$", now[-1])
             rej_w = (r"n't\b|\bnot\b|\boverheat|\bdegrad|\bwear|\b(?:drops?|falls?|go|goes)\s+off\b|\bonly\s+last|\btoo\b|\boff\s+the\s+pace\b|\bgrain|\bblister"
-                     r"|\bwon'?t\b|\bnever\b|\bcannot\b|\bno\s+(?:good|use|longer|life|chance)\b|\buseless\b")
+                     r"|\bwon'?t\b|\bnever\b|\bcannot\b|\bno\s+(?:good|use|longer|life|chance)\b|\buseless\b"
+                     r"|\b(?:no|zero|lose|loses|lost)\s+grip\b|\bhopeless\b")
             if m_col and m_col.group(2) in set(re.findall(t_any, m_col.group(1))) and len(set(re.findall(t_any, m_col.group(1)))) > 1:
                 now = [m_col.group(2)]              # the choice between the two comes after the colon (not "Stint 1: softs, stint 2: mediums")
             else:

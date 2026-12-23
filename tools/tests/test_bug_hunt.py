@@ -2302,4 +2302,16 @@ for ch, want in (
 ):
     check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
 
+# round sixty
+for ch, want in (
+        ("Slicks have no grip in this, wets", "wet"),
+        ("Slicks are hopeless in this, wets", "wet"),
+        ("Softs lose grip after 8 laps, mediums", "medium"),
+        ("Wets (slicks have no grip in this)", "wet"),
+        ("No grip on slicks, wets", "wet"),
+        ("Slicks, no grip issues expected", "slick"),
+        ("Softs: no grip problems over 15 laps", "slick"),
+):
+    check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
+
 done()
