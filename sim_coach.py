@@ -12695,7 +12695,7 @@ class SetupApplier:
     # "+2 clicks", "2 clicks", "1-2 clicks", "1 to 2 clicks" (a range reads as its first number, never as minus)
     # words that mean "less of it", whatever the setting
     _RE_LESS = re.compile(r"\b(?:lower(?:ing|ed)?|drop(?:ping|ped)?|reduc(?:e|ing|ed)|remov(?:e|ing|ed)|less|minus|down"
-                          r"|decreas(?:e|ing|ed)|trim(?:ming|med)?|take\s+(?:\w+\s+){0,5}(?:off|out)|off)\b")
+                          r"|decreas(?:e|ing|ed)|trim(?:ming|med)?|take\s+(?:[\w.%]+\s+){0,5}(?:off|out)|off)\b")
     _RE_MORE = re.compile(r"\b(?:up|rais(?:e|ing|ed)|add(?:ing|ed)?|more|increas(?:e|ing|ed)|higher|extra|plus|crank(?:ing|ed)?)\b")
 
     _RE_WHY = re.compile(r"\(|[,;\u2014]|\s[-\u2013]\s|\b(?:to(?!\s+(?:the\s+)?(?:rear\w*|front\w*|back|forward\w*)\b)|for|so|because|as|when|since|if|which|that|but)\s+(?=[a-z])")
@@ -12729,6 +12729,8 @@ class SetupApplier:
 
         def points(x):                              # says which way: a direction word, an end of the car, or a sign
             return says(x) or bool(re.search(r"forward|front|rear|back|soft|stiff|firm|(?<![\d.])[+-]\s*\d", x))
+        # a bare direction in brackets is part of the instruction: "1 click (lower)"
+        c_low = re.sub(r"\(([^)]*)\)", lambda b: f", {b.group(1)}" if cls._RE_PURE.match(b.group(1)) else b.group(0), c_low)
         plain = re.sub(r"\([^)]*\)?", " ", c_low)   # what's in brackets is the reason...
         if plain.strip() and (cls._RE_AMOUNT.search(plain) or not cls._RE_SETTING_AMOUNT.search(c_low)):
             c_low = plain
@@ -12757,14 +12759,19 @@ class SetupApplier:
             if lead in pieces and cls._RE_SETTING_AMOUNT.search(lead) and not points(lead):
                 # "Drop the wing - 1 click", "Move it rearward, 1 %": the direction is in the fragment before the amount
                 k = pieces.index(lead)
-                head = next((x for x, r in zip(pieces[:k], marked[:k]) if not r and points(x) and not cls._RE_AMOUNT.search(x)), None)
+                head = next((x for x, r in reversed(list(zip(pieces[:k], marked[:k]))) if not r and points(x) and not cls._RE_AMOUNT.search(x)), None)
                 if head:
                     lead = f"{head} {lead}"
+                elif k + 1 < len(pieces) and not marked[k + 1] and cls._RE_PURE.match(pieces[k + 1]):
+                    lead = f"{lead} {pieces[k + 1]}"     # "1 click, lower", "1 % (rearward)"
         if ":" in lead:
             parts = [x for x in lead.split(":") if x.strip()]
             k = next((n for n, x in enumerate(parts) if cls._RE_SETTING_AMOUNT.search(x)), None)
-            if k is None:
-                k = max((n for n, x in enumerate(parts) if cls._RE_AMOUNT.search(x)), default=None)
+            if k is None:                           # no amount to set: a heading with a number ("Turn 8 oversteer:") goes
+                way = r"\b(?:forwards?|rearwards?|back(?:wards?)?|soft\w*|stiff\w*|firm\w*)\b"
+                keep = [x for x in parts if says(x) or re.search(way, x) or not cls._RE_AMOUNT.search(x)]
+                if len(keep) < len(parts) and any(says(x) or re.search(way, x) for x in keep):
+                    lead = ":".join(keep)
             if k is not None:
                 # what follows the amount is the reason ("-1 click: more rotation at turn 3"); a heading before it stays
                 # only when the amount doesn't say which way itself ("Less rear wing: 2 clicks")
@@ -12835,9 +12842,13 @@ class SetupApplier:
             if one_amount and not m:
                 m2 = re.match(r"\s*(?:an?\s+)?(add|remove|take out|take off|extra|reduce|drop|lower|cut|top up|up|increase|raise|plus|minus)"
                               r"\s+(?:(?:the\s+)?fuel(?:\s+load)?\s+|it\s+)?(?:by\s+|another\s+|an?\s+extra\s+)?" + num_f + unit_f, lead_f) \
-                    or re.match(r"\s*(?:an?\s+)?()" + num_f + unit_f + r"\s+(more|extra|less)(?:\s*$|\s*[,;(]|\s+(?:than|fuel|in|on|for|to|as|so|because|since)\b)", lead_f) \
-                    or re.match(r"\s*(?:an?\s+)?()" + num_f + r"\s+(more|extra|less|fewer)\s+(?:litres?|liters?|kilos?|kg)\b", lead_f) \
-                    or re.match(r"\s*take\s+()" + num_f + unit_f + r"\s+(out|off)\b", lead_f)
+                    or re.search(r"(?:^|[,:])\s*(?:(?:run|use|carry|load|go|with)\s+)?(?:an?\s+)?()" + num_f + unit_f
+                                 + r"\s+(more|extra|less)(?:\s*$|\s*[,;(]|\s+(?:than|fuel|in|on|for|to|as|so|because|since)\b)", lead_f) \
+                    or re.search(r"(?:^|[,:])\s*(?:(?:add|run|use|carry|load|go|with)\s+)?(?:an?\s+)?()" + num_f
+                                 + r"\s+(more|extra|less|fewer)\s+(?:litres?|liters?|kilos?|kg)\b", lead_f) \
+                    or re.match(r"\s*take\s+()" + num_f + unit_f + r"\s+(?:of\s+fuel\s+)?(out|off)\b", lead_f)
+            if not m and not m2:                     # "3 litres more than the calculated 58 litres"
+                m2 = re.match(r"\s*(?:an?\s+)?()" + num_f + unit_f + r"\s+(more|extra|less)\s+than\b", lead_f)
             if m or m2:                              # "+5 litres", "add 5 litres", "3 litres less": an amount on top
                 if m:
                     d = float(m.group(2)) * (-1 if m.group(1) == "-" else 1)
@@ -12876,16 +12887,26 @@ class SetupApplier:
                             c_low)
             named = r"wet|rain|inter|slick|soft|medium|hard|dry|dries"
             now, later = [], []
+            swap = r"\b(?:from|swap\w*|chang\w*|replac\w*)\b"
             for i in range(0, len(toks), 2):
                 x = toks[i]
                 before = toks[i - 1].strip() if i else ""
+                prev = toks[i - 2] if i else ""
                 after = toks[i + 1].strip() if i + 1 < len(toks) else ""
-                if not re.search(named, x) or re.match(r"\s*(?:no|not|don'?t|never|avoid)\b", x) \
-                        or before in ("(", "if", "until", "unless", "instead", "rather", "because", "as", "when", "once", "since", "to",
-                                      "for", "given", "over"):
+                if not re.search(named, x) or re.match(r"\s*(?:no|not|don'?t|never|avoid)\b", x):
+                    continue
+                goes = r"\b(?:go(?:ing)?|switch\w*|mov\w*|opt\w*|start\w*|stay\w*|stick\w*|back|over|straight)\b"
+                if before in ("to", "for", "over") and (re.search(swap, prev) or not prev.strip()
+                                                        or (re.search(goes, prev) and not re.search(named, prev))):
+                    if re.search(swap, prev) and prev in now:
+                        now.remove(prev)            # "change from wets to slicks": the first one comes off
+                elif before in ("(", "if", "until", "unless", "instead", "rather", "because", "as", "when", "once", "since", "to",
+                                "for", "given", "over"):
                     continue
                 (later if after in ("if", "when", "once", "unless") else now).append(x)
             lead = (now or later or [c_low.split("(")[0]])[0]
+            if now and not re.search(r"wet|rain|inter|soft|medium|hard", lead):      # "Dry race, mediums": which dry tyre
+                lead = next((x for x in now[1:] if re.search(r"soft|medium|hard", x)), lead)
             if re.search(r"\b(?:wets?|rain|inters?|intermediates?)\b", lead) and "slick" not in lead:
                 return {"key": "tyre_compound", "op": "set", "val": "wet", "badge": "Wets ✓"}
             if "medium" in lead:
@@ -13020,7 +13041,7 @@ class SetupApplier:
                 d = int(m.group(1))
             else:
                 lead = cls._lead(c_low)
-                way = -1 if "soft" in lead else (1 if ("stiff" in lead or "firm" in lead) else cls._dir(c_low))
+                way = -1 if "soft" in lead else (cls._dir(c_low) or (1 if ("stiff" in lead or "firm" in lead) else 0))
                 d = -n if (way < 0 or (not way and "soft" in c_low)) else n
             return {"key": f"dampers_{scope}", "op": "delta", "val": d, "badge": f"Damp {d:+d} ✓"}
         if a_low == "suspension" and not re.search(r"anti-roll|\barbs?\b|roll bar|sway", text) \
@@ -13036,7 +13057,7 @@ class SetupApplier:
                 d = int(m.group(1))
             else:
                 lead = cls._lead(c_low)
-                way = -1 if "soft" in lead else (1 if ("stiff" in lead or "firm" in lead) else cls._dir(c_low))
+                way = -1 if "soft" in lead else (cls._dir(c_low) or (1 if ("stiff" in lead or "firm" in lead) else 0))
                 d = n if (way > 0 or (not way and "stiff" in c_low and "soft" not in c_low)) else -n
             return {"key": f"arb_{scope}", "op": "delta", "val": d, "badge": f"ARB {d:+d} ✓"}
         if a_low == "differential" or "preload" in text or "diff" in text:
