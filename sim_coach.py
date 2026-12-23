@@ -70,7 +70,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.28"
+APP_VERSION = "6.29"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -471,6 +471,26 @@ def open_secret(value):
         return ""
 
 
+def ref_file_path(store, key):
+    """Where the reference lap for (sim, track, car) lives. The file name is the three names with anything but
+    letters, digits, '_', '.', '-' turned into '_', so two different combinations can come out the same
+    ("(992)" and "[992]", or two tracks written in Japanese). When that name already holds another combination's
+    lap, this one gets its own name: the same, plus a short code made from its exact names."""
+    import hashlib
+    plain = os.path.join(store, re.sub(r"[^A-Za-z0-9_.-]+", "_", "__".join(key)) + ".json")
+    own = plain[:-5] + "-" + hashlib.sha1("\x00".join(str(x) for x in key).encode("utf-8")).hexdigest()[:8] + ".json"
+    if os.path.exists(own):
+        return own
+    try:
+        with open(plain, encoding="utf-8") as fh:
+            k = json.load(fh).get("key")
+    except Exception:
+        return plain
+    if isinstance(k, list) and k and [str(x).casefold() for x in k] != [str(x).casefold() for x in key]:
+        return own
+    return plain
+
+
 def set_aside(path, why, log=None):
     """A file of the driver's that can't be read: keep it as <name>.corrupt-<time> rather than let the next save
     overwrite it, so whatever it holds can still be recovered by hand."""
@@ -493,12 +513,17 @@ def _set_aside_config(why):
     set_aside(CONFIG_PATH, why)
 
 
+_CFG_UNREAD = False      # config.json exists but couldn't be read (locked): don't overwrite it blindly
+
+
 def load_config():
+    global _CFG_UNREAD
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    _CFG_UNREAD = False
     try:
         for attempt in range(10):           # locked for a moment (antivirus, backup): wait rather than lose it
             try:
-                with open(CONFIG_PATH, encoding="utf-8") as fh:
+                with open(CONFIG_PATH, encoding="utf-8-sig") as fh:     # a BOM (Notepad, PowerShell) is fine
                     d = json.load(fh)
                 break
             except PermissionError:
@@ -517,6 +542,7 @@ def load_config():
         if os.path.exists(CONFIG_PATH) and not isinstance(e, PermissionError):
             _set_aside_config(f"{type(e).__name__}: {e}")
         else:
+            _CFG_UNREAD = os.path.exists(CONFIG_PATH)
             file_log(f"config.json couldn't be read: {type(e).__name__}: {e}")
     for k in SECRET_KEYS:
         cfg[k] = open_secret(cfg.get(k)) or ""
@@ -543,7 +569,7 @@ def load_config():
         cfg[f"{p}_api_key"] = (cfg.get(f"{p}_api_key") or "").strip()
         cfg[f"{p}_model"] = (cfg.get(f"{p}_model") or "").strip() or DEFAULT_CONFIG[f"{p}_model"]
     tasks = cfg.get("ai_tasks") if isinstance(cfg.get("ai_tasks"), dict) else {}
-    cfg["ai_tasks"] = {t: p for t, p in tasks.items() if t in AI_TASKS and p in AI_PROVIDERS}
+    cfg["ai_tasks"] = {t: p for t, p in tasks.items() if t in AI_TASKS and isinstance(p, str) and p in AI_PROVIDERS}
     try:
         ver = int(cfg.get("config_version", 1))
     except (TypeError, ValueError, OverflowError):
@@ -566,8 +592,19 @@ _CFG_LOCK = threading.RLock()
 def save_config(cfg):
     """Saved from the GUI and the wheel-button thread: serialised, and written to a temp file then swapped in,
     so two saves can't interleave and a crash mid-write can't leave a broken config.json."""
+    global _CFG_UNREAD
     with _CFG_LOCK:
         os.makedirs(APP_DIR, exist_ok=True)
+        if _CFG_UNREAD:
+            # The settings on disk were never loaded (the file was locked at start), so what's in memory is
+            # defaults: keep a copy of the real file before the first save, and skip the save while it's locked.
+            if os.path.exists(CONFIG_PATH):
+                try:
+                    shutil.copy2(CONFIG_PATH, f"{CONFIG_PATH}.unread-{time.strftime('%Y%m%d-%H%M%S')}")
+                except OSError as e:
+                    file_log(f"Settings not saved: config.json is still locked ({type(e).__name__}).")
+                    return
+            _CFG_UNREAD = False
         for attempt in range(5):        # another thread changing a setting mid-copy: copy again
             try:
                 snap = json.loads(json.dumps(cfg))
@@ -2137,8 +2174,10 @@ class _RF2Family(Reader):
                    lap_len if lap_len > 500 else None, temps if all(t > -50 for t in temps) else None,
                    _d(tel, 532), wk, press)
         fr.lap_invalid = invalid
+        # mSector counts 0 = sector 3, 1 = sector 1, 2 = sector 2; mSectorFlag is indexed sector 1, 2, 3 and holds
+        # 1 for a local yellow (2 and up are the full-course states), only meaningful while the session is green
         sec = veh[102]
-        local = 0 <= sec <= 2 and sc_info[110 + sec] == 2
+        local = 0 <= sec <= 2 and sc_info[108] == 5 and sc_info[110 + (sec + 2) % 3] == 1
         fr.flag = "fcy" if veh[505] else ("yellow" if local else ("blue" if veh[504] == 6 else None))
         return fr
 
@@ -2371,10 +2410,14 @@ class AMS2Reader(Reader):
             self._tl, self._tl_scale = (now, raw, ses), None
         elif self._tl_scale is None and now - cal[0] >= 3.0:
             rate = (cal[1] - raw) / (now - cal[0])
-            if rate > 100.0:
+            if now - cal[0] > 10.0:
+                self._tl = (now, raw, ses)      # a pause or a stall in between: measure again from here
+            elif rate > 100.0:
                 self._tl_scale = 0.001
             elif 0.3 < rate < 3.0:
                 self._tl_scale = 1.0
+            else:
+                self._tl = (now, raw, ses)
         scale = self._tl_scale or (0.001 if raw > 86400.0 else None)
         return raw * scale if scale else None
 
@@ -2397,6 +2440,8 @@ class AMS2Reader(Reader):
         var = _cstr(b, 6640, 64)
         temps = list(_U_4f(b, 20600))
         press = list(_U_4f(b, 7372))
+        if any(x > 60 for x in press):           # kPa, not psi (no racing tyre runs 60 psi)
+            press = [x * 0.145038 for x in press]
         car = _cstr(b, 6444, 64)
         spd, thr, brk = _f(b, 6848) * 3.6, _f(b, 6864), _f(b, 6860)
         if car != self._wcal_car:
@@ -2560,7 +2605,9 @@ class R3EReader(Reader):
             if not (near or (me > 0 and plc > 0 and abs(plc - me) == 1)):
                 continue
             oname = _cstr(b, ob, 64)
-            ocar = f"car {_i(b, ob + 72)}"
+            ocar = raceroom_car(_i(b, ob + 72))
+            if ocar.startswith("car "):          # a model SimCoach doesn't know: say nothing rather than a number
+                ocar = ""
             if near:
                 others_meta.append({"pos": opos, "name": oname, "position": max(0, plc), "car": ocar})
             odist = _f(b, ob + 140)
@@ -2608,7 +2655,8 @@ def _ir_session_info(text):
     me = num(field("DriverCarIdx"))
     info["car_idx"] = int(me) if me is not None else None
     info["car"], cars, drivers = "iRacing car", 0, {}
-    for blk in re.split(r"^\s*-\s+CarIdx:\s*", text, flags=re.MULTILINE)[1:]:
+    dtext = text.split("\nDriverInfo:", 1)[-1]
+    for blk in re.split(r"^\s*-\s+CarIdx:\s*", dtext, flags=re.MULTILINE)[1:]:
         idx = num(blk.split("\n", 1)[0])
         body = blk.split("\n- ", 1)[0]
         if idx is None:
@@ -2717,7 +2765,13 @@ class IRacingReader(Reader):
                    race_laps=ses["laps"] if ses["type"] == "race" else 0, fuel_cap=info["fuel_cap"])
         tleft = g("SessionTimeRemain")
         fr.time_left = tleft if (tleft is not None and 0 < tleft < 86400 and not fr.race_laps) else None
-        fr.race_over = bool(ses["type"] == "race" and (g("SessionState", 0) or 0) >= 5)
+        state = g("SessionState", 0) or 0
+        if ses["type"] == "race" and state >= 5:
+            if getattr(self, "_chk", None) is None:      # the flag is out: the leader has it, the rest finish their lap
+                self._chk = -1 if fr.position == 1 else laps_done
+            fr.race_over = bool(state >= 6 or laps_done > self._chk)
+        else:
+            self._chk = None
         water, oil = g("WaterTemp"), g("OilTemp")
         fr.water_temp = water if water and 1.0 < water < 250.0 else None
         fr.oil_temp = oil if oil and 1.0 < oil < 250.0 else None
@@ -3526,8 +3580,8 @@ class Voice:
         self.log(f"{who}: {text}")
         self._cancel.discard(text)
         if kind == "spot":
+            self.preempt.set()          # before the put: the voice thread clears it when it takes the call
             self.spot_q.put((text, kind, time.monotonic(), voice))
-            self.preempt.set()
             return
         self.busy_until = max(now, self.busy_until) + self.duration(text) + self.latency(text, voice) + GAP_AFTER_TALK
         if kind != "cue":
@@ -3789,7 +3843,8 @@ class Voice:
                 except Exception:
                     for pth in (mpath, vpath):
                         try:
-                            os.remove(pth)
+                            if not self._kokoro_ok(pth, os.path.basename(pth)):
+                                os.remove(pth)
                         except Exception:
                             pass
                     self._kokoro_retry = time.monotonic() + 60
@@ -4141,16 +4196,20 @@ class Voice:
                     while self.hold.is_set():
                         time.sleep(0.05)
                     self._item = item
-                    if self._speak(item[0], item[3]) is Voice.SPOT_FIRST:
+                    spot_first = self._speak(item[0], item[3]) is Voice.SPOT_FIRST
+                    self._item = None
+                    if spot_first:
                         resumes.insert(0, item)
                     else:
                         self._done_speaking()
                     continue
                 if item is None and deferred and not self.hold.is_set() and (
                         self.on_straight.is_set() or time.monotonic() - deferred[0][2] > 20):
-                    self._item = deferred.pop(0)
-                    if self._speak(self._item[0], self._item[3]) is Voice.SPOT_FIRST:
-                        resumes.insert(0, self._item)
+                    item = self._item = deferred.pop(0)
+                    spot_first = self._speak(item[0], item[3]) is Voice.SPOT_FIRST
+                    self._item = None
+                    if spot_first:
+                        resumes.insert(0, item)
                     else:
                         self._done_speaking()
                     continue
@@ -4175,6 +4234,7 @@ class Voice:
                     if time.monotonic() - created < 1.5 and not self.hold.is_set():
                         self._item = item
                         self._speak(text, vname)
+                        self._item = None
                     continue
                 if kind == "cue" and time.monotonic() - created > 1.0:
                     self._drop_cue(text, vname)
@@ -4186,8 +4246,10 @@ class Voice:
                     time.sleep(0.05)
                 self._item = item
                 if self._speak(text, vname) is Voice.SPOT_FIRST:
+                    self._item = None
                     resumes.insert(0, item)
                     continue
+                self._item = None
                 self._done_speaking()
 
 
@@ -4679,6 +4741,8 @@ class Controls:
                         with self._lock:
                             self._capture = None
                         base = None
+                        if hit:                 # still held: not a fresh press of whatever it's bound to now
+                            prev = {a: True for a, _ in BUTTON_ACTIONS}
                         try:
                             cb(hit)
                         except Exception as e:
@@ -4720,8 +4784,7 @@ class Controls:
 
 
 
-HALLUCINATIONS = {"", "you", "thank you", "thanks for watching", "bye", ".", "thank you.", "you.",
-                  "thanks.", "okay.", "so"}
+HALLUCINATIONS = {"", "you", "thank you", "thanks for watching", "bye", "thanks", "okay", "so"}
 WHISPER_PROMPT = ("Sim racing team radio. Turn, braking point, apex, throttle, lap time, delta, fuel, tyres, "
                   "understeer, oversteer, setup, race setup, pit window, box this lap, debrief, repeat, quiet, report, theoretical best.")
 STT_KEYWORDS = ["braking point", "apex", "trail braking", "understeer", "oversteer", "theoretical best",
@@ -6405,10 +6468,10 @@ STARTER_CARS = {
 _STARTER_CLASS_WORDS = (   # first match wins; a word matches at the start of a word in the car name
     ("f1", ("formula 1", "formula one", "f1 ", "sf2", "mp4", "fw4", "rb1", "red bull racing", "ferrari sf", "w1")),
     ("formula", ("formula", "f2 ", "f3 ", "f4 ", "fr2", "fr3", "regional", "indy", "ir18", "ir 18", "superformula",
-                 "tatuus", "open wheel", "single seater")),
+                 "tatuus", "open wheel", "single seater", "reynard")),
     ("proto", ("lmp", "lmh", "lmdh", "hypercar", "dpi", "prototype", "499p", "963", "9x8", "gr010", "v series",
                "oreca", "ligier js", "ginetta g60", "radical", "glickenhaus", "vanwall", "isotta", "bmw m hybrid",
-               "cadillac v", "acura arx", "a424", "sc63")),
+               "cadillac v", "acura arx", "a424", "sc63", "919", "valkyrie", "p217", "p320")),
     ("gt4", ("gt4",)),
     ("road", ("mx 5", "mx5", "miata", "gr86", "gt86", "brz", "civic", "golf", "road", "street", "abarth", "fiat 500",
               "clio", "polo", "kart", "tcr")),
@@ -6610,7 +6673,7 @@ def starter_grip(tid, game, car, cls):
     if tid not in data:
         return 1.0, None
     bench = benchmark_lap(game, car, cls, tid)
-    use_cls, target = (cls, bench[0]) if bench else ("gt3", (benchmark_lap(game, "", "gt3", tid) or (None,))[0])
+    use_cls, target = (cls, bench[0]) if bench else ("gt3", (benchmark_lap(game, car, "gt3", tid) or (None,))[0])
     if not target:
         return 1.0, bench
     key = (tid, use_cls, target)
@@ -6885,7 +6948,10 @@ def car_class(game, car):
     if game == "RaceRoom":
         return raceroom_class(car) or "gt3"
     n = _plain_name(car)
+    gt = any(f" {w}" in n for w in ("gt1", "gt2", "gt3", "gt4", "gte", "gtr", "gtlm"))
     for cls, words in _STARTER_CLASS_WORDS:
+        if cls == "f1" and gt:          # McLaren MP4-12C GT3, McLaren F1 GTR: GT cars, not Formula 1
+            continue
         if any(f" {w}" in n for w in words):
             return cls
     return "gt3"
@@ -7130,6 +7196,7 @@ class Coach:
         self.reset_session()
 
     def reset_session(self):
+        self._speak_analysis = False
         self.ref_source = None           # "own", "library" (the shared library) or "starter" (from the track shape)
         self._starter = None
         self._since_pit = 0
@@ -7202,7 +7269,12 @@ class Coach:
     _RE_SAFE_KEY = re.compile(r"[^A-Za-z0-9_.-]+")
 
     def _path(self):
-        return os.path.join(self.store_dir, self._RE_SAFE_KEY.sub("_", "__".join(self.key)) + ".json")
+        c = getattr(self, "_path_for", None)
+        if c is None or c[0] != (self.key, self.store_dir):
+            c = ((self.key, self.store_dir), ref_file_path(self.store_dir, self.key))
+            if os.path.exists(c[1]):             # settled once the file is there; until then, look each time
+                self._path_for = c
+        return c[1]
 
     def _adopt_raceroom_legacy(self):
         """Before 6.10 RaceRoom cars were saved as 'car <model id>'. Move such a reference (and its session history)
@@ -7233,11 +7305,32 @@ class Coach:
     def load(self):
         try:
             self._adopt_raceroom_legacy()
+            self._ref_keep, self._ref_locked = None, False
             try:
-                with open(self._path(), encoding="utf-8") as fh:
-                    d = json.load(fh)
+                for attempt in range(4):
+                    try:
+                        with open(self._path(), encoding="utf-8") as fh:
+                            d = json.load(fh)
+                        break
+                    except FileNotFoundError:
+                        raise
+                    except OSError as e:         # locked for a moment (backup, antivirus, sync): try again
+                        if attempt == 3:
+                            self._ref_locked = True
+                            self._ref_keep = self._path()
+                            self.log(f"Saved reference couldn't be opened ({e}); it will be kept, not overwritten.")
+                            return False
+                        time.sleep(0.15)
             except ValueError as e:              # torn or corrupt: keep it rather than overwrite it with a new lap
                 set_aside(self._path(), e, self.log)
+                return False
+            fkey = d.get("key") if isinstance(d, dict) else None
+            if isinstance(fkey, list) and fkey and \
+                    tuple(str(x).casefold() for x in fkey) != tuple(str(x).casefold() for x in self.key):
+                # two combinations whose names come out as the same file name: this lap is the other one's
+                self._ref_keep = self._path()
+                self.log(f"The saved lap in {os.path.basename(self._path())} is for {' · '.join(str(x) for x in fkey)}, "
+                         "so it isn't used here.")
                 return False
             prob = ref_problem(d, need_key=False)
             if prob:
@@ -7273,6 +7366,27 @@ class Coach:
         Starter laps are never saved: they're rebuilt from the track shape and replaced by the driver's own lap."""
         if self.ref_source == "starter" or self.ref is None:
             return
+        if getattr(self, "_ref_keep", None) == self._path():
+            # the file there couldn't be read, or is another combination's: move it out of the way first
+            kept = f"{self._path()}.kept-{time.strftime('%Y%m%d-%H%M%S')}"
+            if getattr(self, "_ref_locked", False):
+                # it was only locked at the start: if it reads now and is the driver's quicker lap, leave it be
+                try:
+                    with open(self._path(), encoding="utf-8") as fh:
+                        d = json.load(fh)
+                    if not ref_problem(d, need_key=False):
+                        if d.get("source") != "library" and d["best_time"] < (self.best_time or 0):
+                            return               # next session loads it again
+                        self._ref_keep = None    # slower (or a library lap): replaced as usual
+                except (OSError, ValueError):
+                    pass
+            try:
+                if os.path.exists(self._path()):
+                    os.replace(self._path(), kept)
+                    self.log(f"Kept the lap that was already saved there as {os.path.basename(kept)}.")
+                self._ref_keep = None
+            except OSError:
+                return                           # still locked: don't write over it
         data = {"key": list(self.key), "ref": self.ref, "best_time": self.best_time, "corners": list(self.corners),
                 "best_corner": dict(self.best_corner), "saved": time.strftime("%Y-%m-%d %H:%M"),
                 "provisional": bool(self.ref_provisional), "source": self.ref_source or "own"}
@@ -7574,16 +7688,30 @@ class Coach:
             with open(sp, encoding="utf-8") as fh:
                 d = json.load(fh)
         except FileNotFoundError:
+            self._sess_unread = None
             return []
         except ValueError as e:                 # torn or corrupt: keep it, don't overwrite the history
+            self._sess_unread = None
             set_aside(sp, e, self.log)
             return []
         except Exception:
+            self._sess_unread = sp              # there but not readable right now: don't write over it
             return []
+        self._sess_unread = None
         if not isinstance(d, list):
             set_aside(sp, "not a list of sessions", self.log)
             return []
-        return [x for x in d if isinstance(x, dict)]
+        out = []
+        for x in d:                             # a damaged or hand-edited entry is skipped, not fatal
+            b = x.get("best") if isinstance(x, dict) else None
+            if isinstance(b, bool) or not isinstance(b, (int, float)) or not 0 < b < float("inf"):
+                continue
+            if not isinstance(x.get("date"), str):
+                x["date"] = ""
+            if isinstance(x.get("laps"), bool) or not isinstance(x.get("laps"), int):
+                x["laps"] = 0
+            out.append(x)
+        return out
 
     def _session_entry(self, best_t, times, ref_t, clean):
         """One row of the progress history: best lap, laps, and how the session went against the target."""
@@ -7641,7 +7769,7 @@ class Coach:
             sess = self.past_sessions() + [self._session_entry(best_t, times, ref_t, clean)]
             try:
                 path = write_report(self, sess, existing_path=self._session_report_path)
-            except OSError as e:
+            except Exception as e:
                 self.log(f"Couldn't write the coach report: {e}")
                 return None
             self._session_report_path = path
@@ -7667,7 +7795,10 @@ class Coach:
                 sess.append(entry)
             try:
                 os.makedirs(self.store_dir, exist_ok=True)
-                write_file_atomic(self._sessions_path(), json.dumps(sess[-50:]))
+                if getattr(self, "_sess_unread", None) == self._sessions_path():
+                    self.log("Session history couldn't be read, so this session isn't added to it (nothing is overwritten).")
+                else:
+                    write_file_atomic(self._sessions_path(), json.dumps(sess[-50:]))
                 path = write_report(self, sess, existing_path=self._session_report_path)
             except Exception as e:             # never let a report problem stall the session (it's retried later)
                 self.log(f"Couldn't write the coach report: {e}")
@@ -7716,10 +7847,12 @@ class Coach:
                 return False
             self._ai_analysis_busy = True
             sid = self.session_id
+            data = self.analysis_data(sessions)     # now: the session may be over by the time the thread runs
+            old_path = self._session_report_path
 
         def work():
             try:
-                a, who = ai_session_analysis(self.cfg, self.analysis_data(sessions))
+                a, who = ai_session_analysis(self.cfg, data)
             except Exception as e:
                 self.log(f"AI session analysis unavailable ({openai_problem(e, ai_provider(self.cfg, 'report'))})")
                 a = None
@@ -7727,17 +7860,21 @@ class Coach:
                 with self.lock:
                     self._ai_analysis_busy = False
             if not a:
+                self._speak_analysis = False     # nothing to read out: don't carry the request to a later session
                 return
+            a.update(laps=n, who=who)
             with self.lock:
-                if sid != self.session_id:
+                if sid != self.session_id or self.key is None:     # ended, or Stop coaching was pressed
+                    # that session has ended: its report is on disk, so the analysis goes straight into the file
+                    if add_analysis_to_report(old_path, a):
+                        self.log(f"AI session analysis added to the last session's report ({who}).")
                     return
-                a.update(laps=n, who=who)
                 self.ai_analysis = a
                 path = self._session_report_path
                 try:
                     if path:
                         write_report(self, sessions, existing_path=path)
-                except OSError as e:
+                except Exception as e:
                     self.log(f"Couldn't add the AI analysis to the report: {e}")
                 if self._debrief_parts:
                     f_, parts = self._debrief_parts
@@ -7745,7 +7882,8 @@ class Coach:
             self.log(f"AI session analysis added to the report ({who}).")
             if path:
                 self.overlay.post(report_ready=path)
-            if speak:
+            if speak or getattr(self, "_speak_analysis", False):
+                self._speak_analysis = False
                 self._say_analysis(a)
         threading.Thread(target=work, daemon=True, name="ai-session-analysis").start()
         return True
@@ -7978,7 +8116,7 @@ class Coach:
             if not d:
                 return
             with self.lock:
-                if self.key != tuple(key) or self.ref_source in ("own", "library"):
+                if self.key != tuple(key) or self.ref_source in ("own", "library") or getattr(self, "_ref_keep", None):
                     return
                 dest = self._path()
             d["source"] = "library"
@@ -8084,6 +8222,12 @@ class Coach:
     def _start_new_session(self, f):
         self._rs = self._new_start_state()
         self.end_session()
+        if self.drill:                          # a practice drill doesn't carry into the next session
+            self.drill = None
+            self._set_focus(self.focus)
+        self.drills_done = []
+        self._sim_last_mid = None
+        self._speak_analysis = False
         self.history = []
         self.issue_counts.clear()
         self.last_issue.clear()
@@ -8203,6 +8347,9 @@ class Coach:
                 self._prev_pct = self._prev_cur = None
                 self.last_laps_done = f.laps_done
                 self._lap_ahead = False
+            if self.drill and f.session == "race":      # a practice drill doesn't carry into the race
+                self.drill = None
+                self._set_focus(self.focus)
             self.session = f.session
 
         straight = abs(f.steer) < 0.06 and f.brake < 0.05 and f.speed > 80
@@ -8248,6 +8395,8 @@ class Coach:
         flushed = False
         restarted_finished = (self.race_finished and f.session == "race" and f.laps_done == 0
                               and not f.race_over and (f.time_left is None or f.time_left > 0.0))
+        if f.laps_done == self.last_laps_done and f.cur_time > 5.0:
+            self._sim_last_mid = f.last_time        # the sim's "last lap" as it reads during this lap
         if (f.laps_done < self.last_laps_done and not behind_by_one) or restarted_finished:
             if self.race_finished or (self.history and f.session == "race" and f.laps_done == 0
                                       and self.last_laps_done >= 1):
@@ -8590,17 +8739,21 @@ class Coach:
                           ("Tyres", "Starting pressures", "+0.4 psi for a faster warm-up")]
             else:
                 cond_txt = "dry conditions"
-                if max_p and max_p > 28.5:
+                acc = sim_name == "ACC"             # the 27 psi window is ACC's; other cars and sims run elsewhere
+                if acc and max_p and max_p > 28.5:
                     tyre_call = "run medium-slick compound and bleed starting pressures down 0.6 PSI so they stabilise around 27.3 PSI hot"
                     items += [("Tyres", "Compound", "Medium slick"),
                               ("Tyres", "Starting pressures", "-0.6 psi, to settle around 27.3 psi hot")]
-                elif min_p and min_p < 25.8:
+                elif acc and min_p and min_p < 25.8:
                     tyre_call = "bump cold tyre pressures up 0.5 PSI so you hit the 27.0 to 27.5 PSI grip window on lap two"
                     items += [("Tyres", "Starting pressures", "+0.5 psi, for 27.0 to 27.5 psi hot by lap two")]
                 elif max_t and max_t > 102:
                     tyre_call = "open the brake ducts one click and drop rear cold pressures 0.4 PSI to control thermal degradation"
                     items += [("Brakes", "Brake ducts", "Open 1 click"),
                               ("Tyres", "Rear starting pressures", "-0.4 psi, to control the heat")]
+                elif not acc:
+                    tyre_call = "keep your tyre pressures and brake ducts as they are, the temperatures look right"
+                    items += [("Brakes", "Brake ducts", "Balanced")]
                 else:
                     tyre_call = "target 27.0 to 27.4 PSI hot on slicks with balanced brake ducts"
                     items += [("Tyres", "Hot pressures", "27.0 to 27.4 psi on slicks"),
@@ -8942,7 +9095,12 @@ class Coach:
         f = self.last_frame
         in_race = bool((f and f.session == "race") or self.session == "race")
         own = lap._t_hi
-        if own > 10 and (lap_time <= 10 or abs(lap_time - own) > 3.0):
+        # The sim's last-lap time can lag a moment behind its lap counter: then it's still exactly what it showed
+        # all through this lap (the lap before's). The lap's own clock is used instead, as when the two disagree
+        # by seconds.
+        mid = getattr(self, "_sim_last_mid", None)
+        stale = lap_time > 10 and mid is not None and abs(lap_time - mid) < 1e-4 and abs(lap_time - own) > 0.05
+        if own > 10 and (lap_time <= 10 or stale or abs(lap_time - own) > 3.0):
             lap_time = own
         wall_timed = False
         if lap_time <= 10:
@@ -9349,6 +9507,8 @@ class Coach:
                 self.say(report_speech, now, kind="urgent", force=True)
                 if have:
                     self._say_analysis(have)
+                elif self._ai_analysis_busy:
+                    self._speak_analysis = True     # still being written: said as soon as it arrives
             self.overlay.post(
                 focus=f"Debrief complete  ·  {n_laps} {u_sg if n_laps == 1 else u_pl} in report",
                 report_ready=path,
@@ -9435,6 +9595,7 @@ class Coach:
                 "race_start": getattr(self, "last_start", None),
                 "corners": corners,
                 "fuel_l": round(f.fuel, 1) if f else None,
+                "fuel_unit": fuel_unit(f.game) if f else None,
                 "tyre_core_temps_c": [round(x) for x in f.tyre_temps] if f and f.tyre_temps else None,
                 "track_length_m": self.track_len,
                 "lap_time_consistency_s": round(stdev([h["time"] for h in self.history[-6:] if not h.get("pit") and not h.get("invalid")] or [h["time"] for h in self.history[-6:]]), 3),
@@ -10279,8 +10440,8 @@ class Crew:
             return words
         old = S["plan"]
         if plan is None:
-            if old is not None and old[0] == "save" and f.fuel >= (togo + 0.5) * fpl:
-                S["plan"] = None
+            if old is not None and f.fuel >= (togo + 0.5) * fpl:
+                S["plan"] = None            # comfortably enough now: an old stop or save plan no longer applies
             return None
         if old is None:
             if plan[0] == "stop" or f.fuel < togo * fpl:
@@ -10292,6 +10453,9 @@ class Crew:
                 S["plan"] = plan
                 return "Fuel update, we're using more than planned. " + words
             return None
+        if plan[0] == "save":               # was a stop: now it only needs saving
+            S["plan"] = plan
+            return "Fuel update. " + words
         if plan[0] == "stop" and plan[2] < old[2]:
             S["plan"] = ("stop", min(old[1], plan[2]), plan[2])
             return f"Fuel update, we're using more than planned. Box by lap {plan[2]} at the latest."
@@ -10302,9 +10466,7 @@ class Crew:
             return None
         w = list(f.tyre_wear)
         if f.tyre_wear_frac:
-            if self.eng["wear_dir"] is None:
-                self.eng["wear_dir"] = "left" if sum(w) / 4 > 0.5 else "worn"
-            w = [(1 - x) * 100 if self.eng["wear_dir"] == "left" else x * 100 for x in w]
+            w = [(1 - x) * 100 for x in w]      # these sims give the fraction of tyre left
         return w
 
     def engineer(self, f, now, line):
@@ -10326,7 +10488,12 @@ class Crew:
                         self.say("engineer", self.fuel_need(f), now, False)
             elif fpl and not racing:
                 laps_fuel = f.fuel / fpl
-                for mark, text, urgent in ((1.15, "Box this lap or you'll run dry.", True),
+                left = togo
+                if (left is None and f.session == "race" and not f.race_laps and f.time_left is None
+                        and "last" in self.strat["said"]):
+                    left = 1.0              # timed race, clock run out: this is the last lap
+                for mark, text, urgent in () if (f.session == "race" and left is not None
+                                                 and laps_fuel >= left - 0.05) else ((1.15, "Box this lap or you'll run dry.", True),
                                            (2.0, "Two laps of fuel left. Box soon.", False),
                                            (3.0, "Fuel for three more laps.", False)):
                     if laps_fuel < mark and f"fuel{mark}{self.stint}" not in E["said"]:
@@ -11019,6 +11186,7 @@ def carry_goals(sessions, corners):
         for g in gs:
             try:
                 ci, apex, avg = int(g["ci"]), int(g["apex"]), float(g["avg"])
+                g["loss"] = float(g["loss"])
             except (KeyError, TypeError, ValueError):
                 continue
             if 0 <= ci < len(corners) and abs(int(corners[ci][1]) - apex) <= GOAL_APEX_TOL and avg > 0:
@@ -11150,7 +11318,7 @@ svg{{width:100%;height:auto;border:1px solid var(--line);border-radius:10px}} .b
 <div class="k"><span>Theoretical best</span><b>{fmt_time(tb).replace(' ', ':') if tb else '—'}</b></div>
 <div class="k"><span>Laps</span><b>{len(times)}</b></div>
 {pace_kpi}<div class="k"><span>Consistency{cons_note}</span><b>{f"±{cons['sd']:.2f}s" if cons else f"{stdev(ref_times):.2f}s"}</b></div></div>{verdict}
-{goals_html}<p><strong>Next focus:</strong> {focus}.</p>{analysis_html(getattr(coach, "ai_analysis", None))}{setup_sheet_html(sheet_with_measured_fuel(getattr(coach, "last_setup_sheet", None), measured_fpl, game))}{f'<p><strong>Pre-race setup (Strategist &amp; Coach):</strong> {html.escape(coach.last_setup_briefing["strategist"].replace("k p h", "km/h"))} {html.escape(coach.last_setup_briefing["coach"].replace("k p h", "km/h"))}</p>' if getattr(coach, "last_setup_briefing", None) else ''}
+{goals_html}<p><strong>Next focus:</strong> {focus}.</p>{_AI_MARK[0]}{analysis_html(getattr(coach, "ai_analysis", None))}{_AI_MARK[1]}{setup_sheet_html(sheet_with_measured_fuel(getattr(coach, "last_setup_sheet", None), measured_fpl, game))}{f'<p><strong>Pre-race setup (Strategist &amp; Coach):</strong> {html.escape(coach.last_setup_briefing["strategist"].replace("k p h", "km/h"))} {html.escape(coach.last_setup_briefing["coach"].replace("k p h", "km/h"))}</p>' if getattr(coach, "last_setup_briefing", None) else ''}
 {drills_html}<h2>Speed trace</h2><div class="legend"><span><i style="background:var(--acc)"></i>Best lap</span><span><i style="background:var(--acc2)"></i>Last lap</span></div>{svg}
 <h2>Turn by turn</h2><div class="wrap"><table><tr><th>Corner</th><th>Avg loss vs your best</th><th>Variation</th><th>Best min speed (km/h)</th><th>Lock-ups</th><th>Wheelspin</th><th>Most common issue</th></tr>{trows}</table></div>
 <h2>Laps</h2><div class="wrap"><table><tr><th>Lap</th><th>Time</th><th>Gap to best</th></tr>{lrows}</table></div>
@@ -11352,6 +11520,8 @@ def ai_provider(cfg, task=None):
 def ai_any_key(cfg):
     """True when at least one provider has a key (with fallback on, any key keeps the AI features working)."""
     if ai_key(cfg):
+        return True
+    if any(p in AI_PROVIDERS and ai_key(cfg, p) for p in ((cfg or {}).get("ai_tasks") or {}).values()):
         return True
     return bool(cfg.get("ai_fallback", True)) and any(ai_key(cfg, p) for p in AI_PROVIDERS)
 
@@ -11614,6 +11784,23 @@ def ai_session_analysis(cfg, data):
                                                                                            default=str)}],
                           max_tokens=900, timeout=45.0, task="report")
     return parse_analysis(raw), who
+
+
+_AI_MARK = ("<!--ai-analysis-->", "<!--/ai-analysis-->")
+
+
+def add_analysis_to_report(path, a):
+    """Put the AI analysis into a report that's already written (its session has ended). True when added."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            page = fh.read()
+        i, j = page.find(_AI_MARK[0]), page.find(_AI_MARK[1])
+        if i < 0 or j < i:
+            return False
+        write_file_atomic(path, page[:i + len(_AI_MARK[0])] + analysis_html(a) + page[j:])
+        return True
+    except (OSError, TypeError):
+        return False
 
 
 def analysis_html(a):
@@ -11903,9 +12090,20 @@ class CSPSetupLink:
             t.tick()
             r = cls._parse(t.read_res())
             if r is not None and r["ack"] == seq:
+                cls._clear_cmd(seq)
                 return {"flags": r["flags"],
                         "results": [(cmds[i][0], r["status"][i], r["before"][i], r["after"][i]) for i in range(len(cmds))]}
+        cls._clear_cmd(seq)
         return None
+
+    @classmethod
+    def _clear_cmd(cls, seq):
+        """Blank the command (version 0 is ignored by the helper). The helper starts fresh each time the game
+        loads, so a command left here would be applied again on the next launch (or late, after a timeout)."""
+        try:
+            cls.transport.write_cmd(struct.pack("<3i", 0, seq, 0))
+        except Exception:
+            pass
 
     @classmethod
     def fmt(cls, kind, x):
@@ -11959,24 +12157,32 @@ class SetupApplier:
             return "rear"
         return both_name
 
+    # "+2 clicks", "2 clicks", "1-2 clicks", "1 to 2 clicks" (a range reads as its first number, never as minus)
+    _RE_CLICKS = re.compile(r"(?<![\d.])([+-]?\d+)(?:\s*(?:to|-|–)\s*[+-]?\d+)?\s*(?:extra\s+)?click")
+
     @classmethod
     def parse_item(cls, area: str, setting: str, change: str) -> dict:
         a_low, s_low, c_low = (area or "").lower(), (setting or "").lower(), (change or "").lower()
         for w_str, d_str in cls._WORD_NUMS:
             c_low = re.sub(rf"\b{w_str}\b", d_str, c_low)
         text = f"{a_low} {s_low} {c_low}"
+        strategy = (a_low == "strategy" and "fuel" not in s_low) or s_low.strip() == "plan"
         if "per lap" in s_low or "use per lap" in s_low or ("per lap" in c_low and "fuel" in text):
             m = re.search(r"(\d+(?:\.\d+)?)", c_low)
             v = float(m.group(1)) if m else 2.4
             return {"key": "fuel_per_lap", "op": "set", "val": v, "badge": f"{v:.1f}/lap ✓"}
-        if a_low == "fuel" or "fuel" in s_low or ("fuel" in c_low and "save" not in c_low) or re.search(r"\b\d+(?:\.\d+)?\s*(?:litres?|liters?|kilos?)\b", c_low):
+        if not strategy and (a_low == "fuel" or "fuel" in s_low or ("fuel" in c_low and "save" not in c_low)) or not strategy and re.search(r"\b\d+(?:\.\d+)?\s*(?:litres?|liters?|kilos?)\b", c_low):
             if "reserve" in c_low and not re.search(r"\d+\s*(?:litre|liter|kilo|kg)", c_low):
                 return {"key": "fuel_load", "op": "delta", "val": 4.0, "badge": "+1.5 laps ✓"}
+            if re.search(r"\d\s*laps?\b", c_low) and not re.search(r"\d\s*(?:litres?|liters?|kilos?|kg|l\b)", c_low):
+                # "fuel for 22 laps": a lap count, not litres, so there's no amount to set
+                return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
             m = re.search(r"(\d+(?:\.\d+)?)\s*(?:litres?|liters?|kilos?|kg|l\b)", c_low) or re.search(r"(\d+(?:\.\d+)?)", c_low)
             v = float(m.group(1)) if m else 20.0
             u = "kg" if ("kilo" in c_low or "kg" in c_low) else "L"
             return {"key": "fuel_load", "op": "set", "val": v, "badge": f"{v:g} {u} ✓"}
-        if a_low == "strategy" or "plan" in s_low or "stop" in s_low or re.search(r"\b(?:no|\d+)[- ]stop\b", c_low):
+        if strategy or "plan" in s_low or (re.search(r"\bstops?\b", s_low) and "bump" not in s_low) \
+                or re.search(r"\b(?:no|\d+)[- ]stop\b", c_low):
             if "no stop" in c_low or "no-stop" in c_low or "no refuel" in c_low or "0-stop" in c_low:
                 return {"key": "pit_stops", "op": "set", "val": 0, "badge": "0 stops ✓"}
             m = re.search(r"(\d+)[- ]stop", c_low)
@@ -11995,7 +12201,14 @@ class SetupApplier:
             return {"key": "tyre_compound", "op": "set", "val": "slick", "badge": "Slicks ✓"}
         if "pressure" in text or "psi" in c_low:
             scope = cls._scope(s_low, c_low, both_name="all")
-            m_d = re.search(r"([+-]\s*\d+(?:\.\d+)?)\s*psi", c_low)
+            m_rng = re.search(r"(\d{2}(?:\.\d+)?)\s*(?:to|-|–)\s*(\d{2}(?:\.\d+)?)\s*psi", c_low)
+            m_d = re.search(r"(?<![\d.])([+-]\s*\d+(?:\.\d+)?)\s*psi", c_low)
+            if m_rng and m_d and m_rng.start() <= m_d.start() < m_rng.end():
+                m_d = None                          # the "-27.5" inside "26.5-27.5 psi" is the range, not a change
+            if re.search(r"\bhot\b", f"{s_low} {c_low}") and not m_d \
+                    and not re.search(r"\b(?:up|raise|add|bump|down|drop|bleed|lower)\b", c_low):
+                # a hot (on-track) target can't be set in the garage, where pressures are cold: a note, not a change
+                return {"key": "custom", "op": "set", "val": change, "badge": "Target ✓"}
             if m_d:
                 d = float(m_d.group(1).replace(" ", ""))
                 return {"key": f"press_{scope}", "op": "delta", "val": d, "badge": f"{d:+.1f} PSI ✓"}
@@ -12007,7 +12220,6 @@ class SetupApplier:
             if m_dn:
                 d = -float(m_dn.group(1))
                 return {"key": f"press_{scope}", "op": "delta", "val": d, "badge": f"{d:+.1f} PSI ✓"}
-            m_rng = re.search(r"(\d{2}(?:\.\d+)?)\s*(?:to|-|–)\s*(\d{2}(?:\.\d+)?)\s*psi", c_low)
             if m_rng:
                 v = round((float(m_rng.group(1)) + float(m_rng.group(2))) / 2.0, 1)
                 return {"key": f"press_{scope}", "op": "set", "val": v, "badge": f"{v:.1f} PSI ✓"}
@@ -12015,7 +12227,7 @@ class SetupApplier:
             v = float(m_one.group(1)) if m_one else 27.2
             return {"key": f"press_{scope}", "op": "set", "val": v, "badge": f"{v:.1f} PSI ✓"}
         if "duct" in text:
-            m = re.search(r"([+-]?\d+)\s*click", c_low)
+            m = cls._RE_CLICKS.search(c_low)
             d = int(m.group(1)) if m else (1 if "open" in c_low else (-1 if "close" in c_low else 0))
             if "close" in c_low and d > 0:
                 d = -d
@@ -12023,7 +12235,11 @@ class SetupApplier:
         if "bias" in text or a_low == "brakes":
             m = re.search(r"([+-]?\s*\d+(?:\.\d+)?)\s*(?:%|percent)", c_low) or re.search(r"([+-]?\d+(?:\.\d+)?)", c_low)
             v = float(m.group(1).replace(" ", "")) if m else 0.5
-            if "rear" in c_low:
+            lead = c_low.split("(")[0]          # the reason in brackets ("the rears are locking") isn't the direction
+            fwd, back = "forward" in lead or "front" in lead, "rear" in lead
+            if fwd != back:
+                d = abs(v) if fwd else -abs(v)
+            elif "rear" in c_low:
                 d = -abs(v)
             elif "forward" in c_low or "front" in c_low:
                 d = abs(v)
@@ -12033,7 +12249,7 @@ class SetupApplier:
                 return {"key": "brake_bias_pct", "op": "delta", "val": d, "badge": f"Bias {d:+.1f}% ✓"}
             return {"key": "brake_bias_pct", "op": "set", "val": abs(d), "badge": f"Bias {abs(d):.1f}% ✓"}
         if a_low == "aero" or "wing" in text or "downforce" in text or "splitter" in text:
-            m = re.search(r"([+-]?\d+)(?:\s*to\s*[+-]?\d+)?\s*(?:extra\s+)?click", c_low)
+            m = cls._RE_CLICKS.search(c_low)
             if m:
                 d = int(m.group(1))
                 if ("trim" in c_low or "lower" in c_low or "less" in c_low or "drop" in c_low) and d > 0:
@@ -12045,19 +12261,21 @@ class SetupApplier:
             else:
                 d = 0
             return {"key": "rear_wing", "op": "delta", "val": d, "badge": f"Wing {d:+d} ✓" if d else "Wing base ✓"}
+        if "bump stop" in text or "bumpstop" in text or "packer" in text:
+            return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # no bump-stop control
         if "rake" in text or "ride height" in text:
             m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*(?:mm|millimetre)", c_low)
             d = float(m.group(1)) if m else (-1.0 if ("lower" in c_low or "less" in c_low) else 1.0)
             return {"key": "rake_mm", "op": "delta", "val": d, "badge": f"Rake {d:+.0f}mm ✓"}
         if "damper" in text or "bump" in s_low or "rebound" in s_low:
             scope = cls._scope(s_low, c_low, both_name="both")
-            m = re.search(r"([+-]?\d+)\s*click", c_low)
+            m = cls._RE_CLICKS.search(c_low)
             n = abs(int(m.group(1))) if m else 1
             d = -n if "soft" in c_low else (n if ("stiff" in c_low or "firm" in c_low) else n)
             return {"key": f"dampers_{scope}", "op": "delta", "val": d, "badge": f"Damp {d:+d} ✓"}
         if "anti-roll" in text or "arb" in text or a_low == "suspension":
             scope = cls._scope(s_low, c_low, both_name="both")
-            m = re.search(r"([+-]?\d+)\s*click", c_low)
+            m = cls._RE_CLICKS.search(c_low)
             n = abs(int(m.group(1))) if m else 1
             d = -n if "soft" in c_low else (n if "stiff" in c_low else -n)
             return {"key": f"arb_{scope}", "op": "delta", "val": d, "badge": f"ARB {d:+d} ✓"}
@@ -12074,12 +12292,12 @@ class SetupApplier:
             else:
                 d = 0
             return {"key": "diff_preload", "op": "delta", "val": d, "badge": f"Diff {d:+d} ✓" if d else "Diff prog ✓"}
-        if a_low == "electronics" or "tc" in text or "abs" in text or "traction" in text:
-            m = re.search(r"([+-]?\d+)\s*click", c_low) or re.search(r"([+-]?\d+)", c_low)
+        if a_low == "electronics" or re.search(r"\b(?:tc|abs)\b", text) or "traction" in text:
+            m = cls._RE_CLICKS.search(c_low) or re.search(r"(?<![\d.])([+-]?\d+)", c_low)
             n = int(m.group(1)) if m else 1
             d = -abs(n) if ("down" in c_low or "lower" in c_low or "off" in c_low) else (abs(n) if ("up" in c_low or "raise" in c_low) else n)
-            has_tc = "tc" in s_low or "traction" in s_low or "both" in c_low or "tc" in c_low
-            has_abs = "abs" in s_low or "both" in c_low or "abs" in c_low
+            has_tc = bool(re.search(r"\btc\b", f"{s_low} {c_low}")) or "traction" in s_low or "both" in c_low
+            has_abs = bool(re.search(r"\babs\b", f"{s_low} {c_low}")) or "both" in c_low
             k = "tc_abs" if (has_tc and has_abs) else ("abs" if has_abs else "tc")
             return {"key": k, "op": "delta", "val": d, "badge": f"{k.upper().replace('_', '/')} {d:+d} ✓"}
         return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}
@@ -12315,6 +12533,8 @@ class SetupApplier:
         what really changed. Returns {"ok", "lines", "changed", "refused", "unticked", "status"}."""
         items = sheet.get("items") or []
         live = sheet.setdefault("live", {})
+        for idx in [i for i in live if i not in want and not any(st in (1, 5) for _k, st, _b, _a in live[i])]:
+            live.pop(idx)       # unticked and nothing was changed for it: forget it, so ticking it again asks the car
         cmds, owners = [], []
         for idx in sorted((i for i in list(live) if i not in want), reverse=True):     # revert: back to before
             for kind, st, before, _after in live[idx]:
@@ -12342,9 +12562,11 @@ class SetupApplier:
             flags = r["flags"]
         per_item, lines, refused = {}, [], []
         satisfied, already = set(), []
+        stuck = {}
         for (what, idx), (_k, op, _v), (kind, st, before, after) in zip(owners, cmds, results):
             if what == "revert":
-                live.pop(idx, None)
+                if st not in (1, 2, 3, 5):         # the game didn't take it back: the change is still on the car
+                    stuck.setdefault(idx, set()).add(20 if kind == 19 else kind)
                 continue
             per_item.setdefault(idx, []).append((kind, st, before, after))
             label = CSPSetupLink.LABELS.get(kind, "Setting")
@@ -12357,6 +12579,13 @@ class SetupApplier:
             else:
                 why = "no room (at its limit, or less than one step)" if st == 3 else cls._LIVE_WHY.get(st, "not changed")
                 refused.append(f"{label}: {why}")
+        for idx in {i for (what, i) in owners if what == "revert"}:
+            kinds = stuck.get(idx)
+            if not kinds:
+                live.pop(idx, None)
+                continue
+            live[idx] = [e for e in live.get(idx, []) if (20 if e[0] == 19 else e[0]) in kinds and e[1] in (1, 5)]
+            refused.append(f"{items[idx][1] if idx < len(items) else 'Setting'}: not reverted, the game didn't take it")
         unticked = set()
         for idx, res in per_item.items():
             if any(st in (1, 5) for _k, st, _b, _a in res) or idx in satisfied:
@@ -12376,7 +12605,8 @@ class SetupApplier:
                 status += ". Setup changes go in while you're in the pits (or anywhere in single-player practice)"
         if log and status:
             log(f"Setup sheet: {status}")
-        return {"ok": True, "lines": lines, "changed": changed, "refused": refused, "unticked": unticked, "status": status}
+        return {"ok": True, "lines": lines, "changed": changed, "refused": refused, "unticked": unticked,
+                "reticked": set(stuck), "status": status}
 
     @classmethod
     def sync(cls, sheet: dict, coach=None, log=file_log, last_idx: Optional[int] = None) -> dict:
@@ -12419,8 +12649,9 @@ class SetupApplier:
         live_res = None
         if sim == "AC":
             live_res = cls._live_sync(sheet, set(applied), log=None)
-            if live_res["unticked"]:
+            if live_res["unticked"] or live_res.get("reticked"):
                 applied -= live_res["unticked"]
+                applied |= live_res.get("reticked") or set()
                 sheet["applied"] = applied
                 st, badges = cls.compute_state(sheet)
                 sheet["applied_state"] = st
@@ -12518,7 +12749,7 @@ class Conversation:
     _RE_REPEAT = re.compile(r"\b(repeat|say (that|it) again|what was that|come again)\b")
     _RE_QUIET = re.compile(r"^(please )?(be quiet|go quiet|quiet( please)?|shut up|stop talking|radio silence|mute( coach)?)$")
     _RE_CHATTY = re.compile(r"\b(talk more|more feedback|more coaching|be chatty)\b")
-    _RE_NORMAL = re.compile(r"\b(talk less|less feedback|normal coaching|unmute|radio on|back on)\b")
+    _RE_NORMAL = re.compile(r"\b(talk less|less feedback|normal coaching|unmute|radio on|(?:radio|coach|coaching|feedback|talking|talk) back on|come back on)\b|^(?:please )?(?:turn (?:yourself )?)?back on(?: please)?$")
     _RE_LAST_LAP = re.compile(r"\b(last lap|lap time)\b")
     _RE_BEST_LAP = re.compile(r"\bbest (lap|time)\b")
     _RE_CAPTURE = re.compile(
@@ -12536,6 +12767,8 @@ class Conversation:
                                r"(,? please|,? now)?$")
     _RE_BRAKE_TONES = re.compile(r"\b(brake|braking) (markers|callouts|tones|beeps)\b")
     _RE_OFF = re.compile(r"\b(off|stop|no)\b")
+    _RE_TONES_ON = re.compile(r"\b(on|focus|back|again|please|turn|enable|give me|want|start|activate|use|need (?:the|my)|now|yes)\b"
+                              r"|^(?:coach,? )?(?:(?:the|my) )?(?:brake|braking) \w+$")
     _RE_ALL = re.compile(r"\b(all|every)\b")
     _RE_SPLITS = re.compile(r"\b(split|sector) (deltas?|times|callouts)\b")
     _RE_QUESTION = re.compile(r"^(?!(?:what|how) about\b)(?!(?:will|would|can|could) you\b)"
@@ -12565,6 +12798,7 @@ class Conversation:
                            r"(race |car |written )?setup)\b")
     _RE_SHEET_CLOSE = re.compile(r"\b(close|hide|dismiss|get rid of)( the| my)? (race |written )?setup( sheet)?\b")
     _RE_SETUP_APPLY = re.compile(r"\b(apply|load|set|put on)( all)?( the| my| this)? (race |pre[- ]?race |car |written )?setup( sheet)?\b")
+    _RE_NEGATED = re.compile(r"\b(don'?t|do not|not|never|no need)\b")
     _RE_SETUP = re.compile(r"\b((optimal|race|pre[- ]?race|car|suggest( a)?) setup|setup (advice|for the race|recommendation|suggestion)|what setup)\b")
 
     def _clean_best(self):
@@ -12627,7 +12861,7 @@ class Conversation:
         if self._RE_SHEET_CLOSE.search(t):
             self.overlay.post(setup_close=True)
             return "Setup sheet closed."
-        if self._RE_SETUP_APPLY.search(t):
+        if self._RE_SETUP_APPLY.search(t) and not self._RE_QUESTION.search(t) and not self._RE_NEGATED.search(t):
             if not c.last_setup_sheet:
                 c.collaborate_race_setup(c.last_frame, time.monotonic(), speak=False, use_openai=False, show=False)
             if c.last_setup_sheet:
@@ -12762,6 +12996,8 @@ class Conversation:
                 self.cfg["brake_callouts"] = "all"
                 self.overlay.post(tones="all")
                 return "Copy, braking tones on every corner."
+            if not self._RE_TONES_ON.search(t):
+                return None                 # just mentioned ("I keep missing the brake markers"): not a command
             self.cfg["brake_callouts"] = "focus"
             self.overlay.post(tones="focus")
             return "Copy, braking tones on your focus corners."
@@ -12833,7 +13069,7 @@ class Conversation:
         for _w, p_key, p_desc, p_named, p_to in self._PERSONAS:
             # "<style> coach / style / mode / personality", or "switch / change / set ... to <style>" with one of those
             # words: a question that just mentions a word ("coach, how was my exit?") never changes the coach.
-            if p_named.search(t) or (self._RE_PERSONA_SWITCH.search(t) and self._RE_PERSONA_WORD.search(t) and p_to.search(t)):
+            if (p_named.search(t) and not question) or (self._RE_PERSONA_SWITCH.search(t) and self._RE_PERSONA_WORD.search(t) and p_to.search(t)):
                 self.cfg["coach_personality"] = p_key
                 self.overlay.post(persona=p_key)
                 return f"Copy, coach personality set to {p_desc}."
@@ -13923,8 +14159,7 @@ class SetupSheetWindow:
         res = SetupApplier.toggle_item(self.sheet, idx, enabled=done)
         if res.get("live") is not None:            # Assetto Corsa: the tick shows what really changed on the car
             self._last_status = res.get("status") or ("Reverted on the car" if not done else "")
-            if done and idx not in res.get("applied", ()):
-                var.set(False)
+            var.set(idx in res.get("applied", ()))      # a change or a revert the game refused shows as it is
         else:
             what = "; ".join(f"{lbl} {b} → {a}" for lbl, b, a in changes[:2])
             self._last_status = (("Applied: " if done else "Reverted: ") + what) if what else res.get("status", "")
@@ -14169,6 +14404,14 @@ def sync_library_tracks(seen, track_dir=None, timeout=8.0, api=None, log=print):
             continue
         try:
             raw = _library_get(it["url"], timeout, limit=200_000)
+        except Exception as e:
+            if isinstance(e, ValueError):       # too big: not a network hiccup
+                log(f"Library track {name} not used: {e}")
+                seen[name] = it["sha"]
+            else:
+                log(f"Library track {name} not downloaded (will try again): {e}")
+            continue
+        try:
             d = json.loads(raw.decode("utf-8"))
             prob = track_file_problem(d)
             if prob or d["id"] + ".json" != name:
@@ -14201,16 +14444,20 @@ def sync_library(coach, seen, store_dir=None, timeout=8.0, api=None, log=print):
     in_library = {it["name"] for it in listing}
     for name in [n for n in seen if n not in in_library]:
         # taken out of the library (e.g. a bad lap): drop the downloaded copy too, unless it's being driven
-        del seen[name]
         dest = os.path.join(store, name)
         try:
             with open(dest, encoding="utf-8") as fh:
                 d = json.load(fh)
-            if d.get("source") == "library" and (coach is None or coach.key != tuple(d.get("key") or ())):
+            if d.get("source") == "library":
+                if coach is not None and coach.key == tuple(d.get("key") or ()):
+                    continue                    # being driven: leave it for now, the next sync tries again
                 os.remove(dest)
                 log(f"Library lap removed (no longer in the library): {name}")
-        except Exception:
+        except FileNotFoundError:
             pass
+        except Exception:
+            continue                            # couldn't read or remove it this time: try again next sync
+        del seen[name]
     for it in listing:
         name = it["name"]
         if seen.get(name) == it["sha"] or not it["url"] or it["size"] > 3_000_000:
@@ -14227,7 +14474,16 @@ def sync_library(coach, seen, store_dir=None, timeout=8.0, api=None, log=print):
             seen[name] = it["sha"]          # the driver's own lap for this combination: never replaced
             continue
         try:
-            d = _checked_library_lap(_library_get(it["url"], timeout), name)
+            raw = _library_get(it["url"], timeout)
+        except Exception as e:
+            if isinstance(e, ValueError):       # too big: not a network hiccup
+                log(f"Library lap {name} not used: {e}")
+                seen[name] = it["sha"]
+            else:
+                log(f"Library lap {name} not downloaded (will try again): {e}")
+            continue
+        try:
+            d = _checked_library_lap(raw, name)
         except Exception as e:
             log(f"Library lap {name} not used: {e}")
             seen[name] = it["sha"]
@@ -14376,6 +14632,10 @@ def share_laps(best_dir, names, token, log=print):
             d = json.loads(data.decode("utf-8"))
             k = d["key"]
             title = f"Best lap: {k[0]} · {k[1]} · {k[2]} · {fmt_time(d.get('best_time') or 0)}"
+        except Exception as e:
+            errors.append((name, f"{type(e).__name__}: {e}", -1))      # the file itself is unusable
+            continue
+        try:
             kind, url = upload_library_lap(token, name, data, title, log=log)
             results[name] = {"sha": git_blob_sha(data), "status": kind, "url": url, "time": d.get("best_time"),
                              "when": time.strftime("%Y-%m-%d %H:%M")}
@@ -14715,8 +14975,11 @@ class SecondScreen:
                 self.end_headers()
                 self.wfile.write(body)
 
+        class Server(ThreadingHTTPServer):
+            allow_reuse_address = sys.platform != "win32"
+
         try:
-            httpd = ThreadingHTTPServer((host, int(port)), H)
+            httpd = Server((host, int(port)), H)
         except OSError as e:
             self.log(f"Phone screen couldn't start on port {port}: {e}")
             return False
@@ -14775,6 +15038,8 @@ class App:
         self.conv = Conversation(cfg, self.coach, self.voice, self, log=self.log)
         self.voice.events = self.post
         self.talk_pref = int(cfg.get("talk_level", 1))
+        if self.talk_pref == 0 and cfg.get("talk_pref") in (1, 2):
+            self.talk_pref = cfg["talk_pref"]       # was muted when it closed: this is the level to come back to
         self._rc = {"release": None, "await_voice": False}
         self.controls.on("repeat", self._btn_repeat)
         self.controls.on("mute", self._btn_mute)
@@ -15726,7 +15991,7 @@ class App:
         self.vars["driver_name"] = tk.StringVar(value=self.cfg.get("driver_name", ""))
         row(g, 0, "Your name", ttk.Entry(g, textvariable=self.vars["driver_name"], width=30))
         vnames = _VOICE_NAMES
-        self.vars["voice"] = tk.StringVar(value=_LABEL_BY_VOICE.get(self.cfg.get("voice"), vnames[0]))
+        self.vars["voice"] = tk.StringVar(value=_LABEL_BY_VOICE.get(self.cfg.get("voice"), self.cfg.get("voice") or vnames[0]))
         row(g, 1, "Coach voice", self._combo(g, self.vars["voice"], vnames))
         self.vars["speech_rate"] = tk.IntVar(value=int(self.cfg.get("speech_rate", 8)))
         row(g, 2, "Speaking speed", ttk.Scale(g, from_=-20, to=40, variable=self.vars["speech_rate"], length=200),
@@ -15834,7 +16099,7 @@ class App:
         ttk.Label(c, text="Coaching", style="Sec.TLabel").pack(anchor="w", pady=(0, 6))
         cg = grid_rows(c)
         lv = ttk.Frame(cg, style="Card.TFrame")
-        self.vars["talk_level"] = tk.IntVar(value=self.cfg.get("talk_level", 1))
+        self.vars["talk_level"] = tk.IntVar(value=self.talk_pref)
         for val, txt in ((0, "Quiet"), (1, "Normal"), (2, "Chatty")):
             ttk.Radiobutton(lv, text=txt, value=val, variable=self.vars["talk_level"]).pack(side="left", padx=(0, 10))
         row(cg, 0, "How much it talks", lv)
@@ -15918,7 +16183,7 @@ class App:
             self.vars[f"{role}_on"] = tk.BooleanVar(value=bool(self.cfg.get(f"{role}_on", True)))
             ttk.Checkbutton(crg, text=label, variable=self.vars[f"{role}_on"]).grid(row=r_, column=0, sticky="w", pady=4)
             cur = self.cfg.get(f"{role}_voice") or default_voice
-            self.vars[f"{role}_voice"] = tk.StringVar(value=_LABEL_BY_VOICE.get(cur, vnames[0]))
+            self.vars[f"{role}_voice"] = tk.StringVar(value=_LABEL_BY_VOICE.get(cur, cur))
             self._combo(crg, self.vars[f"{role}_voice"], vnames).grid(row=r_, column=1, sticky="w", padx=(14, 0), pady=4)
         for r_, (label, key, opts, default) in enumerate((("Lap reports", "crew_updates", CREW_UPDATES, DEFAULT_CONFIG["crew_updates"]),
                                                           ("Chatter", "crew_chatter", CREW_CHATTER, "normal"),
@@ -16128,9 +16393,10 @@ class App:
             self._sharing = True
             self.log(f"Sharing {len(names)} new best lap{'s' if len(names) != 1 else ''} to the library automatically.")
             results, errors = share_laps(BEST_DIR, names, token, log=self.log)
-            # a lap that failed for a reason other than sign-in isn't retried every ten minutes
+            # a lap GitHub (or the file itself) says no to isn't retried every ten minutes
             for name, msg, st in errors:
-                if st != 401 and name not in results:
+                # ...but being offline, rate-limited or a GitHub hiccup is: only a definite "no" is remembered
+                if st in (-1, 400, 404, 409, 422) and name not in results:
                     try:
                         with open(os.path.join(BEST_DIR, name), "rb") as fh:
                             results[name] = {"sha": git_blob_sha(fh.read()), "status": "refused", "url": msg,
@@ -16211,7 +16477,8 @@ class App:
 
         def close():
             state["cancel"] = True
-            self._gh_dialog = None
+            if self._gh_dialog is dlg:
+                self._gh_dialog = None
             try:
                 dlg.destroy()
             except Exception:
@@ -16440,8 +16707,16 @@ class App:
         dest = filedialog.asksaveasfilename(defaultextension=".json", initialfile=f"SimCoach_{sel[0]}",
                                             filetypes=[("SimCoach reference", "*.json")])
         if dest:
-            shutil.copyfile(os.path.join(REF_DIR, sel[0]), dest)
+            try:
+                shutil.copyfile(os.path.join(REF_DIR, sel[0]), dest)
+            except OSError as e:
+                from tkinter import messagebox
+                messagebox.showerror("Export failed", f"Couldn't export that lap:\n{e}", parent=self.root)
+                self.load_refs()
+                return
             self.log(f"Exported reference to {dest}")
+            if len(sel) > 1 and hasattr(self, "share_lbl"):
+                self.share_lbl.configure(text="Exported the first selected lap. Laps are exported one at a time.")
 
     def import_ref(self):
         from tkinter import filedialog, messagebox
@@ -16457,8 +16732,7 @@ class App:
         if prob:
             messagebox.showerror("SimCoach", f"That file isn't a usable SimCoach reference export: {prob}.")
             return
-        name = re.sub(r"[^A-Za-z0-9_.-]+", "_", "__".join(d["key"])) + ".json"
-        dest = os.path.join(REF_DIR, name)
+        dest = ref_file_path(REF_DIR, [str(x) for x in d["key"]])
         if os.path.exists(dest) and not messagebox.askyesno("SimCoach", "Replace your existing reference for this "
                                                                         "sim, track and car?"):
             return
@@ -16650,6 +16924,8 @@ class App:
         elif not on and self.simhub is not None:
             self.simhub.stop()
             self.simhub = None
+            if getattr(self, "listener", None) is not None:
+                self.listener.gui_ptt.clear()    # a talk button held on the dashboard can't be released any more
 
     def _simhub_cmd(self, action, arg=None):
         """A dashboard or SimHub-mapped button (link thread): handled on the window's thread in _pump."""
@@ -16796,8 +17072,10 @@ class App:
 
     def sync_library(self, manual=False):
         if getattr(self, "_syncing", False):
+            self._sync_manual = self._sync_manual or manual     # the check already running answers the button
             return
         self._syncing = True
+        self._sync_manual = manual
 
         def work():
             try:
@@ -16823,13 +17101,13 @@ class App:
                 if tracks:
                     parts.append(f"starter laps for {len(tracks)} more track{'s' if len(tracks) != 1 else ''}")
                 msg = ("Library: " + "; ".join(parts) + "." if parts else
-                       "Library: you have everything in it." if manual else "")
+                       "Library: you have everything in it." if self._sync_manual else "")
                 for k in added + updated:
                     self.log(f"Library lap {'updated' if k in updated else 'added'}: {k[0]} · {k[1]} · {k[2]}")
                 self.post(library_sync=msg)
             except Exception as e:
                 file_log(f"Library sync failed: {type(e).__name__}: {e}")
-                self.post(library_sync="Couldn't reach the SimCoach library." if manual else "")
+                self.post(library_sync="Couldn't reach the SimCoach library." if self._sync_manual else "")
             finally:
                 self._syncing = False
         threading.Thread(target=work, daemon=True, name="library-sync").start()
@@ -16838,6 +17116,7 @@ class App:
         if self.update_info:
             self.cfg["update_skip"] = self.update_info["tag"]
             save_config(self.cfg)
+        self._update_cancel = True               # a download in progress doesn't go on to start the installer
         bar, self.update_bar = getattr(self, "update_bar", None), None
         if bar is not None:
             bar.destroy()
@@ -16853,6 +17132,7 @@ class App:
                 pass
             return
         self._updating = True
+        self._update_cancel = False
         self.update_btn.configure(state="disabled")
         dest = os.path.join(tempfile.gettempdir(), f"SimCoach-Setup-{_RE_SAFE_REPORT.sub('_', info['tag'])}.exe")
 
@@ -16860,6 +17140,8 @@ class App:
             try:
                 download_installer(info["installer_url"], dest, info["installer_sha256"],
                                    progress=lambda got, total: self.post(update_progress=(got, total)))
+                if self._update_cancel:          # "Not now" was pressed while it downloaded
+                    return
                 self.post(update_progress="run")
                 import subprocess
                 subprocess.Popen([dest], close_fds=True)
@@ -16919,6 +17201,8 @@ class App:
         def close():
             self._phone_dlg = None
             dlg.destroy()
+
+        dlg._refresh = lambda: show()
 
         def set_on(on):
             self.cfg["second_screen"] = bool(on)
@@ -17006,6 +17290,12 @@ class App:
             self.screen.start(self.cfg.get("second_screen_port", 8765))
         else:
             self.screen.stop()
+        refresh = getattr(getattr(self, "_phone_dlg", None), "_refresh", None)
+        if refresh is not None:                  # the Phone screen window is open: show the new state there too
+            try:
+                refresh()
+            except Exception:
+                pass
         if hasattr(self, "screen_lbl"):
             self.screen_lbl.configure(text=(f"Open {self.screen.url()} on your phone (same Wi-Fi)"
                                             if self.screen.running() else ""))
@@ -17015,13 +17305,16 @@ class App:
 
     def _btn_mute(self):
         muted = self.cfg.get("talk_level", 1) != 0
-        self.cfg["talk_level"] = 0 if muted else max(1, self.talk_pref)
-        self.post(mute=muted)
+        back = max(1, self.talk_pref)
+        self.cfg["talk_level"] = 0 if muted else back
+        self.post(mute=muted) if muted else self.post(mute=False, talk=back)
         self.voice.say("Coach muted. Answers only." if muted else "Coach back on.", time.monotonic(), "urgent")
 
     def _btn_tones(self):
         on = self.cfg.get("brake_callouts", "focus") != "off"
-        self.cfg["brake_callouts"] = "off" if on else "focus"
+        if on:
+            self._tones_pref = self.cfg["brake_callouts"]
+        self.cfg["brake_callouts"] = "off" if on else ("all" if getattr(self, "_tones_pref", "") == "all" else "focus")
         self.post(tones=self.cfg["brake_callouts"])
         self.voice.say("Braking tones off." if on else "Braking tones on.", time.monotonic(), "urgent")
 
@@ -17117,11 +17410,13 @@ class App:
         self.coach.clear_delta()
         if self.coach.crew is not None:
             self.coach.crew.key = None
-        if path:
+        if path and path != getattr(self, "_report_logged", None):
+            self._report_logged = path
             self.log(f"Report saved: {path}")
             self.load_reports()
             self.load_refs()
         self.running = False
+        self.head_lbl.configure(text="Press Start coaching, then go on track in any supported sim.")
         self.start_btn.configure(text="Start coaching", style="Accent.TButton")
         self._set_status("Not running", C["mut"])
 
@@ -17149,6 +17444,9 @@ class App:
 
     def test_crew(self):
         """One line from each crew member in their own voice (uses the voices picked in Settings)."""
+        if time.monotonic() < getattr(self, "_test_crew_until", 0.0):
+            return                               # one at a time: repeated clicks used to queue it several times
+        self._test_crew_until = time.monotonic() + 5.0
         self.save_settings(quiet=True)
         lines = {"engineer": "Engineer on the radio. I'll keep you posted on fuel, tyres and damage.",
                  "strategist": "Strategist here. Positions, gaps and the plan, every lap.",
@@ -17199,7 +17497,12 @@ class App:
             b.configure(text="Listening..." if down else "Hold to talk")
 
     def _mute_changed(self):
-        self.cfg["talk_level"] = 0 if self.mute_var.get() else max(1, self.talk_pref)
+        if self.mute_var.get():
+            self.cfg["talk_level"], self.cfg["talk_pref"] = 0, self.talk_pref
+        else:
+            self.talk_pref = max(1, self.talk_pref)
+            self.cfg["talk_level"] = self.talk_pref
+            self.vars["talk_level"].set(self.talk_pref)
 
     def bind_action(self, action):
         self.bind_lbls[action].configure(text="Press the wheel button now…")
@@ -17242,14 +17545,14 @@ class App:
         v = self.vars
         old_audio = (self.cfg.get("audio_out"), self.cfg.get("volume"))
         self.cfg["driver_name"] = v["driver_name"].get().strip()
-        self.cfg["voice"] = _VOICE_BY_LABEL.get(v["voice"].get(), self.cfg["voice"])
+        self.cfg["voice"] = _VOICE_BY_LABEL.get(v["voice"].get(), v["voice"].get().strip() or self.cfg["voice"])
         self.cfg["speech_rate"] = int(round(float(v["speech_rate"].get())))
         self.cfg["volume"] = round(float(v["volume"].get()), 2)
         out = v["audio_out"].get()
         self.cfg["audio_out"] = "" if out == "Windows default" else out
         mic = v["mic"].get()
         self.cfg["mic"] = "" if mic in ("", "Windows default") else _live_mic(mic)
-        self.cfg["talk_level"] = self.talk_pref = int(v["talk_level"].get())
+        self.cfg["talk_level"] = self.talk_pref = self.cfg["talk_pref"] = int(v["talk_level"].get())
         self.cfg["coach_personality"] = _PERSONALITY_BY_LABEL.get(v["coach_personality"].get(), DEFAULT_CONFIG["coach_personality"])
         self.cfg["brake_callouts"] = v["brake_callouts"].get()
         self.cfg["split_callouts"] = bool(v["split_callouts"].get())
@@ -17258,7 +17561,7 @@ class App:
         self.cfg["shared_refs"] = bool(v["shared_refs"].get())
         for role, _label, _dv in CREW_ROLES:
             self.cfg[f"{role}_on"] = bool(v[f"{role}_on"].get())
-            self.cfg[f"{role}_voice"] = _VOICE_BY_LABEL.get(v[f"{role}_voice"].get(), _dv)
+            self.cfg[f"{role}_voice"] = _VOICE_BY_LABEL.get(v[f"{role}_voice"].get(), v[f"{role}_voice"].get().strip() or _dv)
         self.cfg["spotter_swap"] = [g for g in SPOTTER_GAMES if v[f"swap_{g}"].get()]
         self.cfg["crew_updates"] = _UPDATES_BY_LABEL.get(v["crew_updates"].get(), DEFAULT_CONFIG["crew_updates"])
         self.cfg["crew_chatter"] = _CHATTER_BY_LABEL.get(v["crew_chatter"].get(), "normal")
@@ -17290,6 +17593,7 @@ class App:
                 self.cfg["f1_port"] = p_f1
         except ValueError:
             pass
+        v["f1_port"].set(str(self.cfg.get("f1_port", 20777)))        # a port that wasn't usable shows what's kept
         if self.cfg.get("f1_port") != old_f1_port and self.readers is not None:
             if self.running:
                 self._readers_stale = True
@@ -17331,6 +17635,7 @@ class App:
                 rows.append((date, f, name))
         except Exception as e:
             self._rep_note(f"Can't read the reports folder: {e}")
+            return
         for date, f, name in sorted(rows, reverse=True):
             tv.insert("", "end", iid=f, values=(date, name))
         kids = tv.get_children()
@@ -17374,10 +17679,11 @@ class App:
             return
         try:
             os.remove(path)
-            self._rep_note(f"Deleted {os.path.basename(path)}")
+            note = f"Deleted {os.path.basename(path)}"
         except Exception as e:
-            self._rep_note(f"Couldn't delete: {e}")
+            note = f"Couldn't delete: {e}"
         self.load_reports()
+        self._rep_note(note)
 
     OV_KEY = "#010203"
     _VERDICT = {"much": ("TOO MUCH", "bad"), "little": ("TOO LITTLE", "warn"), "enough": ("ENOUGH", "good"),
@@ -17833,6 +18139,8 @@ class App:
                     self.load_refs()
             if "mute" in merged:
                 self.mute_var.set(bool(merged["mute"]))
+                if merged["mute"]:
+                    self.cfg["talk_pref"] = self.talk_pref      # so a restart while muted remembers the level
             if "talk" in merged:
                 self.talk_pref = merged["talk"]
                 self.vars["talk_level"].set(merged["talk"])
@@ -18449,6 +18757,8 @@ def coach_loop(coach, readers, stop, test=False):
             stop.wait(1)
             continue
         now = clock if test else time.monotonic()
+        if cap is not None and f is not None:
+            cap.last_seen = time.monotonic()
         if cap is not None and (cap.want or cap.active):
             try:
                 cap.sample(active, f, now)
@@ -18645,9 +18955,13 @@ def main():
         muted = cfg.get("talk_level", 1) != 0
         cfg["talk_level"] = 0 if muted else 1
         voice.say("Coach muted. Answers only." if muted else "Coach back on.", time.monotonic(), "urgent")
+    _tones_pref = ["focus"]
+
     def _console_tones():
         on = cfg.get("brake_callouts", "focus") != "off"
-        cfg["brake_callouts"] = "off" if on else "focus"
+        if on:
+            _tones_pref[0] = cfg["brake_callouts"]
+        cfg["brake_callouts"] = "off" if on else ("all" if _tones_pref[0] == "all" else "focus")
         voice.say("Braking tones off." if on else "Braking tones on.", time.monotonic(), "urgent")
     controls.on("mute", _console_mute)
     controls.on("tones", _console_tones)

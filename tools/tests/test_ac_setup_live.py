@@ -119,7 +119,7 @@ st = sc.CSPSetupLink.state()
 check(st is not None and st["flags"] & 2, "SimCoach sees the helper running, car in the pits")
 
 items = [("Fuel", "Fuel load", "42 litres"),
-         ("Tyres", "Hot pressures", "27.0 to 27.4 psi on slicks"),
+         ("Tyres", "Starting pressures", "27.0 to 27.4 psi"),      # a hot target would be a note, not a change
          ("Brakes", "Brake bias", "0.5 % rearward (rotation on trail-braking)"),
          ("Aero", "Rear wing", "-1 to -2 clicks (top speed)"),
          ("Suspension", "Front anti-roll bar", "1 click softer than the rear"),

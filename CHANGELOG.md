@@ -2,6 +2,27 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.29
+A bug-fix release: a review of the whole app found and fixed about 70 problems.
+
+* **Setup sheet reads rows correctly:** brake-bias direction, pressure ranges such as "26.5-27.5 psi", hot-pressure targets, one-stop and
+  no-refuel plans, "1-2 clicks" and "fuel for 22 laps" were being applied wrongly. In Assetto Corsa, a revert the game
+  refuses now stays ticked.
+* **Voice commands only fire when meant:** ordinary sentences and questions ("am I back on pace", "I keep missing the brake
+  markers", "don't apply the setup yet") no longer unmute the coach, change the tones, switch coach or apply a setup.
+* **Lap times and sessions:** a sim that updates its last-lap time late no longer has laps recorded one behind. A practice
+  drill ends when the race starts. The AI session analysis reaches the report when you press Stop before it arrives.
+* **Crew calls:** no "Box this lap" from an out-of-date fuel plan, no practice-style fuel warnings in a race the fuel finishes,
+  tyre wear no longer reads fully worn on fresh tyres (LMU, rFactor 2, RaceRoom), RaceRoom rivals are named by car, and
+  the 27 psi pressure advice is given for ACC only.
+* **Sims:** iRacing counts the field correctly and ends the race when you take the flag, not the leader. AMS2 time left
+  survives a pause and its tyre pressures are read in psi. LMU and rFactor 2 call a local yellow in your sector.
+* **Your files are kept:** a settings, reference-lap or history file that is locked for a moment is no longer overwritten.
+  Two tracks or cars whose names come out as the same file name each keep their own lap. A damaged history file no
+  longer stops a session from starting, and failed library downloads are tried again.
+* **App window:** "Not now" during an update download no longer starts the installer. The tones button keeps "every corner".
+  Unmuting restores your talk level. Export and report-delete problems show a message.
+
 ## What's new in 6.28
 * **One-click SimHub dashboard:** Settings has an **Install SimHub dashboard** button. It finds SimHub, copies the
   plugin and dashboard in and offers to restart SimHub, so there's no PowerShell to run. It also offers newer versions
