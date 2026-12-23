@@ -12451,8 +12451,20 @@ def _radio_steps(text):
                         r"|\s+and\s+(?=(?:set|shift|move|run|drop|bump|soften|stiffen|raise|lower|"
                         r"open|close|trim|add|take|go|keep|pack|load|fill|target|bleed|start|reduce|increase|decrease|bring|put"
                         r"|nudge|tighten|loosen|leave)\b))", sent)
+        for i_t in range(0, len(toks) - 2, 2):       # "TC is too high, lower it one click": why, then what to do to it
+            m_too = re.match(r"(?i)\s*(?:(?:the|your|that)\s+)?((?:[\w-]+\s+){1,4}?)(?:is|are|was|were|feels?|felt)\s+"
+                             r"(?:still\s+|just\s+|way\s+|a\s+(?:bit|touch|little)\s+)?too\s+\w+", toks[i_t])
+            m_it = re.match(r"(?i)(\s*(?:so\s+)?(?:set|shift|move|run|drop|bump|soften|stiffen|raise|lower|open|close|trim|add|take|reduce|increase"
+                            r"|decrease|bring|put|nudge|tighten|loosen|bleed)\s+)(?:(?:it|them)\b|(?=(?:\d+(?:\.\d+)?|one|two|three|half|a)\s*(?:clicks?|notch\w*|steps?|percent|%|psi|mm)?"
+                            r"(?:\s+(?:stiffer|softer|up|down|higher|lower|more|less|forwards?|rearwards?))?\s*[.!?]?\s*$))", toks[i_t + 2])
+            if m_too and m_it and "," in toks[i_t + 1] and not re.search(r"\d|\bso\s+\w+", toks[i_t]) \
+                    and m_too.group(1).strip().lower() not in ("it", "they", "this", "that"):
+                toks[i_t + 2] = re.sub(r"(?i)^\s*so\s+", "", m_it.group(1)) + "the " + m_too.group(1).strip() + " " + toks[i_t + 2][m_it.end():].lstrip()
+                toks[i_t] = ""
         parts = [toks[0]]
         for sep, chunk in zip(toks[1::2], toks[2::2]):
+            if not chunk.strip():
+                continue
             # "... to reduce wheelspin and increase traction": the second verb is still the reason, not a new step,
             # unless it carries an amount ("... and reduce TC one click")
             amt_w = r"(?:\d|\b(?:one|two|three|four|half|a)\s+(?:clicks?|notch|step|percent|psi|mm))"
@@ -12524,7 +12536,8 @@ def _radio_steps(text):
                 parts.append(chunk)
         both_p = []
         for part in parts:                          # "start with 62 litres and cold pressures at 26.5 PSI": the load, and the pressures
-            m_fp = re.match(r"(?i)(.*?\d\s*(?:litres?|liters?|kilos?|kg)\b(?:\s+of\s+fuel)?)\s+(?:and|with|on)\s+"
+            m_fp = re.match(r"(?i)(.*?\d\s*(?:litres?|liters?|kilos?|kg)\b(?:\s+(?:of\s+fuel|in\s+the\s+tank|on\s+board|for\s+the\s+start"
+                            r"|on\s+an?\s+[\w-]+\s*stop(?:\s+strategy)?|on\s+(?:the\s+)?(?:softs?|mediums?|hards?|slicks?|wets?|inters?)))*)\s+(?:and|with|on)\s+"
                             r"((?:(?!\b(?:litres?|liters?|kilos?|kg|stop|pit|box|lap)\b).)*?\d{2}(?:\.\d+)?\s*psi\b.*)$", part)
             both_p += [m_fp.group(1), m_fp.group(2)] if m_fp else [part]
         parts = both_p
@@ -13299,7 +13312,8 @@ class SetupApplier:
                 if not re.search(named, x) or re.match(r"\s*(?:no|not|don'?t|never|avoid)\b", x):
                     continue
                 if re.search(r"\b(?:track|circuit|surface|line|weather|conditions?|it)\s+(?:is|are|was|looks?|stays?|will\s+be|'s)\s+(?:still\s+|very\s+|too\s+)?"
-                             r"(?:wet|dry|damp|drying|soaked)\b", x) and any(re.search(named, y) for y in toks[i + 2::2]):
+                             r"(?:wet|damp|soaked)\s*$", x) and i + 1 < len(toks) and toks[i + 1].strip() == "but" \
+                        and any(re.search(r"slick|dry|dries|soft|medium|hard", y) for y in toks[i + 2::2]):
                     continue                        # "Track is wet but drying: start on slicks"
                 goes = r"\b(?:go(?:ing)?|switch\w*|mov\w*|opt\w*|start\w*|stay\w*|stick\w*|back|over|straight)\b"
                 if before in ("to", "for", "over") and (re.search(swap, prev) or not prev.strip()
@@ -13313,7 +13327,9 @@ class SetupApplier:
             lead = (now or later or [c_low.split("(")[0]])[0]
             if now and not re.search(r"wet|rain|inter|soft|medium|hard", lead):      # "Dry race, mediums": which dry tyre
                 lead = next((x for x in now[1:] if re.search(r"soft|medium|hard", x)), lead)
-            if re.search(r"\b(?:wets?|rain|inters?|intermediates?)\b", lead) and "slick" not in lead:
+            if re.search(r"\b(?:wets?|rain|inters?|intermediates?)\b", lead) and "slick" not in lead and not (
+                    not re.search(r"\b(?:wets?|inters?|intermediates?)\b", lead)      # "Track is dry and no rain forecast: slicks"
+                    and re.search(r"\b(?:is|are|looks?|stays?)\s+(?:now\s+|still\s+)?dry\b|\bno\s+rain\b", lead)):
                 return {"key": "tyre_compound", "op": "set", "val": "wet", "badge": "Wets ✓"}
             if "medium" in lead:
                 return {"key": "tyre_compound", "op": "set", "val": "medium", "badge": "Med slick ✓"}
@@ -13324,6 +13340,7 @@ class SetupApplier:
                 return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # no compound named
             return {"key": "tyre_compound", "op": "set", "val": "slick", "badge": "Slicks ✓"}
         if ("pressure" in text and "brake" not in f"{a_low} {s_low}") or "psi" in f"{s_low} {c_route}":
+            c_low = re.sub(r"\ball 4\b(?!\s*(?:by\s+)?[-+]?\s*\d)", "all four", c_low)     # "raise all four cold pressures 0.6 psi"
             scope = cls._scope(s_low, c_low, both_name="all")
             m_rng = re.search(r"(\d{2}(?:\.\d+)?)\s*(?:to|-|–)\s*(\d{2}(?:\.\d+)?)\s*psi", c_low)
             m_d = re.search(r"(?<![\d.])([+-]\s*\d+(?:\.\d+)?)\s*psi", c_low)
@@ -13392,7 +13409,7 @@ class SetupApplier:
             if m_dn:
                 d = -float(m_dn.group(1))
                 return {"key": f"press_{scope}", "op": "delta", "val": d, "badge": f"{d:+.1f} PSI ✓"}
-            m_chg = m_rng and re.search(r"\b(up|raise|add|bump|increase|down|drop|bleed|lower|reduce|decrease|remove)\b[^\d(]{0,40}?"
+            m_chg = m_rng and re.match(r"\s*(?:[\w ]{0,20}:\s*)?(up|raise|add|bump|increase|down|drop|bleed|lower|reduce|decrease|remove)\b[^\d(:]{0,40}?"
                                         r"(?<![\d.])(\d(?:\.\d+)?)\s*psi", re.sub(r"\ball\s+4\b", "all", c_low[:m_rng.start()]))
             if m_chg:                                # "Raise cold pressures 0.5 psi for 27.0 to 27.5 psi hot": the change, then the window
                 d = float(m_chg.group(2)) * (1 if m_chg.group(1) in ("up", "raise", "add", "bump", "increase") else -1)
@@ -13513,8 +13530,11 @@ class SetupApplier:
                 # only the rear ride height is moved, and only by an amount: a front change or a height to set is a note
                 return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}
             less = cls._dir(c_low) < 0
-            nose = bool(re.search(r"\brake\b", s_low) and not re.search(r"\brake\b", cls._lead(c_low))
-                        and re.search(r"\b(?:front|nose|splitter)\b", cls._lead(c_low)) and "rear" not in cls._lead(c_low))
+            nose_w = r"(?:front|nose|splitter)(?:\s+ride\s+height|\s+end|\s+axle)?"
+            nose = bool(re.search(r"\brake\b", s_low) and not re.search(r"\brake\b", cls._lead(c_low)) and "rear" not in cls._lead(c_low)
+                        and (re.match(r"\s*(?:the\s+)?" + nose_w + r"\s*(?:$|[-\u2013\u2014:,;+]|\d|(?:up|down|lower|higher|raise|drop)\b)", c_low)
+                             or re.search(r"\b(?:lower|raise|drop|lift|increase|reduce|decrease)\s+(?:the\s+)?" + nose_w + r"\s*(?:$|by\b|[-+]?\d|for\b|to\b)", c_low)
+                             or re.search(r"(?:mm|millimet\w*)\s+(?:(?:lower|higher|up|down|more|less)\s+)?(?:(?:at|on)\s+the\s+)?" + nose_w + r"\s*(?:$|[,;(.])", c_low)))
             if nose and not m:                       # "Front - lower 2 mm": the amount stands after the heading
                 m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*(?:mm|millimetre)", c_low)
                 less = bool(re.search(r"\b(?:lower|drop|down|reduce|less)\b", c_low)) and not re.search(r"\b(?:raise|up|higher|increase|more)\b", c_low)

@@ -1878,4 +1878,52 @@ for row, want in (
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 
+# round forty-six
+for line_, want_ in (
+        ("TC is too high, lower it one click.", [("tc", "delta", -1)]),
+        ("The wing is too low, add two clicks.", [("rear_wing", "delta", 2)]),
+        ("Bias is too far forward, move it 0.5 percent rearward.", [("brake_bias_pct", "delta", -0.5)]),
+        ("The front anti-roll bar is too stiff, soften it two clicks.", [("arb_front", "delta", -2)]),
+        ("Copy, TC is too high for the dry, so lower it one click.", [("tc", "delta", -1)]),
+        ("Lower TC one click, TC is too high for the dry.", [("tc", "delta", -1)]),
+        ("62 litres in the tank and 26.5 PSI cold.", [("fuel_load", "set", 62.0), ("press_all", "set", 26.5)]),
+        ("Start with 62 litres on a one-stop with pressures at 26.5 PSI.", [("fuel_load", "set", 62.0), ("press_all", "set", 26.5)]),
+        ("Raise cold pressures 0.5 PSI for 27.0 to 27.5 PSI hot.", [("press_all", "delta", 0.5)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+for row, want in (
+        (("Tyres", "Compound", "Track is dry, rain expected late: slicks"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "Line is dry, wets would overheat: slicks"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "Track is wet but drying: start on slicks"), ("tyre_compound", "set", "slick")),
+        (("Suspension", "Rake", "+1 mm more front grip"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "+1 mm with the front unchanged"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "-1 mm front too pointy"), ("rake_mm", "delta", -1.0)),
+        (("Suspension", "Rake", "Lower the front 1 mm"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "Front -1 mm"), ("rake_mm", "delta", 1.0)),
+        (("Suspension", "Rake", "1 mm lower at the front"), ("rake_mm", "delta", 1.0)),
+        (("Tyres", "Cold pressures", "They come up about 4 psi hot: start at 23.0 to 23.5 psi"), ("press_all", "set", 23.2)),
+        (("Tyres", "Cold pressures", "Tyres add about 2 psi over a stint, so 25.0 to 25.5 psi"), ("press_all", "set", 25.2)),
+        (("Tyres", "Cold pressures", "Lower all four 0.3 psi (target 27.0-27.4 psi hot)"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Cold pressures", "Raise all four cold pressures 0.6 PSI"), ("press_all", "delta", 0.6)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
+for row, want in (
+        (("Tyres", "Compound", "Track is dry and no rain forecast: slicks"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "It is dry now after the rain, slicks"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "Rain expected, start on wets"), ("tyre_compound", "set", "wet")),
+        (("Tyres", "Compound", "Rain tyres"), ("tyre_compound", "set", "wet")),
+        (("Tyres", "Compound", "Track is wet so no slicks"), ("tyre_compound", "set", "wet")),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
+for line_, want_ in (
+        ("Copy. Soften the rear anti-roll bar one click, the rear anti-roll bar is too stiff for these kerbs, and add one click of rear wing.",
+         [("arb_rear", "delta", -1), ("rear_wing", "delta", 1)]),
+        ("The wing is too low, add two clicks.", [("rear_wing", "delta", 2)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+
 done()
