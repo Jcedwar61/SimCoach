@@ -1338,4 +1338,34 @@ check(item("Differential", "Preload", "To add stability: lower it") == ("diff_pr
 check(item("Electronics", "TC", "To add stability: down a click") == ("tc", "delta", -1), "reason with a verb, then down a click")
 check(item("Other", "Driving", "Lift and coast into turn 1 to save 2 litres")[0] == "custom", "a driving note is not a fuel load")
 
+# round twenty-nine
+for row, want in (
+        (("Aero", "Rear wing", "- 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "\u20131 click"), ("rear_wing", "delta", -1)),
+        (("Electronics", "TC", "- 1 click"), ("tc", "delta", -1)),
+        (("Suspension", "Rake", "\u20131 mm"), ("rake_mm", "delta", -1.0)),
+        (("Suspension", "Rear anti-roll bar", "+ 1 click"), ("arb_rear", "delta", 1)),
+        (("Brakes", "Brake bias", "\u20130.5 %"), ("brake_bias_pct", "delta", -0.5)),
+        (("Fuel", "Starting fuel", "\u20133 litres"), ("fuel_load", "delta", -3.0)),
+        (("Aero", "Rear wing", "1\u20132 clicks"), ("rear_wing", "delta", 1)),
+        (("Tyres", "Starting pressures", "All four - 26.5 psi"), ("press_all", "set", 26.5)),
+        (("Tyres", "Starting pressures", "Stint 1 - 26.5 psi"), ("press_all", "set", 26.5)),
+        (("Tyres", "Starting pressures", "Baseline - 0.2 psi"), ("press_all", "delta", -0.2)),
+        (("Tyres", "Starting pressures", "Cold - 26.5 psi"), ("press_all", "set", 26.5)),
+        (("Tyres", "Pressures", "26.5 psi on a hot track"), ("press_all", "set", 26.5)),
+        (("Tyres", "Pressures", "26.5 psi when the track is hot"), ("press_all", "set", 26.5)),
+        (("Suspension", "Rear ride height", "-1 mm"), ("rake_mm", "delta", -1.0)),
+        (("Suspension", "Ride height", "Rear: -1 mm"), ("rake_mm", "delta", -1.0)),
+        (("Suspension", "Ride height", "-1 mm"), ("rake_mm", "delta", -1.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Suspension", "Ride height", "Front: -1 mm"), ("Suspension", "Ride height", "-1 mm (front)"),
+            ("Suspension", "Ride height", "-1 mm, front only"), ("Suspension", "Ride height", "Fronts: -1 mm"),
+            ("From the radio", "", "Front ride height: -1 mm"), ("Tyres", "Pressures", "27.5 psi once the tyres are hot"),
+            ("Tyres", "Pressures", "27.5 psi on hot tyres"), ("Tyres", "Hot tyre pressures", "27.5 psi")):
+    check(item(*row)[0] == "custom", f"nothing to change: {row} (got {item(*row)})")
+
+check(item("Suspension", "Ride height", "More front bite: +1 mm") == ("rake_mm", "delta", 1.0), "a benefit heading does not name the end")
+check(item("Tyres", "Pressures", "All four - 0.3 psi") == ("press_all", "delta", -0.3), "all four - 0.3 psi is a drop")
+
 done()

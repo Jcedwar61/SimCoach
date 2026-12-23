@@ -12715,7 +12715,8 @@ class SetupApplier:
             c_low = lead_s
         elif m_end or m_tail or m_open:
             c_low = (m_end or m_tail or m_open).group(1)
-        elif m_head and not re.search(r"\b(?:is|are|was|were|feels?|too|hot|cold|loose|slid\w*|lock\w*|wash\w*|steps?|snap\w*)\b", m_head.group(1)):
+        elif m_head and not re.search(r"\b(?:is|are|was|were|feels?|too|hot|cold|loose|slid\w*|lock\w*|wash\w*|steps?|snap\w*|more|less|better|bite|grip"
+                                          r"|traction|rotation|turn-?in|balance|stability|temps?|wear|life)\b", m_head.group(1)):
             c_low = m_head.group(1)
         else:
             return both_name
@@ -12947,6 +12948,9 @@ class SetupApplier:
     def parse_item(cls, area: str, setting: str, change: str) -> dict:
         a_low, s_low, c_low = (area or "").lower(), (setting or "").lower(), (change or "").lower()
         c_low = c_low.replace("\u2212", "-")        # a typographic minus is a minus
+        # so is a dash that opens the change (or follows a colon or bracket) right before a number: "\u20131 click", "- 2 clicks"
+        c_low = re.sub(r"(^\s*|[:(]\s*)[\u2013\u2014](?=\s*\d)", r"\1-", c_low)
+        c_low = re.sub(r"(^\s*|[:(]\s*)([+-])\s+(?=\d)", r"\1\2", c_low)
         s_low, c_low = (re.sub(r"\bshock(?: absorber)?s?\b", "dampers", x) for x in (s_low, c_low))
         for w_str, d_str in cls._WORD_NUMS:
             c_low = re.sub(rf"\b{w_str}\b", d_str, c_low)
@@ -13129,8 +13133,11 @@ class SetupApplier:
             scope = cls._scope(s_low, c_low, both_name="all")
             m_rng = re.search(r"(\d{2}(?:\.\d+)?)\s*(?:to|-|–)\s*(\d{2}(?:\.\d+)?)\s*psi", c_low)
             m_d = re.search(r"(?<![\d.])([+-]\s*\d+(?:\.\d+)?)\s*psi", c_low)
-            if m_d and m_d.group(1)[0] == "-" and re.search(r"[a-z)]\s$", c_low[:m_d.start()]) and m_d.group(1)[1:2] == " ":
+            if m_d and m_d.group(1)[0] == "-" and m_d.group(1)[1:2] == " " and re.search(r"[a-z)]\s$", c_low[:m_d.start()]) \
+                    and not re.search(r"\b(?:baseline|current|default|stock|standard|value|setting|pressures?)\s$", c_low[:m_d.start()]):
                 m_d = None                          # "Cold - 26.5 psi": a dash after a heading, not a minus
+            if m_d and abs(float(m_d.group(1).replace(" ", ""))) >= 15:
+                m_d = None                          # nobody changes a tyre by 15 psi: "All 4 - 26.5 psi" is the value
             if m_rng and m_d and m_rng.start() <= m_d.start() < m_rng.end():
                 m_d = None                          # the "-27.5" inside "26.5-27.5 psi" is the range, not a change
             verb_p = r"\b(up|raise|add|bump|increase|down|drop|bleed|lower|reduce|decrease|remove)\b[^\d(]{0,40}?(?<![\d.])\d(?:\.\d+)?\s*psi"
@@ -13138,7 +13145,8 @@ class SetupApplier:
             hot_p = bool(re.search(r"\bhot\b", s_low)) or bool(re.search(
                 r"(?<!run )(?<!running )(?<!too )(?<!are )(?<! is )(?<! get )(?<!getting )\bhot\b"
                 r"(?!\s+(?:rears?|fronts?|tyres?|track|day|weather|conditions|race)\b)"
-                r"|\b(?:when|once|until|after|on)\b[^,;(]{0,30}\bhot\b", c_low)) \
+                r"|\bon\s+hot\s+(?:tyres?|pressures?)\b|\bafter\s+\d+\s+hot\s+laps?\b"
+                r"|\b(?:when|once|until|after)\b[^,;(]{0,30}\b(?:tyres?|pressures?|they|rears?|fronts?)\s+(?:are|get|is)\s+hot\b", c_low)) \
                 or bool(m_hots and not re.search(r"\d{2}(?:\.\d+)?\s*psi", c_low[:m_hots.start()]))
             if hot_p and not m_d and not re.search(verb_p, c_low.split("(")[0]) \
                     and not re.search(r"\b(?:up|raise|add|bump|increase|down|drop|bleed|lower|reduce|decrease|remove|less|more)\b",
@@ -13267,7 +13275,8 @@ class SetupApplier:
                 or re.search(r"(?<![\d.])([+-]\d+(?:\.\d+)?)(?![\d.]*\s*(?:%|psi|click|percent))", cls._lead(c_low)) \
                 or re.search(r"(?<![\d.])([+-]\d+)\s*clicks?\b", cls._lead(c_low))       # a click of ride height is a millimetre
             where = f"{s_low} {cls._lead(c_low)}"
-            if ("front" in where and "rear" not in where and not re.search(r"\brake\b", where)) \
+            if (("front" in where or ("rear" not in s_low and cls._scope(s_low, c_low) == "front"))
+                    and "rear" not in where and not re.search(r"\brake\b", where)) \
                     or (m and m.group(1)[0] not in "+-" and float(m.group(1)) >= 20
                         and (not cls._dir(c_low) or re.search(r"\bto\s+\d", c_low))):
                 # only the rear ride height is moved, and only by an amount: a front change or a height to set is a note
