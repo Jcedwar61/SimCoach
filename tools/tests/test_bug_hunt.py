@@ -2483,4 +2483,57 @@ for line, want in (
 for ch, want in (("Do not fit wets, stay on slicks", "slick"), ("Do not fit the slicks, wets", "wet"), ("Softs for qualifying, mediums for the race", "medium")):
     check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
 
+# after 6.32, review round: tyres for later / if / as a description, stop counts, fuel and pressure wordings
+for line, want in (
+        ("Hards for the first stint. We'll stop once, on lap 22, and bolt on softs for the run to the flag. Add 4 litres just in case.",
+         [("tyre_compound", "set", "hard"), ("pit_stops", "set", 1), ("fuel_load", "delta", 4.0)]),
+        ("When we pit, we'll put you on the hards.", []),
+        ("At the stop we go to mediums.", []),
+        ("Second stint will be on the soft tyre.", []),
+        ("For the final stint we'll fit softs.", []),
+        ("If the rain comes we'll put inters on.", []),
+        ("The hard tyre has about 30 laps of life in it.", []),
+        ("Soft tyres give you about four tenths a lap over the mediums.", []),
+        ("The car ahead is on old hards and struggling.", []),
+        ("Your mediums will come in after two laps, be patient.", []),
+        ("You could start on softs or mediums, your call.", []),
+        ("Most of the grid will start on softs. We'll go the other way and start on hards. One stop.", [("tyre_compound", "set", "hard"), ("pit_stops", "set", 1)]),
+        ("Your lap times on the hards were consistent. Start on the hards. Add 2 litres of fuel.", [("tyre_compound", "set", "hard"), ("fuel_load", "delta", 2.0)]),
+        ("We pit twice.", [("pit_stops", "set", 2)]),
+        ("Pit once, around half distance.", [("pit_stops", "set", 1)]),
+        ("No stops, we run to the end.", [("pit_stops", "set", 0)]),
+        ("We're not stopping today.", [("pit_stops", "set", 0)]),
+        ("Don't stop the car on the kerb if you spin.", []),
+        ("A two-stop is slower by ten seconds, so one stop it is.", [("pit_stops", "set", 1)]),
+        ("Rivals will likely two-stop. We'll stop once and hold track position. Start on hards.", [("pit_stops", "set", 1), ("tyre_compound", "set", "hard")]),
+        ("We start on the hard and go to the soft for the final stint.", [("tyre_compound", "set", "hard")]),
+        ("Starting tyre: medium.", [("tyre_compound", "set", "medium")]),
+        ("We'll run medium then hard.", [("tyre_compound", "set", "medium")]),
+        ("Go 5 litres lighter on fuel.", [("fuel_load", "delta", -5.0)]),
+        ("Put another 3 litres in.", [("fuel_load", "delta", 3.0)]),
+        ("Lower tyre pressures by half a PSI all round.", [("press_all", "delta", -0.5)]),
+        ("Bring the fronts down by half a PSI.", [("press_front", "delta", -0.5)]),
+        ("Cold pressures should be 24.5 PSI front and 24.0 PSI rear.", [("press_front", "set", 24.5), ("press_rear", "set", 24.0)]),
+        ("You'll want a bit more wing for this place. Go up one click on the rear wing. Start on softs.", [("rear_wing", "delta", 1), ("tyre_compound", "set", "slick")]),
+):
+    got = [r for _st, r in steps_(line) if r[0] != "custom" and not (r[2] == 0 and r[0] != "pit_stops")]
+    check(got == want, f"spoken {line!r} -> {want} (got {got})")
+for a_, s_, ch in (("Tyres", "Compound", "Hards for the final stint"), ("Tyres", "Compound", "Second stint on softs"), ("Tyres", "Compound", "Switch to mediums at the stop"),
+                   ("Tyres", "Compound", "Soft or medium, driver's choice"), ("Tyres", "Notes", "Softs overheat after 6 laps"), ("Tyres", "Notes", "Hard tyre lasts around 30 laps"),
+                   ("Tyres", "Tyre wear", "Mediums wear 3% per lap"), ("Tyres", "Tyre choice", "Most rivals will be on softs"), ("Strategy", "Strategy", "Plan B: two stops if deg is high")):
+    check(item(a_, s_, ch)[0] == "custom", f"{a_} | {s_} | {ch!r} is a note (got {item(a_, s_, ch)})")
+for s_, ch, want in (("Starting tyre", "Wets", "wet"), ("Tyres", "Start mediums, finish hards", "medium"), ("Tyre strategy", "Soft-Medium-Soft", "slick"),
+                     ("Tyre strategy", "Hard first, soft last", "hard"), ("Starting tyre", "Medium", "medium")):
+    check(item("Strategy", s_, ch) == ("tyre_compound", "set", want), f"Strategy | {s_} | {ch!r} -> {want} (got {item('Strategy', s_, ch)})")
+
+for line, want in (
+        ("Run full wets, the rain is not stopping.", [("tyre_compound", "set", "wet")]),
+        ("We don't stop in this 12 lap race, take 38 litres.", [("pit_stops", "set", 0), ("fuel_load", "set", 38.0)]),
+        ("Don't stop on the racing line.", []),
+        ("Lower the rear wing one click to gain top speed and reduce fuel use by half a litre a lap.", [("rear_wing", "delta", -1)]),
+        ("Run 26.8 PSI on the fronts and 26.2 PSI on the rears.", [("press_front", "set", 26.8), ("press_rear", "set", 26.2)]),
+):
+    got = [r for _st, r in steps_(line) if r[0] != "custom" and not (r[2] == 0 and r[0] != "pit_stops")]
+    check(got == want, f"spoken {line!r} -> {want} (got {got})")
+
 done()
