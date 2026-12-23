@@ -1623,4 +1623,34 @@ for row in (("Brakes", "Brake bias", "Keep where it is, the fronts are fine"), (
     got = item(*row)
     check(got[0] == "custom" or got[2] == 0, f"nothing to change: {row} (got {got})")
 
+# round thirty-nine
+for line_, want_ in (
+        ("Start on 62 litres with one stop around lap 15, and add 0.3 PSI to the cold pressures.", [("fuel_load", "set", 62.0), ("press_all", "delta", 0.3)]),
+        ("Start with 62 litres and pit on lap 15, put the brake ducts open one click.", [("fuel_load", "set", 62.0), ("brake_ducts", "delta", 1)]),
+        ("One stop around lap 18, fuel is 58 litres.", [("pit_stops", "set", 1), ("fuel_load", "set", 58.0)]),
+        ("Move brake bias 0.5 percent rearward to stop the fronts locking every lap, and add one click of rear wing.",
+         [("brake_bias_pct", "delta", -0.5), ("rear_wing", "delta", 1)]),
+        ("Box on lap 15 and take 40 litres.", []),
+        ("Pit at the end of lap 15 and take 40 litres.", []),
+        ("Pack 60 litres, box on lap 15 and take 40 litres.", [("fuel_load", "set", 60.0)]),
+        ("Start with 60 litres, pit on lap 15 and take 40 litres.", [("fuel_load", "set", 60.0)]),
+        ("Tighten the front anti-roll bar one click.", [("arb_front", "delta", 1)]),
+        ("Go one click harder on the rear anti-roll bar.", [("arb_rear", "delta", 1)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+for row, want in (
+        (("Suspension", "Rear anti-roll bar", "1 click harder"), ("arb_rear", "delta", 1)),
+        (("Suspension", "Front anti-roll bar", "2 clicks harder"), ("arb_front", "delta", 2)),
+        (("Suspension", "Rear anti-roll bar", "1 click tighter"), ("arb_rear", "delta", 1)),
+        (("Suspension", "Rear anti-roll bar", "Soften 1 click to brake harder into turn 1"), ("arb_rear", "delta", -1)),
+        (("Suspension", "Front anti-roll bar", "Soften 1 click for the tighter corners"), ("arb_front", "delta", -1)),
+        (("Fuel", "Starting fuel", "8 litres to save weight"), ("fuel_load", "set", 8.0)),
+        (("Fuel", "Starting fuel", "62 litres"), ("fuel_load", "set", 62.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Fuel", "Fuel saving", "3 litres saved over the race"), ("Fuel", "Fuel saving", "Lift and coast, 3 litres saved"),
+            ("Fuel", "Starting fuel", "5 litres saved by short-shifting"), ("Fuel", "Fuel saving", "2 litres per stint")):
+    check(item(*row)[0] == "custom", f"not a fuel load: {row} (got {item(*row)})")
+
 done()

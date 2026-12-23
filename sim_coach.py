@@ -12453,7 +12453,9 @@ def _radio_steps(text):
         for sep, chunk in zip(toks[1::2], toks[2::2]):
             # "... to reduce wheelspin and increase traction": the second verb is still the reason, not a new step,
             # unless it carries an amount ("... and reduce TC one click")
-            if re.search(r"(?i)\b(?:pit|stop|box)\b.*\blap\b", parts[-1]) and re.match(r"(?i)(?:take|add|fill|fuel|put)\b", chunk):
+            if re.search(r"(?i)(?<!to )\b(?:stop|pit|box)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", parts[-1]) and re.match(r"(?i)(?:take|add|fill|fuel|put)\b", chunk) \
+                    and re.search(r"(?i)\d\s*(?:litres?|liters?|kilos?|kg)\b", chunk) \
+                    and not re.search(r"(?i)\bstart|first\s+stint|margin|reserve|psi|click|fuel\s+is|fuel\s+load", chunk):
                 parts[-1] += sep + chunk            # "pit on lap 15 and take 40 litres": the stop's fuel, one step
             elif "," not in sep and re.match(r"(?i)(?:reduce|increase|decrease|bring|put|nudge|tighten|loosen|leave)\b", chunk) \
                     and not re.match(r"(?i)leave\b.*\b(?:alone|where\s+(?:it\s+is|they\s+are)|as\s+(?:it\s+is|they\s+are|is))\s*$", chunk.strip(" .!?")) \
@@ -12998,6 +13000,11 @@ class SetupApplier:
         # a turn, corner or sector number is never the amount ("increase traction out of turn 4")
         c_low = re.sub(r"\b(turn|corner|sector)s?\s+\d+(?:\s*(?:and|&|,|-|to)\s*\d+)*(?![\d.]|\s*(?:clicks?|notch\w*|steps?|%|percent|psi|mm|litres?|liters?|kg))",
                        r"\1", c_low)
+        if re.search(r"\bbars?\b|\barbs?\b|anti-?roll", s_low + " " + c_low) and "diff" not in s_low:
+            # "1 click harder", "Tighten the front anti-roll bar": a stiffer bar
+            c_low = re.sub(r"(?<!brake )(?<!braking )(?<!push )(?<!pushing )\bharder\b(?!\s+(?:compound|tyres?|tires?|braking|on\s+the\s+brakes))", "stiffer", c_low)
+            c_low = re.sub(r"\btighter\b(?!\s+(?:corners?|turns?|sections?|hairpins?|lines?|radius))", "stiffer", c_low)
+            c_low = re.sub(r"\btighten(?=\s+(?:it|them|the\s+(?:front|rear|bars?|arbs?|anti)|both|up|by|\d|a\b|one\b|two\b|\+)|\s*$)", "stiffen", c_low)
         if not s_low.strip() and re.search(r"\bcompound\b[^,;]*?\d{2}(?:\.\d+)?\s*psi", c_low):
             c_low = re.sub(r"^.*?\bcompound\s+(?:at\s+|with\s+|and\s+|on\s+)?", "", c_low)    # spoken "the medium compound at 26.5 psi cold"
         # Which setting the row is about. A row that names it in its setting name stays on it, whatever its area or its
@@ -13058,13 +13065,13 @@ class SetupApplier:
                              r"|\bwhen\s+(?:you|we)\s+pit\b|\d\s*(?:litres?|liters?|kilos?|kg|l)?\s+(?:more\s+|extra\s+)?(?:at|on)\s+lap\s+\d+|^\s*(?:then\s+)?refuel|\brefuel(?:ling)?\s+(?:with\s+)?\d"
                              r"|\bsplash\s+of\b|^\s*(?:a\s+)?splash\b", clause_f)
             stop_frag = not s_low.strip() and re.search(
-                r"\b(?:stop|pit)\s+(?:on|around|at)\s+lap\b|^\s*(?:(?:then|for|taking|take|with)\s+)?(?:(?:\d+|new|fresh)\s+)*"
+                r"\b(?:stop|pit|box)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b|^\s*(?:(?:then|for|taking|take|with)\s+)?(?:(?:\d+|new|fresh)\s+)*"
                 r"(?:tyres?|tires?|mediums?|softs?|hards?|slicks?|wets?|inters?)\s+and\s+\d", c_low)
             first_amt = re.search(r"\d+(?:\.\d+)?" + unit_f, c_low)
-            m_onlap = re.search(r"\b(?:stop|pit)\s+(?:on|around|at)\s+lap\b", c_low)
+            m_onlap = re.search(r"\b(?:stop|pit|box)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", c_low)
             if stop_frag and (bool(m_onlap and first_amt and first_amt.start() < m_onlap.start() and "at the stop" not in c_low) or (re.search(r"\b(?:start\w*|pack|load|fill|fuel\s+to|go\s+with)\b", c_low[:first_amt.start()] if first_amt else "")
                               or re.search(r"\bfor\s+the\s+start\b|\bto\s+start\b|\bfirst\s+stint\b|\bno[- ]stop\b", c_low)
-                              or (not re.search(r"\b(?:stop|pit)\s+(?:on|around|at)\s+lap\b", c_low)
+                              or (not re.search(r"\b(?:stop|pit|box)\s+(?:on|around|at|after|before|by)\s+(?:about\s+)?(?:the\s+end\s+of\s+)?lap\b", c_low)
                                   and not re.match(r"\s*(?:then|for|taking|take|with)\b", c_low) and "at the stop" not in c_low))):
                 stop_frag = None                     # "Start with 60 litres and pit around lap 14", "Mediums and 60 litres for the start"
             if (names_f and not re.search(no_stop_f, s_low)) or (at_f and not starts_f and not re.search(no_stop_f, clause_f)) or stop_frag:
@@ -13173,7 +13180,7 @@ class SetupApplier:
                              or re.search(r"\b(?:margin|reserve|spare|top\s+up|buffer)\b", c_low[:target_f.start() + 1])):
                 target_f = None                      # "with 3 litres spare", "set the reserve to 3 litres": the margin, not the tank
             if v < 10 and not target_f and re.search(r"\b(?:add\w*|extra|plus|more|another|remov\w*|take|drop\w*|reduc\w*|decreas\w*|increas\w*|rais\w*|lower\w*"
-                                    r"|less|fewer|minus|cut|trim|bump|margin|reserve|spare|top\s+up|short-?fill|safety|formation|sav\w+\s+(?:about\s+|around\s+|roughly\s+|up\s+to\s+|another\s+)?\d[\d.]*)\b", c_low):
+                                    r"|less|fewer|minus|cut|trim|bump|margin|reserve|spare|top\s+up|short-?fill|safety|formation|sav\w+\s+(?:about\s+|around\s+|roughly\s+|up\s+to\s+|another\s+)?\d[\d.]*|(?:litres?|liters?|kilos?|kg|l)\s+saved)\b", c_low + (" add" if "saving" in s_low else "")):
                 # a few litres in a row that talks about a change is not the whole tank: say nothing rather than drain it
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
             return {"key": "fuel_load", "op": "set", "val": v, "badge": f"{v:g} {u} ✓"}
