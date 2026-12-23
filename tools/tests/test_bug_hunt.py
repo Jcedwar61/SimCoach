@@ -1020,4 +1020,52 @@ for row, want in (
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 
+# round twenty-one
+for row, want in (
+        (("From the radio", "", "Drop rear cold pressures 0.4 PSI to keep the hots under 27.5 PSI"), ("press_rear", "delta", -0.4)),
+        (("Tyres", "Cold pressures", "Lower them 0.4 PSI to settle at 27.3 PSI"), ("press_all", "delta", -0.4)),
+        (("Tyres", "Cold pressures", "Drop 0.4 PSI front and rear"), ("press_all", "delta", -0.4)),
+        (("Suspension", "Anti-roll bars", "Soften 2 clicks front and rear for the wet"), ("arb_both", "delta", -2)),
+        (("Suspension", "Dampers", "Soften 2 clicks front and rear"), ("dampers_both", "delta", -2)),
+        (("Suspension", "Rear anti-roll bar", "Soften 1 click, front and rear are too stiff"), ("arb_rear", "delta", -1)),
+        (("Brakes", "Brake ducts", "Increase opening by 1 click"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Remove 1 click of tape"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Take 1 click of tape off"), ("brake_ducts", "delta", 1)),
+        (("Brakes", "Brake ducts", "Decrease the opening 1 click"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Smaller opening: 1 click"), ("brake_ducts", "delta", -1)),
+        (("Brakes", "Brake ducts", "Add 1 click of tape"), ("brake_ducts", "delta", -1)),
+        (("Electronics", "TC", "Dial back TC 1 click"), ("tc", "delta", -1)),
+        (("Electronics", "TC", "Dial back slightly"), ("tc", "delta", -1)),
+        (("Aero", "Rear wing", "Dial back the wing 1 click"), ("rear_wing", "delta", -1)),
+        (("Electronics", "TC", "Dial TC back 1 click"), ("tc", "delta", -1)),
+        (("Electronics", "TC", "1 click fewer"), ("tc", "delta", -1)),
+        (("Aero", "Rear wing", "2 clicks fewer"), ("rear_wing", "delta", -2)),
+        (("Suspension", "Rear anti-roll bar", "Stiffen 1 click and dial out the mid-corner push"), ("arb_rear", "delta", 1)),
+        (("Aero", "Rear wing", "No change - stay at 4 clicks"), ("rear_wing", "delta", 0)),
+        (("Aero", "Rear wing", "More wing would cost top speed - no change"), ("rear_wing", "delta", 0)),
+        (("Suspension", "Front dampers", "Softer, do not adjust the rears"), ("dampers_front", "delta", -1)),
+        (("Suspension", "Rear ride height", "+2 mm, front stays at 55 mm"), ("rake_mm", "delta", 2.0)),
+        (("Aero", "Rear wing", "Lower a click to keep the same balance"), ("rear_wing", "delta", -1)),
+        (("Fuel", "Starting fuel", "Add 3 litres for the formation lap"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "Add another 5 litres"), ("fuel_load", "delta", 5.0)),
+        (("Fuel", "Starting fuel", "Up 5 litres"), ("fuel_load", "delta", 5.0)),
+        (("Fuel", "Starting fuel", "5 litres fewer"), ("fuel_load", "delta", -5.0)),
+        (("Fuel", "Starting fuel", "Add 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Electronics", "TC", "Up"), ("tc", "delta", 1)),
+        (("Suspension", "Rear anti-roll bar", "Softer"), ("arb_rear", "delta", -1)),
+        (("Brakes", "Brake bias", "Rearward"), ("brake_bias_pct", "delta", -0.5)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Electronics", "TC", "No change - stay at 4 clicks"), ("Brakes", "Brake ducts", "No change - stay at 4 clicks"),
+            ("Brakes", "Brake bias", "No change, keep at 5"), ("Brakes", "Brake bias", "Good balance, hold at 4"),
+            ("Suspension", "Rear anti-roll bar", "No change, keep at 5"), ("Suspension", "Rear ride height", "Any lower risks bottoming - no change"),
+            ("Suspension", "Rear anti-roll bar", "Keep the current setting"), ("Suspension", "Front dampers", "Leave at default"),
+            ("Suspension", "Rear ride height", "Stick with current"), ("Brakes", "Brake bias", "Keep the current setting"),
+            ("Electronics", "TC", "Already optimal"), ("Electronics", "TC", "Stay"), ("Suspension", "Rear anti-roll bar", "Same as practice")):
+    check(item(*row)[0] == "custom", f"nothing to change: {row} (got {item(*row)})")
+
+check(item("Aero", "Rear wing", "Baseline +1 click") == ("rear_wing", "delta", 1), "baseline +1 click is a change")
+check(item("Aero", "Rear wing", "Maintain the balance with -1 click") == ("rear_wing", "delta", -1), "maintain ... with -1 click is a change")
+check(item("Aero", "Rear wing", "Trim it, keep the same front") == ("rear_wing", "delta", -1), "trim it, keep the same front is a change")
+
 done()
