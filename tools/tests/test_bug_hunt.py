@@ -762,4 +762,28 @@ for row, want in (
 
 check(item("Aero", "Rear wing", "Rear wing \u2014 drop two clicks") == ("rear_wing", "delta", -2), "a setting name before a dash is not a direction")
 
+# round thirteen
+for row, want in (
+        (("Aero", "Rear wing", "Drop the wing, more speed on the back straight, 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "Trim the wing, more speed on the run to turn 1, 1 click"), ("rear_wing", "delta", -1)),
+        (("Brakes", "Brake bias", "Move it forward, more stability into the back chicane, 0.5 %"), ("brake_bias_pct", "delta", 0.5)),
+        (("Brakes", "Brake bias", "Move it rearward, front tyres take too much load, 1 %"), ("brake_bias_pct", "delta", -1.0)),
+        (("Suspension", "Rear ride height", "Raise the rear, less understeer at the back chicane, 2 mm"), ("rake_mm", "delta", 2.0)),
+        (("Aero", "Rear wing", "Bring it down, more speed on the back straight, 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "Back straight is long, 1 click, lower"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "Long back straight: 1 click, lower"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "Rears go off late in the stint, 1 click, up"), ("rear_wing", "delta", 1)),
+        (("Electronics", "TC", "Rears go off quickly, 1 click, up"), ("tc", "delta", 1)),
+        (("Fuel", "Fuel load", "88 litres to avoid a pit stop"), ("fuel_load", "set", 88.0)),
+        (("Fuel", "Fuel load", "88 litres so we don't have to refuel"), ("fuel_load", "set", 88.0)),
+        (("Fuel", "Fuel load", "88 kg so we can skip the splash"), ("fuel_load", "set", 88.0)),
+        (("Fuel", "Fuel load", "Wet race, add 5 litres"), ("fuel_load", "delta", 5.0)),
+        (("Fuel", "Fuel load", "Rain is coming, so add 5 litres"), ("fuel_load", "delta", 5.0)),
+        (("Fuel", "Fuel load", "Short race, remove 5 litres"), ("fuel_load", "delta", -5.0)),
+        (("Fuel", "Fuel load", "Sprint race - drop 10 litres"), ("fuel_load", "delta", -10.0)),
+        (("Fuel", "Fuel load", "62 litres, add 3 for safety"), ("fuel_load", "set", 62.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+check(item("Fuel", "Fuel load", "30 litres at the pit stop")[0] == "custom", "fuel for a stop is still a note")
+
 done()

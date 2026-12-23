@@ -12712,8 +12712,10 @@ class SetupApplier:
                           r"|forwards?|rearwards?|back)(?:\s+(?:it|wing|rear wing|downforce|bias|preload|tc|abs|rake))?\s*$"
                           r"|^\s*(?:to(?:wards?)?\s+)?(?:the\s+)?(?:rear|front)\s*$")
     # a fragment that tells the crew to do something, as opposed to one describing the car ("rear is too stiff")
-    _RE_DO = re.compile(r"\b(?:drop|lower|raise|add|remove|reduce|increase|decrease|take|trim|soften|stiffen|softer|stiffer|firmer"
-                        r"|forwards?|rearwards?|back|move|shift|bump|go|bring|crank|wind|run)\b")
+    # (the verb opens the fragment: "more speed on the back straight" and "rears go off" are not instructions)
+    _RE_DO = re.compile(r"^\s*(?:(?:please|then|just|and|so|now)\s+)*(?:drop|lower|raise|add|remove|reduce|increase|decrease|take|trim"
+                        r"|back(?!\s+(?:straight|chicane|section|end|half|part|of)\b)|move|shift|bump|go|bring|crank|wind|run)\b"
+                        r"|\b(?:soften|stiffen|softer|stiffer|firmer|forwards?|rearwards?)\b")
     _RE_SAME = re.compile(r"\b(?:no change|unchanged|baseline|as is|as it is|as they are|leave (?:it|them|as|alone)|keep (?:it|them|as)"
                           r"|stay as|same as (?:before|now))\b")
 
@@ -12732,6 +12734,7 @@ class SetupApplier:
             return bool(cls._RE_MORE.search(x) or cls._RE_LESS.search(x))
 
         def points(x):                              # says which way: a direction word, an end of the car, or a sign
+            x = re.sub(r"\bback\s+(?:straight|chicane|section|end|half|part)\b", " ", x)     # a place, not a direction
             return says(x) or bool(re.search(r"forward|front|rear|back|soft|stiff|firm|(?<![\d.])[+-]\s*\d", x))
         # a bare direction in brackets is part of the instruction: "1 click (lower)"
         c_low = re.sub(r"\(([^)]*)\)", lambda b: f", {b.group(1)}" if cls._RE_PURE.match(b.group(1)) else b.group(0), c_low)
@@ -12843,7 +12846,8 @@ class SetupApplier:
             unit_f = r"\s*(?:litres?|liters?|kilos?|kg|l\b)"
             clause_f = re.split(r",|;|\band\b|\bthen\b", lead_f, maxsplit=1)[0]     # the part with the first amount
             if re.search(r"\b(?:at the (?:pit ?)?stop|at lap \d|refuel\w*|pit ?stops?|splash)\b", f"{s_low} {clause_f}") \
-                    and not re.search(r"\b(?:no|\d)[- ]stop\b|\bno (?:pit ?stops?|refuel\w*)|\bwithout\b", f"{s_low} {clause_f}"):
+                    and not re.search(r"\b(?:no|\d)[- ]stop\b|\bno (?:pit ?stops?|refuel\w*)|\bwithout\b"
+                                  r"|\b(?:avoid\w*|skip\w*|sav\w+|don'?t|not have|no need|instead of)\b", f"{s_low} {clause_f}"):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}   # fuel for a stop, not the start
             num_f = r"(\d+(?:\.\d+)?)"
             m_tot = re.search(r"(?:\b(?:to make|for a total of|total(?:ling)? of|to reach|up to)|=)\s*" + num_f + unit_f, lead_f)
@@ -12857,7 +12861,7 @@ class SetupApplier:
             m2 = None
             if one_amount and not m:
                 sep_f = r"(?:^|[,:;]|\s[-\u2013]\s|\bso\b)\s*"
-                m2 = re.match(r"\s*(?:an?\s+)?(add|remove|take out|take off|extra|reduce|drop|lower|cut|top up|up|down|increase|raise|plus|minus)"
+                m2 = re.search(sep_f + r"(?:an?\s+)?(add|remove|take out|take off|extra|reduce|drop|lower|cut|top up|up|down|increase|raise|plus|minus)"
                               r"\s+(?:(?:the\s+)?fuel(?:\s+load)?\s+|it\s+)?(?:by\s+|another\s+|an?\s+extra\s+)?" + num_f + unit_f, lead_f) \
                     or re.search(sep_f + r"(?:(?:run|use|carry|load|go|with|start(?:\s+with)?)\s+)?(?:an?\s+)?()" + num_f + unit_f
                                  + r"\s+(more|extra|less|up|down)(?:\s*$|\s*[,;(]|\s+(?:than|fuel|in|on|for|to|as|so|because|since)\b)", lead_f) \
