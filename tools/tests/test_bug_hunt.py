@@ -610,4 +610,54 @@ check(item("Electronics", "Traction control", "Level 5 (down from 7)")[0] == "cu
       and item("Aero", "Rear wing", "+1 click (was 2 clicks lower at Monza)") == ("rear_wing", "delta", 1),
       "what's in brackets is never the instruction")
 
+# round nine
+for row, want in (
+        (("Differential", "Preload", "Lower (2 clicks)"), ("diff_preload", "delta", -2)),
+        (("Electronics", "TC", "Down (2 clicks)"), ("tc", "delta", -2)),
+        (("Suspension", "Rear anti-roll bar", "Softer, worth 2 % more traction"), ("arb_rear", "delta", -1)),
+        (("Electronics", "TC", "Up 1 to save 2 % rear wear"), ("tc", "delta", 1)),
+        (("Aero", "Rear wing", "Lower to gain 5 kph"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "Less wing, 2 clicks"), ("rear_wing", "delta", -2)),
+        (("Aero", "Rear wing", "Monza has 4 long straights, so drop 2 clicks"), ("rear_wing", "delta", -2)),
+        (("From the radio", "", "It's a 20 lap race so drop the rear wing one click"), ("rear_wing", "delta", -1)),
+        (("From the radio", "", "You've got wheelspin out of turn two so bump TC up one click"), ("tc", "delta", 1)),
+        (("Aero", "Rear wing", "No change \u2014 top speed matters more"), ("rear_wing", "delta", 0)),
+        (("Aero", "Rear wing", "-2"), ("rear_wing", "delta", -2)),
+        (("Brakes", "Brake bias", "Rearward, 1 %"), ("brake_bias_pct", "delta", -1.0)),
+        (("Brakes", "Brake bias", "Rearward, the fronts lock at 2 % slip"), ("brake_bias_pct", "delta", -0.5)),
+        (("Brakes", "Brake ducts", "+1"), ("brake_ducts", "delta", 1)),
+        (("Aero", "Rear wing", "-1 click to save 2 litres"), ("rear_wing", "delta", -1)),
+        (("Tyres", "Starting pressures", "-0.3 psi (62 litres of fuel adds heat)"), ("press_all", "delta", -0.3)),
+        (("Fuel", "Consumption", "2.9 L/lap"), ("fuel_per_lap", "set", 2.9)),
+        (("Fuel", "Burn rate", "2.9 litres a lap"), ("fuel_per_lap", "set", 2.9)),
+        (("Fuel", "Fuel load", "-5"), ("fuel_load", "delta", -5.0)),
+        (("Differential", "Preload", "+10 Nm"), ("diff_preload", "delta", 1)),
+        (("Differential", "Preload", "10 Nm lower"), ("diff_preload", "delta", -1)),
+        (("Suspension", "Rear ride height", "-2"), ("rake_mm", "delta", -2.0)),
+        (("Suspension", "Rear ride height", "Raise for the 30 mm kerbs"), ("rake_mm", "delta", 1.0)),
+        (("Tyres", "Compound", "Wets if it rains, otherwise slicks"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "No wets, stay on slicks"), ("tyre_compound", "set", "slick")),
+        (("Tyres", "Compound", "Wets instead of slicks"), ("tyre_compound", "set", "wet")),
+        (("Tyres", "Compound", "Hard because the medium grains"), ("tyre_compound", "set", "hard")),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Brakes", "Brake bias", "No change"), ("Suspension", "Rear anti-roll bar", "Baseline"), ("Suspension", "Rear dampers", "No change"),
+            ("Suspension", "Rake", "No change"), ("Electronics", "TC", "No change"), ("Suspension", "Rear anti-roll bar", "5"),
+            ("Differential", "Power lock", "+5 %"), ("Electronics", "TC", "Raise to 4"), ("Electronics", "TC", "Raise to level 5"),
+            ("Electronics", "Engine map", "Lean (saves 0.2 litres a lap)")):
+    check(item(*row)[0] == "custom", f"setup item {row} changes nothing on the car (got {item(*row)})")
+
+for row, want in (
+        (("Brakes", "Brake bias", "Reduce front bias 1 %"), ("brake_bias_pct", "delta", -1.0)),
+        (("Brakes", "Brake bias", "Take 1 % off the front"), ("brake_bias_pct", "delta", -1.0)),
+        (("Brakes", "Brake bias", "1 % to the rear"), ("brake_bias_pct", "delta", -1.0)),
+        (("From the radio", "", "When the fronts lock move brake bias 1 percent rearward"), ("brake_bias_pct", "delta", -1.0)),
+        (("Aero", "Rear wing", "Take 1 click out"), ("rear_wing", "delta", -1)),
+        (("Tyres", "Pressures", "Front 26.5, rear 25.5 psi"), ("press_front", "set", 26.5)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
+check(item("Brakes", "Brake bias", "1 % back to the front") == ("brake_bias_pct", "delta", 1.0)
+      and item("Brakes", "Brake bias", "Move back 1 %") == ("brake_bias_pct", "delta", -1.0), "'back to the front' is forward")
+
 done()
