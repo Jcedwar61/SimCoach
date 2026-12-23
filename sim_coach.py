@@ -12454,8 +12454,10 @@ def _radio_steps(text):
             # "... to reduce wheelspin and increase traction": the second verb is still the reason, not a new step,
             # unless it carries an amount ("... and reduce TC one click")
             if "," not in sep and re.match(r"(?i)(?:reduce|increase|decrease|bring|put|nudge|tighten|loosen|leave)\b", chunk) \
-                    and re.search(r"(?i)\bto\s+(?!the\b|a\b|\d)[a-z]+|\bso\b|\bbecause\b|\bfor\s+(?:more|less|better)\b", parts[-1]) \
-                    and not re.search(r"(?i)\d|\b(?:one|two|three|four|half|a\s+(?:click|notch|step|touch|bit|couple))\b", chunk):
+                    and re.search(r"(?i)\bto\s+(?!the\b|a\b|\d)[a-z]+|\bso\b|\bbecause\b|\bfor\s+(?!the\s+(?:front|rear)s?\b|\d)[a-z]+", parts[-1]) \
+                    and not re.search(r"(?i)\d|\b(?:one|two|three|four|half|an?\s+(?:extra\s+|more\s+)?(?:click|notch|step|touch|bit|couple|millimet\w*|percent)|another\s+(?:click|notch|step))\b",
+                                      re.sub(r"(?i)\b(?:turns?|corners?|sectors?|laps?|stints?)\s+(?:\d+|one|two|three|four)"
+                                             r"(?:\s*(?:and|&|,|-|to)\s*(?:\d+|one|two|three|four))*|\bt\d+\b", " ", chunk)):
                 parts[-1] += sep + chunk
             else:
                 parts.append(chunk)
@@ -12791,6 +12793,9 @@ class SetupApplier:
         plain = re.sub(r"\([^)]*\)?", " ", c_low)
         if cls._RE_STAY.search(plain):
             return True
+        if re.match(r"\s*(?:keep|leave|hold)\b[^,;:]*?\b(?:where\s+(?:it\s+is|they\s+are)|alone)\b(?!\s*(?:,|;|:|\s-\s|but|and|then))", plain) \
+                and not re.search(r"\d|\ba\s+click\b", plain):
+            return True                             # "Keep TC where it is to protect the rears": the reason changes nothing
         m = cls._RE_SAME.search(plain)
         if m and not re.search(r"\d", plain):
             before = plain[:m.start()]              # "Lower a click to keep the same balance" does ask for something
@@ -12982,6 +12987,11 @@ class SetupApplier:
             return m_r.group(2) if lo < 15 and lo < hi <= max(2 * lo, lo + 10) else m_r.group(0)
         c_low = re.sub(r"(?<![\d.])(\d+(?:\.\d+)?)(?:[-\u2013]|\s+to\s+)[+-]?(\d+(?:\.\d+)?)(?=\s*(?:litres?|liters?|kilos?|kg|l\b))",
                        fuel_range, c_low)
+        # a turn, corner or sector number is never the amount ("increase traction out of turn 4")
+        c_low = re.sub(r"\b(turn|corner|sector)s?\s+\d+(?:\s*(?:and|&|,|-|to)\s*\d+)*(?![\d.]|\s*(?:clicks?|notch\w*|steps?|%|percent|psi|mm|litres?|liters?|kg))",
+                       r"\1", c_low)
+        if not s_low.strip() and re.search(r"\bcompound\b[^,;]*?\d{2}(?:\.\d+)?\s*psi", c_low):
+            c_low = re.sub(r"^.*?\bcompound\s+(?:at\s+|with\s+|and\s+|on\s+)?", "", c_low)    # spoken "the medium compound at 26.5 psi cold"
         # Which setting the row is about. A row that names it in its setting name stays on it, whatever its area or its
         # reason say ("Rear anti-roll bar: soften 1 click, allowing better rotation", "Brakes / ABS: +1"). Otherwise the
         # instruction decides, up to the first mention of a different setting ("Raise TC 1 click to cover the low wing").
@@ -13043,10 +13053,11 @@ class SetupApplier:
                 r"\b(?:stop|pit)\s+(?:on|around|at)\s+lap\b|^\s*(?:(?:then|for|taking|take|with)\s+)?(?:(?:\d+|new|fresh)\s+)*"
                 r"(?:tyres?|tires?|mediums?|softs?|hards?|slicks?|wets?|inters?)\s+and\s+\d", c_low)
             first_amt = re.search(r"\d+(?:\.\d+)?" + unit_f, c_low)
-            if stop_frag and (re.search(r"\b(?:start\w*|pack|load|fill|fuel\s+to|go\s+with)\b", c_low[:first_amt.start()] if first_amt else "")
+            m_onlap = re.search(r"\b(?:stop|pit)\s+(?:on|around|at)\s+lap\b", c_low)
+            if stop_frag and (bool(m_onlap and first_amt and first_amt.start() < m_onlap.start() and "at the stop" not in c_low) or (re.search(r"\b(?:start\w*|pack|load|fill|fuel\s+to|go\s+with)\b", c_low[:first_amt.start()] if first_amt else "")
                               or re.search(r"\bfor\s+the\s+start\b|\bto\s+start\b|\bfirst\s+stint\b|\bno[- ]stop\b", c_low)
                               or (not re.search(r"\b(?:stop|pit)\s+(?:on|around|at)\s+lap\b", c_low)
-                                  and not re.match(r"\s*(?:then|for|taking|take|with)\b", c_low) and "at the stop" not in c_low)):
+                                  and not re.match(r"\s*(?:then|for|taking|take|with)\b", c_low) and "at the stop" not in c_low))):
                 stop_frag = None                     # "Start with 60 litres and pit around lap 14", "Mediums and 60 litres for the start"
             if (names_f and not re.search(no_stop_f, s_low)) or (at_f and not starts_f and not re.search(no_stop_f, clause_f)) or stop_frag:
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}   # fuel for a stop, not the start
@@ -13149,8 +13160,12 @@ class SetupApplier:
             target_f = re.search(r"\b(?:to|at|with|on)\s+" + n_f + unit_f + r"\b", c_low) or re.match(
                 r"\s*(?:(?:run|use|carry|load|fill|go\s+with|start\s+(?:with|on))\s+)?" + n_f + unit_f
                 + r"\b\s*(?:$|[(,:;-]|\b(?:plus|incl\w*|for|with|and)\b)", c_low)
+            if target_f and (re.search(n_f + unit_f + r"\b\s+(?:(?:of|in|as|for\s+the|for)\s+)?(?:spare|margin|reserve|extra|more|safety|formation)\b",
+                                       c_low)
+                             or re.search(r"\b(?:margin|reserve|spare|top\s+up|buffer)\b", c_low[:target_f.start() + 1])):
+                target_f = None                      # "with 3 litres spare", "set the reserve to 3 litres": the margin, not the tank
             if v < 10 and not target_f and re.search(r"\b(?:add\w*|extra|plus|more|another|remov\w*|take|drop\w*|reduc\w*|decreas\w*|increas\w*|rais\w*|lower\w*"
-                                    r"|less|fewer|minus|cut|trim|bump|margin|reserve|spare|top\s+up|short-?fill|safety|formation)\b", c_low):
+                                    r"|less|fewer|minus|cut|trim|bump|margin|reserve|spare|top\s+up|short-?fill|safety|formation|sav\w+)\b", c_low):
                 # a few litres in a row that talks about a change is not the whole tank: say nothing rather than drain it
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
             return {"key": "fuel_load", "op": "set", "val": v, "badge": f"{v:g} {u} ✓"}
