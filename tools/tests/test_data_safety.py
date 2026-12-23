@@ -31,6 +31,15 @@ saved = json.load(open(real.CONFIG_PATH, encoding="utf-8"))
 check(saved["driver_name"] == "Sam" and saved["openai_api_key"] == "sk-test", "saved (no encryption off Windows)")
 check(not glob.glob(real.CONFIG_PATH + ".*.tmp"), "no temp files left behind")
 check(real.load_config()["openai_api_key"] == "sk-test", "and read back")
+_old = json.load(open(real.CONFIG_PATH, encoding="utf-8"))
+with open(real.CONFIG_PATH, "w", encoding="utf-8") as fh:
+    json.dump({**_old, "voice": "elevenlabs:21m00Tcm4TlvDq8ikWAM", "spotter_voice": "elevenlabs",
+               "elevenlabs_api_key": "old"}, fh)
+_c = real.load_config()
+check(_c["voice"] == real.DEFAULT_CONFIG["voice"] and _c["spotter_voice"] == real.DEFAULT_CONFIG["spotter_voice"]
+      and "elevenlabs_api_key" not in _c, "6.25 ElevenLabs voices go back to the defaults and the key is dropped")
+with open(real.CONFIG_PATH, "w", encoding="utf-8") as fh:
+    json.dump(_old, fh)
 check(real.seal_secret("") == "" and real.open_secret("plain") == "plain", "plain keys from older versions still work")
 check(real.open_secret("dpapi:not-base64!") == "", "a key that can't be decrypted comes back empty")
 

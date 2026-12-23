@@ -15,11 +15,11 @@ fixed it.
 
 - **Keep your hands on the wheel:** the coach speaks its calls over the radio, and you talk back by holding a wheel button (F8 works too). Tyre temperatures, fuel and gap callouts arrive while you drive. The crew can play through a VR headset: pick it under Settings → Voice & audio.
 - **Free to use, no subscription:** SimCoach is a free, noncommercial project (see [LICENSE](LICENSE)). Its coaching runs on your PC. Its AI answers and written analysis use your own OpenAI, Google Gemini, DeepSeek or Anthropic (Claude) key, so you pay only the provider's usage costs, if any.
-- **Works offline where it can:** speech recognition runs on your PC. AI answers and the online voices (Microsoft, Google, and ElevenLabs if you use it) need internet access.
+- **Works offline where it can:** speech recognition runs on your PC. AI answers and the online voice engine need internet access.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.25)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.26)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -102,10 +102,11 @@ and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 ## What's new
 
-### What's new in 6.25
+### What's new in 6.26
 
-- **ElevenLabs cloud voices:** pick *ElevenLabs (your voice ID below)* as the coach voice and paste your ElevenLabs
-  API key and a voice ID from your voice library. If ElevenLabs is unavailable, the coach plays the Microsoft voice.
+- **ElevenLabs voices removed:** the ElevenLabs voice option added in 6.25 is gone. If the coach or a crew member was
+  set to an ElevenLabs voice, that role goes back to its default voice, and the saved ElevenLabs key is dropped the
+  next time settings are saved.
 
 ### What's new in 6.24
 
