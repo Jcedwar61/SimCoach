@@ -65,6 +65,8 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - ElevenLabs voices removed (6.26):
+    * The voice option added in 6.25 is gone. Any role set to an ElevenLabs voice goes back to its default voice.
   - Claude as an AI provider (6.24):
     * Settings now lists Anthropic (Claude) next to OpenAI, Google Gemini and DeepSeek. Paste an Anthropic API key
       (get one at console.anthropic.com) and pick a model: Opus 5.5 is the default; Sonnet and Haiku 5.5 are

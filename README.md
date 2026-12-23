@@ -19,7 +19,7 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.25)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.26)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -101,6 +101,12 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in 6.26
+
+- **ElevenLabs voices removed:** the ElevenLabs voice option added in 6.25 is gone. If the coach or a crew member was
+  set to an ElevenLabs voice, that role goes back to its default voice, and the saved ElevenLabs key is dropped the
+  next time settings are saved.
 
 ### What's new in 6.24
 

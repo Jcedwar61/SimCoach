@@ -2,6 +2,11 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.26
+* **ElevenLabs voices removed:** the ElevenLabs voice option and its two Settings fields, added in 6.25, are gone. If
+  the coach or a crew member was set to an ElevenLabs voice, that role goes back to its default voice, and the saved
+  ElevenLabs key is dropped the next time settings are saved.
+
 ## What's new in 6.25
 * **ElevenLabs cloud voices:** pick *ElevenLabs (your voice ID below)* as the coach voice in Settings, paste your
   ElevenLabs API key and a voice ID from your ElevenLabs voice library. Speaking speed follows the Settings slider.
