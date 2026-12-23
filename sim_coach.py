@@ -13344,11 +13344,21 @@ class SetupApplier:
                       r"|(?:on|to)\s+(?:the\s+)?(?:wet|soft|medium|hard)\s*$)")
             # "inters not slicks": the tyre before the "not"
             now = [re.split(r"\s(?:not|rather\s+than|instead\s+of)\s+(?=(?:the\s+)?(?:wets?|inters?|slicks?|softs?|mediums?|hards?)\b)", x)[0] for x in now]
+            t_any = r"\b(wet|inter|slick|soft|medium|hard)"
+            off_w = (r"\b(?:wets?|inters?|intermediates?|slicks?|softs?|mediums?|hards?)\s+(?:come\s+|comes\s+)?off\s*$"
+                     r"|^\s*(?:take|remove|ditch|bin|lose|dump)\s+(?:off\s+)?the\s+\w+\s*$|\b(?:is|are)\s+too\s+\w+\s*$")
+            now = [x for k, x in enumerate(now) if not (re.search(off_w, x) and any(re.search(tyre_w, y) for y in now[k + 1:]))]   # "Wets off, slicks on"
+            m_last = len(now) > 1 and re.match(r"\s*(?:(?:go|take|fit|use|run|start)\s+(?:with\s+|on\s+)?)?(?:the\s+)?(wet|inter|slick|soft|medium|hard)\w*\s*$", now[-1])
+            if m_last:                              # "Inters and slicks: slicks": the choice between the two comes last
+                seen_t = set(re.findall(t_any, " ".join(now[:-1])))
+                if m_last.group(1) in seen_t and len(seen_t) > 1:
+                    now = [now[-1]]
             def cut_t(y):                           # "slicks and wets ready": the first is the one to fit
-                m_k = re.search(r"(?<=s)\s+(?:and|with)\s+(?:keep\s+|have\s+)?(?:the\s+)?(?:wets?|inters?|slicks?)\b\s*(.*)$", y)
+                m_k = re.search(r"(?<=s)(?:\s+(?:from\s+(?:the\s+)?(?:start|off|green|lights|lap\s+(?:1|one))|at\s+the\s+start|on\s+the\s+car|on))?"
+                                r"\s+(?:and|with)\s+(?:keep\s+|have\s+)?(?:a\s+set\s+of\s+)?(?:the\s+)?(?:wets?|inters?|slicks?)\b\s*(.*)$", y)
                 if m_k and not re.search(r"\b(?:between|both|either|patch\w*|showers?|stops?|skip|forget|ditch|bin|lose|dump|off|leave|park)\b", y[:m_k.start()]) \
                         and re.match(r"(?:$|ready|on\s+standby|in\s+reserve|handy|spare|later|in\s+the\s+(?:garage|pits?|pit\s+box)|for\s+(?:later|the\s+stop|when)"
-                                     r"|at\s+the\s+stop|after|from\s+lap|when|once|(?:go|goes|going)\s+on\s+(?:at|after|later|when|once|from)|to\s+hand|as\s+(?:a\s+)?back-?up)", m_k.group(1)):
+                                     r"|at\s+the\s+stop|after|from\s+lap|when|once|(?:go|goes|going)\s+on\s+(?:at|after|later|when|once|from)|to\s+hand|as\s+(?:a\s+)?back-?up|(?:just\s+)?in\s+case|available|warm|in\s+the\s+blankets|on\s+the\s+trolley)", m_k.group(1)):
                     return y[:m_k.start()]          # (only a tyre that is kept ready: "between inters and slicks: slicks" is slicks)
                 return y
             named_t = [cut_t(y) for y in now if re.search(tyre_w, y) and not re.search(

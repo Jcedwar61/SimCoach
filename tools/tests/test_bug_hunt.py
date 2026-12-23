@@ -2092,4 +2092,27 @@ for ch, want in (
 check(item("Tyres", "Compound", "We start on wets and slicks go on at the stop") == ("tyre_compound", "set", "wet"), "slicks go on at the stop")
 check(item("Tyres", "Compound", "Come off the wets and slicks go on") == ("tyre_compound", "set", "slick"), "slicks go on")
 
+# round fifty-three
+for ch, want in (
+        ("Wets from the start with slicks ready", "wet"),
+        ("Mediums from the start with wets ready", "medium"),
+        ("Wets on the car with slicks ready", "wet"),
+        ("Wets with slicks just in case", "wet"),
+        ("Mediums with wets in case it rains", "medium"),
+        ("Wets and slicks: slicks", "slick"),
+        ("Inters and slicks, slicks", "slick"),
+        ("Inters or slicks: slicks", "slick"),
+        ("Inters or slicks: inters", "wet"),
+        ("Wets off, slicks on", "slick"),
+        ("Remove the wets, fit slicks", "slick"),
+        ("Wets and inters are too slow: slicks", "slick"),
+        ("Slicks, wets ready", "slick"),
+        ("Wet track, slicks are too slow", "slick"),
+        ("Between inters and slicks: slicks", "slick"),
+        ("Slicks from the start", "slick"),
+        ("Soft", "slick"),
+        ("Hard, the mediums grain", "hard"),
+):
+    check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
+
 done()
