@@ -13334,6 +13334,10 @@ class SetupApplier:
                 m_so = re.match(r"(\s*(?:we\s+)?(?:start|begin)\s+on\s+(?:the\s+)?(?:full\s+)?(?:wets?|inters?|intermediates?|slicks?|softs?|mediums?|hards?))\s+and\s+\S", x)
                 if m_so:                            # "Start on wets and fit slicks if it dries": the start tyre
                     x, after = m_so.group(1), ""
+                if before == "but" and now and now[-1] == prev and not re.search(named, x) \
+                        and re.search(r"\boverheat|\bdegrad|\bwear|\b(?:drops?|falls?|go|goes)\s+off\b|\bonly\s+last|\btoo\b|\bgrain|\bblister|\bwon'?t\b|n't\b", x):
+                    now[-1] = prev + " but " + x    # "Softs are quick but overheat, mediums": the fault after "but" is the soft's
+                    continue
                 if not re.search(named, x) or re.match(r"\s*(?:no|not|don'?t|never|avoid)\b", x):
                     continue
                 if re.search(r"\b(?:track|circuit|surface|line|weather|conditions?|it)\s+(?:is|are|was|looks?|stays?|will\s+be|'s)\s+(?:still\s+|very\s+|too\s+)?"
@@ -13737,7 +13741,9 @@ class SetupApplier:
                 and re.search(r"\bto\s+(?:level\s+|position\s+|setting\s+)?\d", c_low.split("(")[0]):
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "raise to 4": a level to set
         if a_low != "electronics" and not re.search(r"\b(?:tc|abs)\b|traction\s+control", text) \
-                and not cls._dir(c_low) and not re.search(r"\d|click|step|notch", c_low):
+                and not re.search(r"\d|click|step|notch|\b(?:one|two|three|four|couple)\b", c_low) \
+                and not (cls._dir(c_low) and re.match(r"\W*(?:(?:let'?s|we|i'?d|please|just|then|and|go|run|give\s+(?:me|it)|have|turn|bring|put|take|wind|dial)\s+)*(?:the\s+|some\s+|a\s+(?:bit|touch|little)\s+(?:of\s+)?)?"
+                                              r"(?:(?:more|less|extra|add|raise|lower|increase|reduce|drop|higher|up|down)\b[^,;.]{0,12}\btraction\b|traction\s+(?:up|down|higher|lower)\b)", c_low)):
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "overheating on traction": a reason
         if a_low == "electronics" or names_aid:
             lead = cls._lead(c_low)
