@@ -12447,8 +12447,11 @@ def _radio_steps(text):
     steps = []
     for sent in re.split(r"(?<=[.!?])\s+", text or ""):
         for part in re.split(r",\s+(?:and\s+)?|\s+and\s+(?=(?:set|shift|move|run|drop|bump|soften|stiffen|raise|lower|"
-                             r"open|close|trim|add|take|go|keep|pack|load|fill|target|bleed|start|reduce|increase|decrease|bring|put"
-                             r"|nudge|tighten|loosen|leave)\b)", sent):
+                             r"open|close|trim|add|take|go|keep|pack|load|fill|target|bleed|start)\b"
+                             # (these also end a reason, "... to reduce wheelspin and increase traction": a step only with an amount)
+                             r"|(?:reduce|increase|decrease|bring|put|nudge|tighten|loosen)\b[^,;.]*?"
+                             r"(?:(?:\d|\b(?:one|two|three|four|half|a)\b)\s*(?:a\s+)?(?:clicks?|per\s?cent|%|psi|litres?|liters?|mm|millimet\w*"
+                             r"|notch\w*|steps?)\b|\bby\s+(?:\d|one|two|three|four|half)\b))", sent):
             part = part.strip(" .!?")
             if len(part.split()) >= 2 and _RE_SETUP_WORD.search(part) and not re.match(r"(?i)(coach|copy|setup's|trust)\b", part):
                 steps.append(part[:1].upper() + part[1:])
@@ -12962,7 +12965,7 @@ class SetupApplier:
             s_low = s_low.replace("cooling", "ducts")       # "Brake cooling: open 1 click" is the ducts, not the bias
         s_low, c_low = (re.sub(r"\bshock(?: absorber)?s?\b", "dampers", x) for x in (s_low, c_low))
         for w_str, d_str in cls._WORD_NUMS:
-            c_low = re.sub(rf"\b{w_str}\b", d_str, c_low)
+            c_low = re.sub(rf"(?<![-\w]){w_str}(?!\w)", d_str, c_low)        # not the "four" of "sixty-four"
 
         def fuel_range(m_r):
             # a small fuel amount given as a range is its upper end: "Add 2-3 litres" adds 3, it does not set the tank to 3
@@ -13028,19 +13031,29 @@ class SetupApplier:
             at_f = re.search(r"\b(?:at|in|during|for|on)\s+(?:the|your|each|every)\s+(?:(?:first|second|third|next|final|last|pit)\s+)*stops?\b(?!-free)"
                              r"|\bwhen\s+(?:you|we)\s+pit\b|\d\s*(?:litres?|liters?|kilos?|kg|l)?\s+(?:more\s+|extra\s+)?(?:at|on)\s+lap\s+\d+|^\s*(?:then\s+)?refuel|\brefuel(?:ling)?\s+(?:with\s+)?\d"
                              r"|\bsplash\s+of\b|^\s*(?:a\s+)?splash\b", clause_f)
-            if (names_f and not re.search(no_stop_f, s_low)) or (at_f and not starts_f and not re.search(no_stop_f, clause_f)):
+            stop_frag = not s_low.strip() and re.search(
+                r"\b(?:stop|pit)\s+(?:on|around|at)\s+lap\b|^\s*(?:(?:then|for|taking|take|with)\s+)?(?:(?:\d+|new|fresh)\s+)*"
+                r"(?:tyres?|tires?|mediums?|softs?|hards?|slicks?|wets?|inters?)\s+and\s+\d", c_low)
+            if (names_f and not re.search(no_stop_f, s_low)) or (at_f and not starts_f and not re.search(no_stop_f, clause_f)) or stop_frag:
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}   # fuel for a stop, not the start
             num_f = r"(\d+(?:\.\d+)?)"
             m_tot = re.search(r"(?:\b(?:to make|for a total of|total(?:ling)? of|to reach|up to)|=)\s*" + num_f + unit_f, lead_f)
-            chg_f = r"(?:[+-]\s*|\b(?:add|increase|raise|reduce|drop|lower|cut|trim|up|down|from|by)\s+(?:by\s+|from\s+)?)"
-            m_top = re.search(r"(?:\+\s*|\b(?:add|up|plus)\s+)" + num_f + unit_f + r"\s+(?:on\s+top\s+of|over|to\s+the|from)\s+(?:the\s+)?\d+(?:\.\d+)?"
-                              + unit_f, lead_f)
-            if m_top and not m_tot and float(m_top.group(1)) < 15:      # "+3 litres on top of 59 litres": 3 more, not a 3-litre tank
-                d = float(m_top.group(1))
+            unit_b = unit_f + r"\b"
+            chg_f = (r"(?:[+-]\s*|\b(?:add|adding|remove|take\s+out|take\s+off|extra|plus|minus|increase|raise|reduce|decrease|drop|lower|cut"
+                     r"|trim|bump|another|short-?fill|top\s+up|up|down|from|by)\s+(?:(?:the\s+)?fuel(?:\s+load)?\s+|it\s+)?"
+                     r"(?:(?:by|from|another|an?\s+extra|about|around|roughly)\s+)*)")
+            less_f = r"remove|take|reduce|decrease|drop|lower|cut|trim|minus|down|short-?fill"
+            m_top = re.search(r"(\+\s*|-\s*|\b(?:add|up|plus|" + less_f + r")\s+(?:by\s+)?|^\s*)" + num_f + unit_b
+                              + r"\s+(?:on\s+top\s+of|over|to|from|off|out\s+of)\s+(?:(?:the|our|your|my|last\s+week'?s)\s+)?(?:(?!to\b|a\b)[a-z']+\s+){0,2}"
+                              r"\d+(?:\.\d+)?" + unit_b, lead_f)
+            if m_top and not m_tot and float(m_top.group(2)) < 15 and not re.search(r"\d" + unit_f, lead_f[:m_top.start()]) \
+                    and (re.search(r"\s+(?:on\s+top\s+of|over|from|off|out\s+of)\s|\sto\s+[a-z]", lead_f[m_top.end(2):m_top.end()])):
+                # "+3 litres on top of 59 litres", "drop 3 litres from the 62 litres": a change, not a 3-litre tank
+                d = float(m_top.group(2)) * (-1 if re.match(r"-|(?:" + less_f + r")\b", m_top.group(1).strip()) else 1)
                 return {"key": "fuel_load", "op": "delta", "val": d, "badge": f"{d:+g} {u} ✓"}
             if not m_tot:                            # "add 3 litres to 62 litres", "+3 litres, so 62 litres": 62 is the load
-                m_tot = re.search(r"(?:" + chg_f + r"\d+(?:\.\d+)?" + unit_f + r"\s*,?\s*(?:to|so|taking\s+it\s+to|to\s+get\s+to)"
-                                  r"|\d" + unit_f + r"\s*(?:\u2192|->))\s+" + num_f + unit_f
+                m_tot = re.search(r"(?:" + chg_f + r"\d+(?:\.\d+)?" + unit_b + r"\s*[,:]?\s*(?:to|so|taking\s+it\s+to|to\s+get\s+to)"
+                                  r"|\d" + unit_b + r"\s*(?:\u2192|->))\s+" + num_f + unit_b
                                   + r"(?!\s*(?:lighter|less|under|short|saved|per|a\b|an\b|at\b|by\b|if\b|more|fewer|each|/))", lead_f)
                 if m_tot and float(m_tot.group(1)) < 15:
                     m_tot = None
@@ -13073,12 +13086,12 @@ class SetupApplier:
             if not m and not m2:                     # "3 litres more than the calculated 58 litres"
                 m2 = re.match(r"\s*(?:an?\s+)?()" + num_f + unit_f + r"\s+(more|extra|less)\s+than\b", lead_f)
             m_lap = re.match(r"\s*(?:\+\s*|(?:add|plus|another)\s+(?:an?\s+)?(?:extra\s+)?|an?\s+extra\s+|extra\s+)(\d+(?:\.\d+)?\s+)?"
-                             r"(?:extra\s+|more\s+)?laps?\b|\s*(\d+(?:\.\d+)?)\s+(?:(?:extra|more)\s+laps?\b|laps?\s+of\s+(?:margin|reserve|spare)\b)",
-                             c_low)
+                             r"(?:extra\s+|more\s+)?laps?\b|\s*(?:(?:carry|allow)\s+)?(\d+(?:\.\d+)?)\s+(?:(?:extra|more)\s+laps?\b"
+                             r"|laps?\s+(?:of\s+|as\s+)?(?:margin|reserve|spare)\b)", c_low)
             lap_amts = re.findall(r"(\d+(?:\.\d+)?)" + unit_f, c_low)
             n_lap = float((m_lap.group(1) or m_lap.group(2) or "1").strip()) if m_lap else 0
-            if not m and not m2 and m_lap and len(lap_amts) == 1 and n_lap <= 3 and float(lap_amts[0]) <= 5 * n_lap \
-                    and not re.search(r"\btotal\b|=|" + unit_f + r"\s*(?:(?:per|a|each)\s+|/\s*)lap\b", c_low) and "qual" not in s_low:
+            if not m and not m2 and m_lap and len(lap_amts) == 1 and n_lap <= 3 and float(lap_amts[0]) <= 15 * n_lap and float(lap_amts[0]) < 15 \
+                    and not re.search(r"\btotal\b|=|" + unit_f + r"\s*(?:(?:per|a|each)\s+|/\s*)lap\b", c_low) and "qual" not in f"{s_low} {c_low}":
                 d = float(lap_amts[0])               # "+1 lap of margin (3 litres)": 3 litres on top, not a 3-litre tank
                 return {"key": "fuel_load", "op": "delta", "val": d, "badge": f"{d:+g} {u} ✓"}
             if m or m2:                              # "+5 litres", "add 5 litres", "3 litres less": an amount on top
@@ -13112,11 +13125,16 @@ class SetupApplier:
             if not m and not re.search(r"strateg|saving|\bmap\b|\bmix\b|\bplan\b|\bmode\b", s_low):
                 # a bare number is the load ("62") unless it counts something else ("1 stop", "turn 1", "lap 10", "mix 2")
                 m = re.search(r"(?<!turn )(?<!corner )(?<!lap )(?<!map )(?<!mix )(?<!mode )(?<!\bt)(?<![\d.])(\d+(?:\.\d+)?)"
-                              r"(?![\d.]*[- ]*(?:stops?|laps?|minutes?|mins?|hours?|%|percent|tyres?|tires?|new|fresh|sets?|mediums?"
+                              r"(?![\d.]*[- ]*(?:(?:(?:extra|more|additional|formation|safety|spare|racing|green-flag|full|flying|timed)\s+)*laps?"
+                              r"|stops?|stints?|minutes?|mins?|hours?|%|percent|tyres?|tires?|new|fresh|sets?|mediums?"
                               r"|softs?|hards?|slicks?|wets?|inters?)\b)", c_low)
             if not m:                                # "full tank", "enough for the race": no amount to set
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
             v = float(m.group(1))
+            if v < 10 and re.search(r"\b(?:add\w*|extra|plus|more|another|remov\w*|take|drop\w*|reduc\w*|decreas\w*|increas\w*|rais\w*|lower\w*"
+                                    r"|less|fewer|minus|cut|trim|bump|margin|reserve|spare|top\s+up|short-?fill|safety|formation)\b", c_low):
+                # a few litres in a row that talks about a change is not the whole tank: say nothing rather than drain it
+                return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}
             return {"key": "fuel_load", "op": "set", "val": v, "badge": f"{v:g} {u} ✓"}
         if strategy or "plan" in s_low or (re.search(r"\bstops?\b", s_low) and "bump" not in s_low) \
                 or (re.search(r"\b(?:no|\d+)[- ]stop\b", lead_c)
@@ -13373,6 +13391,10 @@ class SetupApplier:
                 d = n if (way > 0 or (not way and "stiff" in c_low and "soft" not in c_low)) else -n
             return {"key": f"arb_{scope}", "op": "delta", "val": d, "badge": f"ARB {d:+d} ✓"}
         if a_low == "differential" or "preload" in text or re.search(r"\bdiff(?:s|erential\w*)?\b", text):
+            # a looser or more open diff is less preload; a tighter one is more
+            if not cls._no_change(c_low):
+                c_low = re.sub(r"\bmore\s+open\b|\blooser\b|\bloosen\b|\bopen(?:er)?\b(?!\s+(?:diff|enough))", "lower", c_low)
+                c_low = re.sub(r"\btighter\b|\btighten\b", "raise", c_low)
             lead = cls._lead(c_low)
             if ("preload" not in text and re.search(r"\b(?:ramps?|lock|power|coast|accel\w*|decel\w*)\b", s_low)) \
                     or re.search(r"\d\s*(?:%|percent)", lead):

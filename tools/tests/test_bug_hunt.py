@@ -1495,4 +1495,44 @@ check(item("From the radio", "", "Four tyres and fuel to the end")[0] != "fuel_l
 steps_ = [x for x in sc._radio_steps("Increase the rear wing by one click and reduce traction control by one.")]
 check(len(steps_) == 2, f"'and reduce' starts a second step (got {steps_})")
 
+# round thirty-five
+for row, want in (
+        (("Fuel", "Starting fuel", "62 litres, up 3 litres from the 59 litres calculated"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "62 litres: +3 litres over the 59 litres needed"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "Remove 4 litres, so 58 litres"), ("fuel_load", "set", 58.0)),
+        (("Fuel", "Starting fuel", "Take out 4 litres, so 58 litres"), ("fuel_load", "set", 58.0)),
+        (("Fuel", "Starting fuel", "Add another 3 litres to 65 litres"), ("fuel_load", "set", 65.0)),
+        (("Fuel", "Starting fuel", "Plus 3 litres, so 65 litres"), ("fuel_load", "set", 65.0)),
+        (("Fuel", "Fuel load", "Reduce fuel 4 litres to 58 litres"), ("fuel_load", "set", 58.0)),
+        (("Fuel", "Starting fuel", "Short-fill 5 litres to 57 litres"), ("fuel_load", "set", 57.0)),
+        (("Fuel", "Starting fuel", "62 litres, so 20 litres lighter than qualifying"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "Allow 1 lap of margin (3 litres)"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "Carry 2 laps of margin (6 litres)"), ("fuel_load", "delta", 6.0)),
+        (("Fuel", "Starting fuel", "+1 lap of margin (12 litres)"), ("fuel_load", "delta", 12.0)),
+        (("Fuel", "Fuel load", "Carry 5 laps of fuel (14 litres)"), ("fuel_load", "set", 14.0)),
+        (("Fuel", "Starting fuel", "Drop 3 litres from the 62 litres"), ("fuel_load", "delta", -3.0)),
+        (("Fuel", "Starting fuel", "Take 3 litres off the 62 litres"), ("fuel_load", "delta", -3.0)),
+        (("Fuel", "Starting fuel", "Add 3 litres on top of the calculated 59 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "3 litres on top of 59 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Starting fuel", "Add 3 litres to 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "Fuel for 20 racing laps: 62 litres"), ("fuel_load", "set", 62.0)),
+        (("Fuel", "Starting fuel", "Sixty-two litres"), ("custom", "set", "Sixty-two litres")),
+        (("Differential", "Preload", "Loosen 1 click"), ("diff_preload", "delta", -1)),
+        (("Differential", "Preload", "Open 1 click"), ("diff_preload", "delta", -1)),
+        (("Differential", "Preload", "Tighten 1 click"), ("diff_preload", "delta", 1)),
+        (("Differential", "Preload", "+1 click"), ("diff_preload", "delta", 1)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Fuel", "Starting fuel", "1 extra lap of fuel"), ("Fuel", "Starting fuel", "Race distance plus 1 formation lap"),
+            ("Fuel", "Starting fuel", "Enough for 2 stints"), ("From the radio", "", "For four tyres and 25 litres"),
+            ("From the radio", "", "then one stop on lap 15 for 30 litres")):
+    check(item(*row)[0] == "custom", f"not a fuel load: {row} (got {item(*row)})")
+for line_, n_ in (("Raise TC one click to reduce wheelspin and increase traction.", 1),
+                  ("Soften the rear anti-roll bar one click to reduce wheelspin and increase traction out of the hairpin.", 1),
+                  ("Raise the rear wing two clicks to reduce oversteer and increase downforce.", 1),
+                  ("Increase the rear wing by one click and reduce traction control by one.", 2),
+                  ("Raise the rear wing one click and reduce diff preload one click.", 2)):
+    got_ = list(sc._radio_steps(line_))
+    check(len(got_) == n_, f"{line_!r} is {n_} step(s) (got {got_})")
+
 done()
