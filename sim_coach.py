@@ -12712,10 +12712,11 @@ class SetupApplier:
                           r"|forwards?|rearwards?|back)(?:\s+(?:it|wing|rear wing|downforce|bias|preload|tc|abs|rake))?\s*$"
                           r"|^\s*(?:to(?:wards?)?\s+)?(?:the\s+)?(?:rear|front)\s*$")
     # a fragment that tells the crew to do something, as opposed to one describing the car ("rear is too stiff")
-    # (the verb opens the fragment: "more speed on the back straight" and "rears go off" are not instructions)
-    _RE_DO = re.compile(r"^\s*(?:(?:please|then|just|and|so|now)\s+)*(?:drop|lower|raise|add|remove|reduce|increase|decrease|take|trim"
-                        r"|back(?!\s+(?:straight|chicane|section|end|half|part|of)\b)|move|shift|bump|go|bring|crank|wind|run)\b"
-                        r"|\b(?:soften|stiffen|softer|stiffer|firmer|forwards?|rearwards?)\b")
+    # ("more speed on the back straight" and "rears go off" are not instructions: the vaguer verbs must open the fragment)
+    _RE_DO = re.compile(r"^\s*(?:(?:please|then|just|and|so|now)\s+)*(?:take|back(?!\s+(?:straight|chicane|section|end|half|part|of)\b)"
+                        r"|move|shift|bump|go|bring|crank|wind|run)\b"
+                        r"|\b(?:drop(?:ping)?|lower(?:ing)?|rais(?:e|ing)|add(?:ing)?|remov(?:e|ing)|reduc(?:e|ing)|increas(?:e|ing)"
+                        r"|decreas(?:e|ing)|trim(?:ming)?|soften|stiffen|softer|stiffer|firmer|forwards?|rearwards?)\b")
     _RE_SAME = re.compile(r"\b(?:no change|unchanged|baseline|as is|as it is|as they are|leave (?:it|them|as|alone)|keep (?:it|them|as)"
                           r"|stay as|same as (?:before|now))\b")
 
@@ -12748,7 +12749,11 @@ class SetupApplier:
         for i in range(0, len(toks), 2):
             if toks[i] and toks[i].strip():
                 pieces.append(toks[i])
-                marked.append(bool(i and cls._RE_REASON.match(toks[i - 1])))      # it follows "to", "for", "because"...
+                why = bool(i and cls._RE_REASON.match(toks[i - 1]))               # it follows "to", "for", "because"...
+                if why and toks[i - 1].strip() == "to" and not cls._RE_AMOUNT.search(toks[i - 2]) and not says(toks[i - 2]) \
+                        and re.search(r"\b(?:needs?|wants?|try|best|time|have|has|going|got|like|ought|better)\s*$", toks[i - 2]):
+                    why = False                     # "we need to drop it, 1 click": the run-up, not a reason
+                marked.append(why)
         own = [x for x, r in zip(pieces, marked) if not r]
 
         def pick(ps):
@@ -12844,10 +12849,14 @@ class SetupApplier:
             u = "kg" if ("kilo" in c_low or "kg" in c_low) else "L"
             lead_f = c_low.split("(")[0]
             unit_f = r"\s*(?:litres?|liters?|kilos?|kg|l\b)"
-            clause_f = re.split(r",|;|\band\b|\bthen\b", lead_f, maxsplit=1)[0]     # the part with the first amount
-            if re.search(r"\b(?:at the (?:pit ?)?stop|at lap \d|refuel\w*|pit ?stops?|splash)\b", f"{s_low} {clause_f}") \
+            clauses_f = re.split(r",|;|\band\b|\bthen\b", lead_f)
+            clause_f = next((x for x in clauses_f if re.search(r"\d", x)), clauses_f[0])     # the part with the first amount
+            stop_f = r"(?:pit ?stops?|stops?|stopping|splash\w*|refuel\w*|pit(?:ting)?)\b"
+            if re.search(r"\b(?:at the (?:pit ?)?stop|at lap \d+|refuel\w*|pit ?stops?|splash)\b", f"{s_low} {clause_f}") \
                     and not re.search(r"\b(?:no|\d)[- ]stop\b|\bno (?:pit ?stops?|refuel\w*)|\bwithout\b"
-                                  r"|\b(?:avoid\w*|skip\w*|sav\w+|don'?t|not have|no need|instead of)\b", f"{s_low} {clause_f}"):
+                                  r"|\b(?:(?:avoid\w*|skip\w*|sav\w+)\s+(?:a\s+|the\s+|an?other\s+|an\s+extra\s+)?"
+                                  r"|(?:don'?t|not|no need)\s+(?:have\s+|need\s+)?to\s+|instead of\s+(?:a\s+|the\s+)?)" + stop_f,
+                                  f"{s_low} {clause_f}" if not re.search(r"stop|refuel|splash", s_low) else s_low):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Fuel plan ✓"}   # fuel for a stop, not the start
             num_f = r"(\d+(?:\.\d+)?)"
             m_tot = re.search(r"(?:\b(?:to make|for a total of|total(?:ling)? of|to reach|up to)|=)\s*" + num_f + unit_f, lead_f)
@@ -12860,8 +12869,10 @@ class SetupApplier:
                  or re.fullmatch(r"\s*([+-])\s*" + num_f + r"\s*", lead_f)) if one_amount else None
             m2 = None
             if one_amount and not m:
-                sep_f = r"(?:^|[,:;]|\s[-\u2013]\s|\bso\b)\s*"
-                m2 = re.search(sep_f + r"(?:an?\s+)?(add|remove|take out|take off|extra|reduce|drop|lower|cut|top up|up|down|increase|raise|plus|minus)"
+                sep_f = (r"(?:^|[,:;]|\s[-\u2013]\s|\bso\b)\s*"
+                         r"(?:(?:please|just|then|also|now|we\s+(?:should|can|could)|you\s+can|i'?d|i\s+would|let'?s|try)\s+)*")
+                m2 = re.search(sep_f + r"(?:an?\s+)?(add|adding|remove|removing|take out|take off|taking out|extra|reduce|reducing|drop|dropping|lower"
+                               r"|cut|cutting|top up|up|down|increase|raise|plus|minus)"
                               r"\s+(?:(?:the\s+)?fuel(?:\s+load)?\s+|it\s+)?(?:by\s+|another\s+|an?\s+extra\s+)?" + num_f + unit_f, lead_f) \
                     or re.search(sep_f + r"(?:(?:run|use|carry|load|go|with|start(?:\s+with)?)\s+)?(?:an?\s+)?()" + num_f + unit_f
                                  + r"\s+(more|extra|less|up|down)(?:\s*$|\s*[,;(]|\s+(?:than|fuel|in|on|for|to|as|so|because|since)\b)", lead_f) \
@@ -12878,7 +12889,8 @@ class SetupApplier:
                 else:
                     word = m2.group(1) or m2.group(3)
                     d = float(m2.group(2)) * (-1 if word in ("remove", "less", "fewer", "take out", "take off", "out", "off", "reduce",
-                                                             "drop", "lower", "cut", "minus", "down") else 1)
+                                                             "drop", "lower", "cut", "minus", "down", "removing", "taking out",
+                                                             "reducing", "dropping", "cutting") else 1)
                 if "start" in s_low and m2 and (m2.group(1) or "") in ("add", "up"):
                     # "Starting fuel: add 62 litres": what goes in the tank, not an amount on top
                     return {"key": "fuel_load", "op": "set", "val": d, "badge": f"{d:g} {u} ✓"}

@@ -786,4 +786,33 @@ for row, want in (
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 check(item("Fuel", "Fuel load", "30 litres at the pit stop")[0] == "custom", "fuel for a stop is still a note")
 
+# round fourteen
+for row, want in (
+        (("Aero", "Rear wing", "We should lower it, more speed on the straights, 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "I'd drop it, more top speed, 1 click"), ("rear_wing", "delta", -1)),
+        (("Electronics", "TC", "We should raise it, less wheelspin, 1 click"), ("tc", "delta", 1)),
+        (("Aero", "Rear wing", "Try lowering it, more speed on the back straight, 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "Drop the wing, more speed on the back straight, 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "Rears go off late in the stint, 1 click, up"), ("rear_wing", "delta", 1)),
+        (("Aero", "Rear wing", "We need to drop it, 1 click"), ("rear_wing", "delta", -1)),
+        (("Aero", "Rear wing", "Try to lower it, 1 click"), ("rear_wing", "delta", -1)),
+        (("Brakes", "Brake bias", "We need to move it rearward, 1 %"), ("brake_bias_pct", "delta", -1.0)),
+        (("Aero", "Rear wing", "-1 click to reduce drag"), ("rear_wing", "delta", -1)),
+        (("Fuel", "Fuel load", "88 litres to avoid a pit stop"), ("fuel_load", "set", 88.0)),
+        (("Fuel", "Fuel load", "88 litres so we don't have to refuel"), ("fuel_load", "set", 88.0)),
+        (("Fuel", "Fuel load", "88 kg so we can skip the splash"), ("fuel_load", "set", 88.0)),
+        (("Fuel", "Fuel load", "Please add 3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "We should add 3 litres"), ("fuel_load", "delta", 3.0)),
+        (("Fuel", "Fuel load", "I'd remove 4 litres"), ("fuel_load", "delta", -4.0)),
+        (("Fuel", "Fuel load", "Try removing 4 litres"), ("fuel_load", "delta", -4.0)),
+        (("Fuel", "Fuel load", "You can drop 5 litres"), ("fuel_load", "delta", -5.0)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+for row in (("Fuel", "Pit stop fuel", "40 litres to save time"), ("Fuel", "Refuelling", "38 litres instead of a full tank"),
+            ("Fuel", "Fuel load", "40 litres at the pit stop to save time"), ("Fuel", "Fuel load", "60 litres at the stop to avoid a second one"),
+            ("Fuel", "Fuel load", "Refuel 40 litres at the stop but don't change tyres"), ("Fuel", "Fuel load", "40 litres at lap 20"),
+            ("Fuel", "Fuel load", "Add 40 litres at lap 18"), ("Fuel", "Fuel load", "Save fuel, refuel 40 litres at lap 20"),
+            ("Fuel", "Fuel load", "Save fuel early, then 40 litres at the stop"), ("Fuel", "Fuel at pit stop", "40 litres so we don't lose track position")):
+    check(item(*row)[0] == "custom", f"fuel for a stop stays a note: {row} (got {item(*row)})")
+
 done()
