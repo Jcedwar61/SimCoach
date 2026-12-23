@@ -1730,4 +1730,43 @@ for line_, want_ in (
     got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
     check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
 
+# round forty-two
+for line_, want_ in (
+        ("Copy Strategist, you'll want two clicks less rear wing for the straights.", [("rear_wing", "delta", -2)]),
+        ("With the rain coming, you should raise the rear wing two clicks.", [("rear_wing", "delta", 2)]),
+        ("In the wet, you'll need TC up two clicks.", [("tc", "delta", 2)]),
+        ("Twenty laps in the dry, starting P5, you'll need 62 litres on board.", [("fuel_load", "set", 62.0)]),
+        ("Twenty laps, dry track, aim for 62 litres at the start.", [("fuel_load", "set", 62.0)]),
+        ("Twenty laps in the dry, put 62 litres in to finish with a lap of margin.", [("fuel_load", "set", 62.0)]),
+        ("Twenty laps in the dry, you need 62 litres to finish.", [("fuel_load", "set", 62.0)]),
+        ("Twenty laps in the dry, use 62 litres of fuel.", [("fuel_load", "set", 62.0)]),
+        ("Fuel for the race is 62 litres leaving a small margin.", [("fuel_load", "set", 62.0)]),
+        ("Pack 62 litres and expect to finish with 3 litres.", [("fuel_load", "set", 62.0)]),
+        ("Pack 62 litres, you should finish with 3 litres.", [("fuel_load", "set", 62.0)]),
+        ("Pack 62 litres. You'll burn 58 litres over the distance.", [("fuel_load", "set", 62.0)]),
+        ("Pack 62 litres, leaving 3 litres at the flag.", [("fuel_load", "set", 62.0)]),
+        ("Your fronts ran 0.5 PSI higher than target, so drop them 0.3 PSI.", [("press_all", "delta", -0.3)]),
+        ("Drop the rear pressures 0.2 PSI and front pressures up 0.2 PSI.", [("press_rear", "delta", -0.2), ("press_front", "delta", 0.2)]),
+        ("Stiffen the rear anti-roll bar two clicks and front anti-roll bar one click softer.", [("arb_rear", "delta", 2), ("arb_front", "delta", -1)]),
+        ("Soften the front and rear anti-roll bars one click.", [("arb_both", "delta", -1)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+for row, want in (
+        (("Tyres", "Starting pressures", "They ran 0.5 psi higher, drop 0.3 psi"), ("press_all", "delta", -0.3)),
+        (("Tyres", "Rear pressures", "Rears were 0.3 psi down, raise 0.2 psi"), ("press_rear", "delta", 0.2)),
+        (("Tyres", "Starting pressures", "Cooler track means 1 psi less build-up, so raise 0.3 psi"), ("press_all", "delta", 0.3)),
+        (("Tyres", "Starting pressures", "Run 0.5 psi higher"), ("press_all", "delta", 0.5)),
+        (("Tyres", "Starting pressures", "0.5 psi lower"), ("press_all", "delta", -0.5)),
+        (("Tyres", "Front pressures", "Drop 0.3 psi, they ran 0.5 psi higher than target"), ("press_front", "delta", -0.3)),
+):
+    check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
+
+for line_, want_ in (
+        ("Pack 62 litres, that covers the 58 litres you will burn.", [("fuel_load", "set", 62.0)]),
+        ("Put 62 litres in which leaves 3 litres at the flag.", [("fuel_load", "set", 62.0)]),
+):
+    got_ = [r for _st, r in steps_(line_) if r[0] != "custom" and r[2] != 0]
+    check(got_ == want_, f"{line_!r} -> {want_} (got {steps_(line_)})")
+
 done()
