@@ -13093,6 +13093,261 @@ class SetupApplier:
               ("suspension", r"ride height|\brake\b"), ("suspension", r"camber|\btoe\b|\bsprings?\b"),
               ("differential", r"preload|\bdiff(?:s|erential\w*)?\b"), ("electronics", r"\btc\b|\babs\b|traction control"))
 
+    # ---- which tyre a free-text tyre row asks for ------------------------------------------------------------
+    # Every tyre named in the row gets a role from the words around it (chosen, ruled out, for later / kept ready,
+    # conditional, one of the options of a question); the tyre for the start is the first one that is chosen.
+    _TY_NAME = re.compile(
+        r"(?P<medium>\bmedium[- ]slicks?\b|\bmediums?\b)"
+        r"|(?P<hard>\bhard[- ]slicks?\b|\bhards?\b|\bhard(?:er|est)\b(?=\s+(?:compound|tyres?|tires?|rubber|slicks?|available|one)\b))"
+        r"|(?P<soft>\b(?:ultra|hyper|super)?-?softs?(?:[- ]slicks?)?\b|\bsoft(?:er|est)\b(?=\s+(?:compound|tyres?|tires?|rubber|slicks?|available|one)\b))"
+        r"|(?P<wet>\b(?:full|heavy)\s+wets?\b|\bwets\b|\bwet(?:[- ]weather)?\s+(?:tyres?|tires?|compound|rubber|set)\b|\brain\s+(?:tyres?|tires?)\b)"
+        r"|(?P<inter>\binters?\b|\bintermediates?\b)"
+        r"|(?P<slick>\bsemi-?slicks?\b|\bslicks?\b|\bdry(?:[- ]weather)?\s+(?:tyres?|tires?|compound|rubber)\b|(?<!it )(?<!track )(?<!line )(?<!surface )(?<!circuit )\bdries\b(?!\s+(?:out|up|fast|quickly))|\bdh[a-z]\b|\bc[1-5]\b"
+        r"|(?<!an )(?<!no )(?<!only )(?<!other )(?<!best )(?<!safe )(?<!safer )(?<!first )(?<!second )\b(?:option|prime)s?\b(?!\s+(?:is|are|was|would|here|left)\b))")
+    _TY_PUNCT = re.compile(r"[,;:?!()]|\.(?=\s|$)|\s-\s|->|=>|>|=")
+    _TY_ART = r"(?:(?:the|a|an|any|some|those|these|our|your|my|full|fresh|new|used|scrubbed|a\s+set\s+of|set\s+of)\s+)*"
+    # words right before a tyre that rule it out: "no wets", "forget the slicks", "too wet for slicks", "inters over slicks"
+    _TY_NEG_PRE = re.compile(
+        r"(?:\b(?:no|not|never|without|forget|skip|avoid|bin|ditch|dump|lose|scrap|remove|than|over|ahead\s+of|instead\s+of|rather\s+than"
+        r"|get\s+rid\s+of|take\s+off|pull\s+off|come\s+off|coming\s+off|comes\s+off|no\s+(?:need|point|use|sense)\s+(?:for|in|fitting|running|taking)|not\s+yet\s+for|neither|nor|cooked|leave\s+out|never\s+mind|anything\s+but|no\s+(?:grip|life|temperature|heat|pace|confidence)\s+(?:on|in|from|with)|drop|off\s+with|rule\s+out|ruling\s+out|ignore|except"
+        r"|too\s+(?:\w+\s+){1,4}?for|not\s+(?:\w+\s+){0,3}enough\s+for|from|swap\w*|replac\w*|chang\w*|park|(?:not|never)\s+(?:on|to|with))"
+        r"|(?:n't|\b(?:dont|wont|cant))\s+(?:(?:\w+\s+){0,3}enough\s+for|fit|start\s+on|go(?:\s+(?:on|to|with|for))?|use|run|gamble\s+on|risk|need|want|bother\s+with|touch|put\s+on|bolt\s+on|take))"
+        r"\s+" + _TY_ART + r"$")
+    # words right before a tyre that put it later in the race or in another session
+    _TY_LATER_PRE = re.compile(
+        r"(?:\bthen|\bfinish(?:ing)?\s+(?:on|with)|\bend(?:ing)?\s+on|\bfollowed\s+by"
+        r"|\b(?:2nd|3rd|4th|second|third|fourth|last|final|next|closing)\s+(?:stint|half|part|run)|\bstint\s+[2-9]|\bs[2-9]"
+        r"|\blaps?\s+(?!1\b)\d+(?:\s*(?:-|to)\s*\d+)?|(?:^|\s)[2-9][.)])\s*(?:(?:on|to|with|go\s+to|switch\s+to|fit|run)\s+)?" + _TY_ART + r"$")
+    # a label in front of a colon that does the same: "second stint: softs", "qualifying: softs", "finish: wets"
+    _TY_LATER_LABEL = re.compile(
+        r"\s*(?:and\s+)?(?:the\s+)?(?:(?:2nd|3rd|4th|second|third|fourth|last|final|next|closing)(?:\s+(?:stint|half|part|run))?|stint\s+[2-9]|s[2-9]"
+        r"|finish|end|later|qualifying|quali|laps?\s+(?!1\b)\d+(?:\s*(?:-|to)\s*\d+)?)\s*")
+    # a tyre the row only measures against: "27 psi hot on slicks"
+    _TY_REF_PRE = re.compile(r"(?:\bpsi\s+(?:(?:hot|cold)\s+)?on|\b(?:bars?|arbs?|wing|dampers?|springs?|bias|ducts?|tc|abs|control|clicks?|pressures?|height|camber|toe|diff\w*|preload)"
+                             r"\s+(?:\w+\s+){0,3}?(?:for|to\s+suit|on))\s+" + _TY_ART + r"$")
+    _TY_OFF_POST = re.compile(r"^\s*(?:(?:are|is)\s+)?(?:now\s+)?(?:com(?:e|es|ing)\s+)?off\b(?!\s+the\s+(?:line|pace|blankets|table|list|grid|start|menu)\b)(?P<rest>.*)$")
+    _TY_READY_POST = re.compile(
+        r"^\s*(?:(?:are|is|stay|stays|kept|both|all|sat|sitting|waiting)\s+)*(?:ready|on\s+standby|in\s+reserve|handy|spare|available|warm|on\s+hand|waiting"
+        r"|in\s+the\s+(?:garage|pits?|pit\s*box|pit\s+lane|blankets|warmers)|on\s+the\s+trolley|to\s+hand|as\s+(?:a\s+|the\s+)?back-?up|(?:just\s+)?in\s+case|for\s+later)\b")
+    _TY_LATER_POST = re.compile(
+        r"^\s*(?:(?:go|goes|going)\s+on\s+)?(?:later|(?:at|after|for|from)\s+(?:the\s+)?(?:\w+\s+)?stops?\b"
+        r"|(?:for|in|on)\s+(?:the\s+)?(?:second|2nd|third|3rd|last|final|next|closing)\b|(?:for|in)\s+stint\s+[2-9]\b|to\s+(?:finish|end)\b"
+        r"|at\s+the\s+(?:end|finish)|for\s+the\s+(?:end|finish|run-?in)|last\b(?!\s+(?:longer|well|the|\d|a\b|all|forever))|second\b|third\b|after\b"
+        r"|(?:from|on|at|around)\s+(?:then|lap\s+(?!1\b)\d+)|(?:\w+\s+)?by\s+lap\b|can\s+wait|next\b|for\s+(?:qualifying|quali)\b(?!\s+pace))")
+    _TY_COND_POST = re.compile(r"^\s*(?:only\s+)?(?:if|when(?!\s+it'?s\s+this)|once)\b")
+    # what follows a tyre and says nothing about it: "softs for the sprint", "wets and raise the wing"
+    _TY_NO_PRED = re.compile(r"^\s*(?:$|(?:unless|if|when|once|until|with|and|for|from|at|in|to|then|because|as|since|so|or|vs|versus|on|after|before"
+                             r"|now|first|please|it\s+is|all|today|again|early|initially|ready|x\d|rather|instead|not\s+(?=$))\b)")
+    _TY_NEG_POST = re.compile(
+        r"\btoo\b(?!\s+good\b|\s+\w+\s+to\s+(?:ignore|pass\s+up|turn\s+down|resist|leave\s+out))|n't\b|\bnot\b|\bno\s+(?:good|use|longer|life|chance|way|option)\b"
+        r"|\b(?:won'?t|cannot|cant|never|nothing|useless|hopeless|overkill|pointless|undriveable|dangerous|risky|marginal|fragile|gamble|non-starter|unnecessary|wooden)\b"
+        r"|\boverheat|\bdegrad|\bgrain|\bblister|\bstruggl|\b(?:drops?|dropped|falls?|fell|go|goes|went)\s+(?:off|away)\b|\bpeak\s+early\b"
+        r"|\bwear\s+(?:too\s+)?(?:fast|quick\w*|out|badly|heavily)|\bonly\s+(?:last|good|work|do|manage|survive)|\b(?:lose|loses|lost|need|needs)\b|\boff\s+the\s+(?:pace|table|list|menu)\b"
+        r"|\b(?:are|is|were|was|be)\s+(?:a\s+)?(?:slow|slower|out|wrong|gone|finished|done|mistake|risk)\b|\bcan\s+wait\b")
+    # ...unless what it won't do is a fault: "softs won't overheat", "no grip issues"
+    _TY_PRAISE = re.compile(
+        r"(?:n't|\bnot|\bwon'?t|\bnever)\s+(?:(?!last\b|stop\b|avoid\b)\w+\s+)?(?:overheat(?!ing)|degrad\w*|wear(?!\s+(?:well|evenly))|grain(?!ing)|blister"
+        r"|fall|drop|go\s+off|(?:be\s+)?a\s+(?:problem|risk|gamble|worry|concern)(?!\s+worth)|struggle|(?:be\s+)?(?:much|far|that|too)\s+slow(?:er)?|far\s+off"
+        r"|be\s+beaten|negotiable|optional|(?:have|be|pose|cause)\s+(?:a|any)\s+(?:problem|issue|trouble|risk)(?!\s+worth)"
+        r"|much\s+(?:wear|deg\w*|grip|time|away|of\s+a\s+(?:risk|problem))|take\s+long|let\s+(?:you|us)\s+down|bad)")
+    _TY_NO_WORD = re.compile(r"(?:no|nope|nah|never|negative|not\s+(?:yet|now|today|really|needed)|no\s+(?:need|chance|way|thanks)|too\s+\w+|only\s+if\b.*)")
+    _TY_YES_WORD = re.compile(r"(?:yes|yep|yeah|sure|ok|okay|absolutely|definitely|correct|agreed)\b")
+    _TY_FILLER = re.compile(r"(?:definitely|probably|just|clearly|it|has|to|be|i'd|i|would|think|go|going|with|take|fit|use|run|start|on|for|the|switch|stay|stick"
+                            r"|now|sure|all|race|is|first|please|from|we|let's|then|still|pick|choose|maybe|tyres?|tires?|compound|so|and|but|instead|hence)")
+    # what a tyre "is" when it is the right one; anything else said of a tyre that is followed by another on its own
+    # ("Hards are a second a lap slower, mediums") speaks against it
+    _TY_GOOD = re.compile(r"\b(?:fine|ok|okay|good|great|best|better|right|call|quick(?:er|est)?|fast(?:er|est)?|safe(?:r|st)?|work(?:s|ing)?|do|ideal|perfect"
+                          r"|choice|mega|strong(?:er)?|durable|consistent|last|way|answer|pick|(?:are|is)\s+(?:now\s+|both\s+)?on|fitted|bolted|happy|stable|favou?rite|bet|plan|must"
+                          r"|win|winning|well|ready|available|enough|no\s+(?:\w+\s+)?(?:issues?|problems?|worr\w+|concerns?|troubles?|cliff|drop-?off))\b")
+
+    @classmethod
+    def _tyre_roles(cls, c):
+        """The tyres a row names, in order, each as [name, role, start, end]. Roles: chosen, out (ruled out or coming
+        off), later (later in the race, kept ready, another session), cond (only if...), option (one of a list that
+        is being asked about), ref (only measured against)."""
+        c = re.sub(r"[\u2013\u2014]", " - ", c)
+        c = re.sub(r"\bw/\s*", "with ", c)
+        c = re.sub(r"\s(?:&|\+)\s(?!\d)", " and ", c)
+        c = re.sub(r"[\s.!]+$", "", c)
+        ms = []
+        for m in cls._TY_NAME.finditer(c):
+            name, word = m.lastgroup, m.group(0)
+            if word in ("soft", "medium", "hard") and (
+                    re.search(r"\b(?:too|so|very|quite|really|rain\w*|is|are|it's|was|were|brake|braking|push|pushing|bit|little|feels?|felt)\s+$", c[:m.start()])
+                    or re.match(r"\s+(?:on\b(?!\s+(?:the\s+car|now|for)\b)|to\s+(?:call|see|say|tell|know|judge|pass|follow|overtake|drive|manage|predict|read|find|warm|get|keep|switch|beat|control|handle)\b"
+                                r"|braking|enough|work|surface|track|kerbs?|rain|runners?|side|springs?|bars?|set-?up|dampers?|suspension|landing"
+                                r"|tarmac|speed|downforce|wing|stops?|wear|deg\w*|risk|chance|pace|temp\w*|pressures?|grip|fuel|load)|-(?:speed|wearing|term)|'s\s+drop", c[m.end():])):
+                continue                            # "too soft", "raining hard", "hard on tyres": not a tyre
+            ms.append([name, "chosen", m.start(), m.end()])
+        if re.search(r"\b(?:wet|dry)\s+or\s+(?:wet|dry)\b", c) or re.search(r"\b(?:on|to)\s+the\s+(?:wet|dry)\s*$", c):
+            taken = [(a, b) for _, _, a, b in ms]   # "Dry or wet? Dry", "switch to the wet": the bare word is the tyre
+            for m in re.finditer(r"\b(wet|dry)\b", c):
+                if not any(a <= m.start() < b for a, b in taken):
+                    ms.append(["wet" if m.group(1) == "wet" else "slick", "chosen", m.start(), m.end()])
+            ms.sort(key=lambda x: x[2])
+        n = len(ms)
+        gaps = [c[(ms[k - 1][3] if k else 0):(ms[k][2] if k < n else len(c))] for k in range(n + 1)]
+        punct = cls._TY_PUNCT
+
+        def clause_after(pos):                      # the words from pos up to the next break
+            m_p = punct.search(c, pos)
+            return c[pos:m_p.start() if m_p else len(c)]
+
+        neg_post, says = [False] * n, [""] * n
+        for k in range(n):
+            pre, post = gaps[k], gaps[k + 1]
+            pre_c = pre[max([m_p.end() for m_p in punct.finditer(pre)] or [0]):]
+            m_p = punct.search(post)
+            post_c = post[:m_p.start()] if m_p else post
+            if not m_p and k + 1 < n:               # "slicks not wets": the "not" belongs to the next tyre
+                m_n = cls._TY_NEG_PRE.search(post_c) or cls._TY_LATER_PRE.search(post_c)
+                post_c = post_c[:m_n.start()] if m_n else post_c
+            role = "chosen"
+            # what the row says about this tyre; after a "but" only the second half counts ("slower but safer")
+            says[k] = "" if cls._TY_NO_PRED.match(post_c) else re.sub(r"^.*\sbut\s+(?:(?:they|it)\s+)?(?=\S)", "are ", post_c)
+            if k and neg_post[k - 1] and re.search(r"\b(?:at|on|after|around|by)\s+(?:lap\s+)?\d+|\b\d+\s+laps\b", says[k - 1]) and re.search(
+                    r"\band\s+(?:(?:we|then)\s+)*(?:switch|change|swap|move|go)\s+(?:over\s+|back\s+)?to\s+" + cls._TY_ART + r"$", pre_c):
+                ms[k - 1][1], role = "chosen", "later"      # "Softs fall off at lap 12 and we switch to mediums": the plan, softs first
+            if role == "later":
+                pass
+            elif cls._TY_REF_PRE.search(pre_c):
+                role = "ref"
+            elif cls._TY_NEG_PRE.search(pre_c) or (k == 0 and re.match(r"\s*off\s+" + cls._TY_ART + r"$", pre_c)):
+                role = "out"
+            elif cls._TY_LATER_PRE.search(pre_c):
+                role = "later"
+            elif re.search(r":\s*$", pre[:len(pre) - len(pre_c)]) and not re.sub(cls._TY_ART, "", pre_c).strip():
+                label = pre[:len(pre) - len(pre_c)].rstrip(": ")
+                label = label[max([m_p.end() for m_p in punct.finditer(label)] or [0]):]
+                if cls._TY_LATER_LABEL.fullmatch(label):
+                    role = "later"
+            m_off = cls._TY_OFF_POST.match(post_c)
+            if m_off and role == "chosen":
+                # "wets off, slicks on" comes off now; "wets off at lap 10" is what the car starts on
+                role = "chosen" if re.match(r"\s*(?:if|when|once|at|after|later|on\s+lap|from\s+lap|around|by)\b", m_off.group("rest")) else "out"
+            elif m_off and role == "later" and re.search(r"\bthen\s+" + cls._TY_ART + r"$", pre_c):
+                role = "chosen"                     # "then wets off": until then the wets are on
+            elif role == "chosen":
+                if cls._TY_READY_POST.match(post_c) or cls._TY_LATER_POST.match(post_c):
+                    role = "later"
+                elif cls._TY_COND_POST.match(post_c):
+                    role = "cond"
+                elif says[k] and cls._TY_NEG_POST.search(says[k]) and not cls._TY_PRAISE.search(says[k]):
+                    role, neg_post[k] = "out", True
+            ms[k][1] = role
+        # "Softs? No, mediums", "Softs: too soft. Mediums": the answer rules out (or backs) the tyre it follows
+        for m_p in re.finditer(r"[:?]", c):
+            asked = [k for k in range(n) if ms[k][3] <= m_p.start() and not punct.search(c, ms[k][3], m_p.start())]
+            asked = [k for k in asked if not punct.search(c[ms[asked[0]][2]:m_p.start()])] if asked else asked
+            ans = clause_after(m_p.end()).strip()
+            if not asked:
+                continue
+            if cls._TY_NO_WORD.fullmatch(ans):
+                for k in asked:
+                    ms[k][1] = {"chosen": "out", "out": "chosen"}.get(ms[k][1], ms[k][1])
+            elif m_p.group(0) == "?" and not cls._TY_YES_WORD.match(ans):
+                if not c[m_p.end():].strip(" )") and asked[0] > 0:
+                    for k in asked:                 # "Mediums, softs?": only a doubt
+                        ms[k][1] = "out"
+                else:
+                    for k in asked:
+                        ms[k][1] = "option" if ms[k][1] == "chosen" else ms[k][1]
+        # option lists: "inters or slicks", "between softs and mediums", "softs, mediums or hards"
+        k = 0
+        while k < n - 1:
+            j = k
+            while j < n - 1 and (re.match(r"^\s*(?:,\s*)?(?:or|vs\.?|versus|nor)\s+" + cls._TY_ART + r"$|^\s*/\s*$", gaps[j + 1])
+                                 or (re.match(r"^\s*and\s+" + cls._TY_ART + r"$", gaps[j + 1])
+                                     and re.search(r"\b(?:between|either|choice\s+of)\s+" + cls._TY_ART + r"$", gaps[k]))):
+                j += 1
+            if j > k:
+                while k > 0 and re.match(r"^\s*,\s*" + cls._TY_ART + r"$", gaps[k]):
+                    k -= 1                          # "softs, mediums or hards"
+                spread = neg_post[j]                # "wets or inters will overheat": both
+                for i in range(k, j + 1):
+                    ms[i][1] = "out?" if spread and ms[i][1] in ("chosen", "option") and i < j else ("option" if ms[i][1] == "chosen" else ms[i][1])
+            k = j + 1
+        for k in range(n - 1):                      # "wets and inters will overheat, slicks": maybe both
+            if neg_post[k + 1] and ms[k][1] == "chosen" and re.match(r"^\s*and\s+" + cls._TY_ART + r"$", gaps[k + 1]):
+                ms[k][1] = "out?"
+        # "Inters and slicks: slicks", "Softs, mediums, hards available: mediums": the tyres before the break are the
+        # options when one of them alone answers after it (not "Stint 1: softs, stint 2: mediums")
+        for m_p in re.finditer(r"[:?(,;]|\s-\s|->|=>|=", c):
+            head = [k for k in range(n) if ms[k][3] <= m_p.start()]
+            tail = [k for k in range(n) if ms[k][2] >= m_p.end()]
+            if len(head) < 2 or not tail or len({ms[k][0] for k in head}) < 2:
+                continue
+            ans = clause_after(m_p.end())
+            ans_end = m_p.end() + len(ans)
+            in_ans = [k for k in tail if ms[k][3] <= ans_end]
+            if len(in_ans) != 1 or ms[in_ans[0]][0] not in {ms[k][0] for k in head} or punct.search(c, ms[head[-1]][3], m_p.start()):
+                continue
+            t = in_ans[0]
+            rest = (c[m_p.end():ms[t][2]] + " " + c[ms[t][3]:ans_end]).split()
+            bare = all(cls._TY_FILLER.fullmatch(w) for w in rest) and ms[t][1] == "chosen"
+            if m_p.group(0) in (":", "?"):
+                ok = bare or len(rest) <= 3
+            else:
+                ok = bare and len(head) == 2 and re.match(r"^\s*and\s+(?:\d+\s+(?:sets?\s+)?of\s+)?" + cls._TY_ART + r"$", gaps[head[1]])
+            if ok:
+                for k in head:
+                    ms[k][1] = "option" if ms[k][1] in ("chosen", "later", "cond", "out?") else ms[k][1]
+        last_p = max([m_p.end() for m_p in punct.finditer(c)] or [0])
+        if n > 1 and ms[-1][1] == "chosen" and ms[-1][2] >= last_p and (n < 3 or ms[-2][2] < last_p) \
+                and all(cls._TY_FILLER.fullmatch(w) for w in (c[last_p:ms[-1][2]] + " " + c[ms[-1][3]:]).split()):
+            for k in range(n - 1):                  # "Slicks are suicide in this, full wets": the tyre on its own is the answer
+                if ms[k][1] == "chosen" and ms[k][0] != ms[-1][0] and says[k].strip() and not cls._TY_GOOD.search(says[k]) \
+                        and re.match(r"\s*(?:are|is|were|was|will|would|'ll|can|could|look|feel|felt|seem|get|got|went|ran|have|had|just)\b", says[k]):
+                    ms[k][1] = "out?"
+        if not any(r == "chosen" for _, r, _, _ in ms):
+            for x in ms:                            # "Wets and slicks are too risky": nothing else is on offer
+                x[1] = "chosen" if x[1] == "out?" else x[1]
+        for x in ms:
+            x[1] = "out" if x[1] == "out?" else x[1]
+        return ms, c, [ms[k][0] for k in range(n) if neg_post[k] and ms[k][1] == "out"]
+
+    @classmethod
+    def _tyre_choice(cls, c_low):
+        """The tyre a row puts on the car for the start: "wet", "slick", "medium", "hard", or None when it names none."""
+        ms, c, faulted = cls._tyre_roles(c_low)
+        val = {"wet": "wet", "inter": "wet", "slick": "slick", "soft": "slick", "medium": "medium", "hard": "hard"}
+        wet_now = re.search(
+            r"\b(?:track|circuit|surface|line|it|conditions?|weather)\s*(?:is|are|'s|looks?|stays?)\s+(?:still\s+|very\s+|too\s+|properly\s+)?(?:wet|damp|soaked|greasy)\b"
+            r"|\bit\s*(?:is|'s)\s+(?:raining|pouring)|\bwet\s+(?:track|race|start|conditions|line)\b|\bstanding\s+water\b"
+            r"|^\s*(?:(?:heavy|light)\s+)?(?:rain|raining|wet|damp|drizzle)\b(?!\s+(?:is|was|has|had|won't|isn't|not|expected|due|coming|likely|later|in|at|from|off"
+            r"|stopp\w*|eas\w*|hold\w*|held|or|on)\b)", c)
+        dry_now = re.search(r"\b(?:is|are|'s|stays?|looks?)\s+(?:now\s+|still\s+|bone\s+)?dry\b|^\s*dry\b|\bdry\s+(?:track|race|start|now|conditions|line|all)\b"
+                            r"|\bno\s+rain\b|\brain\s+(?:has\s+)?(?:stopped|held\s+off|eased)", c)
+        sky = "wet" if wet_now else ("slick" if dry_now else None)
+        live = [x for x in ms if x[1] != "ref"]
+        chosen = [x for x in live if x[1] == "chosen"]
+        if chosen:
+            pick = chosen[0][0]
+            if pick == "slick":                     # "Slicks (medium)", "Dry compound, hards": which slick
+                pick = next((x[0] for x in chosen if x[0] in ("medium", "hard")), pick)
+            return val[pick]
+        options = [x for x in live if x[1] == "option"]
+        if options:                                 # "Softs and mediums: softs last": the option nothing speaks against
+            bad = {x[0] for x in live if x[1] in ("out", "later", "cond")}
+            return val[next((x[0] for x in options if x[0] not in bad), options[0][0])]
+        if live:
+            kinds = {val[x[0]] for x in live}
+            if all(x[1] == "cond" for x in live):   # "Intermediates if it rains": the only tyre named
+                return sky or val[live[0][0]]
+            first = not re.sub(cls._TY_ART, "", c[:live[0][2]] + " ").strip() and live[0][1] != "out"
+            if kinds == {"wet"} and not first:      # "Not wets", "Dry start, wets at the stop": so the other kind
+                return "wet" if all(c[x[2]:x[3]].startswith("full") and x[1] == "out" for x in live) else "slick"     # ("not full wets": inters)
+            if all(x[0] == "slick" for x in live) and not first:    # (but "Slicks in the blankets" names only slicks)
+                return "wet"
+            if any(x[1] == "later" for x in live) and faulted:
+                return val[faulted[0]]              # "Softs won't last, mediums on lap 12": why the stop comes, softs first
+            return val[next((x[0] for x in live if x[1] != "out" and x[0] not in ("wet", "inter")), live[0][0])]
+        if ms:
+            return None
+        if not sky and re.search(r"^\s*(?:the\s+)?(?:race|sport|street|semi)s?(?:\s+(?:tyres?|tires?|compound|rubber))?\s*$", c):
+            return "slick"                          # "Race", "Sport": a dry tyre by another name
+        return sky
+
     @classmethod
     def parse_item(cls, area: str, setting: str, change: str) -> dict:
         a_low, s_low, c_low = (area or "").lower(), (setting or "").lower(), (change or "").lower()
@@ -13352,133 +13607,11 @@ class SetupApplier:
         if names_tyres and re.search(r"driv|\blines?\b|condition|weather|advice|notes?\b|kerb|technique|track|forecast", s_low):
             names_tyres = False                     # "Driving: stay on the inters until..." is advice, not a tyre choice
         if ("compound" in s_low and not other_area) or ((tyre_item or (names_tyres and not other_area)) and "psi" not in c_low and "pressure" not in text and "click" not in c_low and "bias" not in text):
-            # the tyre asked for is the first one named that isn't a reason ("... because the mediums grain"), ruled
-            # out ("no wets") or only for later ("wets if it rains")
-            toks = re.split(r"([(,;:?\u2014]|\s[-\u2013]\s|\b(?:then|if|until|unless|instead|rather|because|as|or|otherwise|else|when|once|but|since|so|to|for|given|over)\b)",
-                            c_low)
-            named = r"wet|rain|inter|slick|soft|medium|hard|dry|dries"
-            now, later, asked = [], [], []
-            m_br = re.match(r"\s*(?:slicks?|dry(?:\s+(?:tyres?|tires?))?|dries)\s*\(\s*(soft|medium|hard)s?"
-                            r"(?=\s*[),;]|\s+-\s|\s+(?:compound|tyres?|tires?|slicks?|for|recommended)\b)([^)]*)\)", c_low)
-            if m_br and m_br.group(1) != "soft" and not re.search(r"wet|inter|rain", m_br.group(2)):    # "Slicks (medium)": which slick
-                return {"key": "tyre_compound", "op": "set", "val": m_br.group(1),
-                        "badge": "Med slick ✓" if m_br.group(1) == "medium" else "Hard slick ✓"}
-            swap = r"\b(?:from|swap\w*|chang\w*|replac\w*)\b"
-            for i in range(0, len(toks), 2):
-                x = toks[i]
-                before = toks[i - 1].strip() if i else ""
-                prev = toks[i - 2] if i else ""
-                after = toks[i + 1].strip() if i + 1 < len(toks) else ""
-                x = re.sub(r"^\s*no[.!]\s+(?=\S)", "", x) if before == "?" else x     # "Wets? No. Slicks"
-                m_so = re.match(r"(\s*(?:we\s+)?(?:start|begin)\s+on\s+(?:the\s+)?(?:full\s+)?(?:wets?|inters?|intermediates?|slicks?|softs?|mediums?|hards?))\s+and\s+\S", x)
-                if m_so:                            # "Start on wets and fit slicks if it dries": the start tyre
-                    x, after = m_so.group(1), ""
-                if before == "but" and now and now[-1] == prev and not re.search(named, x) \
-                        and re.search(r"\boverheat|\bdegrad|\bwear|\b(?:drops?|falls?|go|goes)\s+off\b|\bonly\s+last|\btoo\b|\bgrain|\bblister|\bwon'?t\b|n't\b", x):
-                    now[-1] = prev + " but " + x    # "Softs are quick but overheat, mediums": the fault after "but" is the soft's
-                    continue
-                if not re.search(named, x) or re.match(r"\s*(?:no|not|don'?t|never|avoid)\b", x):
-                    continue
-                if re.search(r"\b(?:track|circuit|surface|line|weather|conditions?|it)\s+(?:is|are|was|looks?|stays?|will\s+be|'s)\s+(?:still\s+|very\s+|too\s+)?"
-                             r"(?:wet|damp|soaked)\s*$", x) and i + 1 < len(toks) and toks[i + 1].strip() == "but" \
-                        and any(re.search(r"slick|dry|dries|soft|medium|hard", y) for y in toks[i + 2::2]):
-                    continue                        # "Track is wet but drying: start on slicks"
-                goes = r"\b(?:go(?:ing)?|switch\w*|mov\w*|opt\w*|start\w*|stay\w*|stick\w*|back|over|straight)\b"
-                if before in ("to", "for", "over") and (re.search(swap, prev) or not prev.strip()
-                                                        or (re.search(goes, prev) and not re.search(named, prev))
-                                                        or re.search(r"(?:(?<!fall )(?<!falls )(?<!drop )(?<!drops )(?<!go )(?<!goes )\boff\b(?!\s+(?:at|after)\b).*|^\s*(?:remove|ditch|bin|lose|dump)\b.*)\s+and\s+(?:we\s+)?(?:go|switch|change|move)\w*(?:\s+back)?\s*$", prev)
-                                                        or (re.search(goes, prev) and not re.search(named, prev) and i >= 4 and toks[i - 3].strip() == "then"
-                                                            and re.search(r"\boff\s+and\s*$", toks[i - 4]))):
-                    if re.search(swap, prev) and prev in now:
-                        now.remove(prev)            # "change from wets to slicks": the first one comes off
-                elif before in ("(", "if", "until", "unless", "instead", "rather", "because", "as", "when", "once", "since", "to",
-                                "for", "given", "over"):
-                    continue
-                (later if after in ("if", "when", "once", "unless") else now).append(x)
-                if after == "?":
-                    asked.append(x.rstrip(" .!"))
-            tyre_w = (r"\b(?:wets|full\s+wets?|inters?|intermediates?|slicks?|softs?|mediums?|hards|(?:wet|soft|medium|hard|dry|rain)\s+(?:tyres?|tires?|compound|rubber|set)"
-                      r"|(?:on|to)\s+(?:the\s+)?(?:wet|soft|medium|hard)\s*$)")
-            # "inters not slicks": the tyre before the "not"
-            now = [re.split(r"\s(?:not|rather\s+than|instead\s+of)\s+(?=(?:the\s+)?(?:wets?|inters?|slicks?|softs?|mediums?|hards?)\b)", x)[0] for x in now]
-            t_any = r"\b(wet|inter|slick|soft|medium|hard)"
-            off_w = (r"\b(?:wets?|inters?|intermediates?|slicks?|softs?|mediums?|hards?)\s+(?:(?:are|is)\s+)?(?:com(?:e|es|ing)\s+)?off(?:\s+(?:the\s+car|now))?\s*$"
-                     r"|^\s*(?:take\s+off|(?:remove|ditch|bin|lose|dump)(?:\s+off)?)\s+the\s+\w+\s*$|\b(?:is|are)\s+too\s+\w+\s*$")
-            now = [re.sub(r"\s+and(?:\s+(?:we\s+)?(?:go|switch|change|move)\w*(?:\s+back)?)?\s*$", "", x.rstrip(" .!"))
-                   if re.search(r"(?<!fall )(?<!falls )(?<!drop )(?<!drops )(?<!go )(?<!goes )\boff\b(?!\s+(?:at|after)\b)|^\s*(?:remove|ditch|bin|lose|dump)\b", x) else x.rstrip(" .!") for x in now]
-            for k in range(len(now) - 1, -1, -1):   # "Take the slicks off and fit the wets": two halves
-                m_and = re.match(r"(.*?)\s+and\s+((?:(?:fit|put|bolt|go|run)\s+)?(?:on\s+)?(?:the\s+)?(?:wets?|inters?|intermediates?|slicks?|softs?|mediums?|hards?)\b.*)$", now[k])
-                if m_and and re.search(off_w, m_and.group(1)):
-                    now[k:k + 1] = [m_and.group(1), m_and.group(2)]
-            now = [x for k, x in enumerate(now) if not (re.search(off_w, x) and any(re.search(tyre_w, y) for y in now[k + 1:]))]   # "Wets off, slicks on"
-            pick_w = (r"\s*(?:(?:definitely|probably|just|clearly|it\s+has\s+to\s+be|has\s+to\s+be|i'd\s+go(?:\s+with)?|i\s+would\s+go(?:\s+with)?)\s+)?"
-                      r"(?:(?:go|take|fit|use|run|start)\s+(?:with\s+|on\s+)?)?(?:the\s+)?(wet|inter|slick|soft|medium|hard)\w*"
-                      r"(?:\s+(?:from\s+the\s+start|now|for\s+sure|all\s+race|it\s+is|first|then\b.*))?\s*")
-            m_col = re.search(r"^(?:.*:)?([^:]*)[:?]" + pick_w + r"(?:$|[,.!;:(\u2013\u2014]|\s-\s|\s+(?:for|last(?!\s*(?:$|[,.;]|stint\b|and\b))|because|as|since|so)\b)", c_low)   # "Inters or slicks: slicks, the line is dry"
-            choice_w = r"\b(?:or|and|vs|versus|between)\b|/"
-            m_last = len(now) > 1 and re.search(choice_w, c_low) and re.match(pick_w + "$", now[-1])
-            rej_w = (r"n't\b|\bnot\b|\boverheat|\bdegrad|\bwear|\b(?:drops?|falls?|go|goes)\s+off\b|\bonly\s+last|\btoo\b|\boff\s+the\s+pace\b|\bgrain|\bblister"
-                     r"|\bwon'?t\b|\bnever\b|\bcannot\b|\bno\s+(?:good|use|longer|life|chance)\b|\buseless\b"
-                     r"|\b(?:no|zero|lose|loses|lost)\s+grip\b(?!\s+(?:issues?|problems?|loss|drop|worr\w+|concerns?|troubles?|slowly)\b)|\bhopeless\b")
-            if m_col and m_col.group(2) in set(re.findall(t_any, m_col.group(1))) and len(set(re.findall(t_any, m_col.group(1)))) > 1:
-                now = [m_col.group(2)]              # the choice between the two comes after the colon (not "Stint 1: softs, stint 2: mediums")
-            else:
-                if len(now) > 1 and any(a_ in now[:-1] for a_ in asked) and not re.search(r"\?\s*(?:yes|yep|yeah|sure|ok|okay)\b", c_low):
-                    ks = [k for k, x in enumerate(now[:-1]) if x in asked]
-                    now = now[(max(ks) if len(ks) == len(now) - 1 else min(ks)) + 1:]      # "Softs? Mediums": the answer, not the question
-                last_k = set(re.findall(t_any, now[-1])) if now else set()
-                last_k = last_k - {"slick"} if len(last_k) > 1 else last_k         # "medium slick"
-                def out_t(x):                       # ruled out ("won't last"), not praised ("won't overheat")
-                    return re.search(rej_w, x) and not re.search(
-                        r"(?:n't|\bnot|\bwon'?t|\bnever)\s+(?:(?!last\b|stop\b|avoid\b)\w+\s+)?(?:overheat(?!ing)|degrad\w*|wear(?!\s+(?:well|evenly))|grain(?!ing)|blister"
-                        r"|fall|drop|go\s+off|(?:be\s+)?a\s+(?:problem|risk)(?!\s+worth)|struggle|(?:be\s+)?(?:much|far|that|too)\s+slow(?:er)?|far\s+off"
-                        r"|be\s+beaten|negotiable|optional|(?:have|be|pose|cause)\s+(?:a|any)\s+(?:problem|issue|trouble|risk)(?!\s+worth)"
-                        r"|much\s+(?:wear|deg\w*|grip|time|away|of\s+a\s+(?:risk|problem))|take\s+long)", x)
-                bare_l = len(now) > 1 and (re.match(pick_w + "$", now[-1]) or (
-                    len(last_k) == 1 and not re.search(rej_w + r"|\b(?:later|then|after|ready|standby|garage|pits?|overkill|gamble|risky|backup|alternative|might|laps?\s*\d+|half|halfway"
-                                                               r"|next|window|worse|slower\s+still|no\s+better|either"
-                                                               r"|(?:at|after|for|from|until|by|in)\s+(?:the\s+)?(?:\w+\s+)?(?:stops?|stint|finish|end)"
-                                                               r"|(?:second|last|final|next)\s+stint|stint\s+\d)\b", now[-1])
-                    and not last_k & set(re.findall(t_any, " ".join(x for x in now[:-1] if out_t(x))))))
-                if bare_l and any(out_t(x) for x in now[:-1]):
-                    kept = [x for x in now[:-1] if not out_t(x)]
-                    now = kept + [now[-1]]              # "Softs won't last, mediums": the one ruled out first is not the choice
-                m_last = len(now) > 1 and re.search(choice_w, c_low) and re.match(pick_w + "$", now[-1])
-                seen_t = set(re.findall(t_any, " ".join(now[:-1])))
-                if m_last and m_last.group(1) in seen_t and len(seen_t) > 1:
-                    now = [now[-1]]                 # "Inters and slicks, slicks" (not a stint list: "Mediums, hards, hards")
-            def cut_t(y):                           # "slicks and wets ready": the first is the one to fit
-                m_k = re.search(r"(?<=s)(?:\s+(?:from\s+(?:the\s+)?(?:start|off|green|lights|lap\s+(?:1|one))|at\s+the\s+start|on\s+the\s+car|on))?"
-                                r"\s+(?:and|with)\s+(?:keep\s+|have\s+)?(?:a\s+set\s+of\s+)?(?:the\s+)?(?:wets?|inters?|slicks?)\b\s*(.*)$", y)
-                if m_k and not re.search(r"\b(?:between|both|either|patch\w*|showers?|stops?|skip|forget|ditch|bin|lose|dump|off|leave|park)\b", y[:m_k.start()]) \
-                        and re.match(r"(?:$|ready|on\s+standby|in\s+reserve|handy|spare|later|in\s+the\s+(?:garage|pits?|pit\s+box)|for\s+(?:later|the\s+stop|when)"
-                                     r"|at\s+the\s+stop|after|from\s+lap|when|once|(?:go|goes|going)\s+on\s+(?:at|after|later|when|once|from)|to\s+hand|as\s+(?:a\s+)?back-?up|(?:just\s+)?in\s+case|available|warm|in\s+the\s+blankets|on\s+the\s+trolley)", m_k.group(1)):
-                    return y[:m_k.start()]          # (only a tyre that is kept ready: "between inters and slicks: slicks" is slicks)
-                return y
-            named_t = [cut_t(y) for y in now if re.search(tyre_w, y) and not re.search(
-                r"\b(?:not|no|never|out|forget|avoid|unlikely|would|gamble|garage|only|risky|overheat\w*|ready|standby|reserve|handy|spare"
-                r"|later|after|stops?|stint|then|from|second|once|when)\b|n't", cut_t(re.sub(      # ("slicks from the start" is the start tyre)
-                    r"\bfrom\s+(?:the\s+)?(?:start|off|green|lights|beginning|outset|lap\s+(?:1|one))\b|\b(?:first|opening)\s+stint\b|\bstint\s+(?:1|one)\b", " ", y)))]
-            if named_t and now and not re.search(tyre_w, now[0]) \
-                    and re.search(r"\b(?:dry|drying|dries|rain\w*|damp|track|weather|line|surface|conditions?|wet)\b", now[0]):
-                now.insert(0, named_t[0])           # "Light rain, slicks", "Track is dry, rain coming: wets": the tyre, not the weather
-            lead = (now or later or [c_low.split("(")[0]])[0]
-            if not re.search(r"^\s*(?:no|not)\b|\b(?:replace|swap|change|switch|instead)", lead):
-                lead = cut_t(lead)                  # "Wets with slicks on standby": wets
-            if now and not re.search(r"wet|rain|inter|soft|medium|hard", lead):      # "Dry race, mediums": which dry tyre
-                lead = next((x for x in now[1:] if re.search(r"soft|medium|hard", x)), lead)
-            if re.search(r"\b(?:wets?|rain|inters?|intermediates?)\b", lead) and "slick" not in lead and not (
-                    not re.search(r"\b(?:wets?|inters?|intermediates?)\b", lead)      # "Track is dry and no rain forecast: slicks"
-                    and re.search(r"\b(?:is|are|looks?|stays?)\s+(?:now\s+|still\s+)?dry\b|\bno\s+rain\b", lead)):
-                return {"key": "tyre_compound", "op": "set", "val": "wet", "badge": "Wets ✓"}
-            if "medium" in lead:
-                return {"key": "tyre_compound", "op": "set", "val": "medium", "badge": "Med slick ✓"}
-            if "hard" in lead:
-                return {"key": "tyre_compound", "op": "set", "val": "hard", "badge": "Hard slick ✓"}
-            if not re.search(r"\b(?:slicks?|(?:ultra|hyper|super)?softs?|softest|softer|semi-?slicks?|dh[a-z]|c[1-5]|options?|primes?|dry|dries|race|sport|street|semi)\b",
-                             " ".join([lead] + now)):
-                return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # no compound named
-            return {"key": "tyre_compound", "op": "set", "val": "slick", "badge": "Slicks ✓"}
+            tyre = cls._tyre_choice(c_low)
+            if tyre is None:                        # no tyre named
+                return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}
+            return {"key": "tyre_compound", "op": "set", "val": tyre,
+                    "badge": {"wet": "Wets ✓", "medium": "Med slick ✓", "hard": "Hard slick ✓"}.get(tyre, "Slicks ✓")}
         if ("pressure" in text and "brake" not in f"{a_low} {s_low}") or "psi" in f"{s_low} {c_route}":
             c_low = re.sub(r"\ball 4\b(?!\s*(?:by\s+)?[-+]?\s*\d)", "all four", c_low)     # "raise all four cold pressures 0.6 psi"
             m_read = re.search(r"\b(?:peak\w*|hit|reached|(?:only\s+)?got\s+to|were|was|(?:is|are)\s+(?:at|running(?:\s+at)?|sitting\s+at))\s+(?:at\s+|about\s+|around\s+)?"

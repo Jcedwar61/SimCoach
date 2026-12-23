@@ -2107,7 +2107,7 @@ for ch, want in (
         ("Remove the wets, fit slicks", "slick"),
         ("Wets and inters are too slow: slicks", "slick"),
         ("Slicks, wets ready", "slick"),
-        ("Wet track, slicks are too slow", "slick"),
+        ("Wet track, slicks are too slow", "wet"),      # slicks are ruled out on a wet track (was "slick": the first tyre named)
         ("Between inters and slicks: slicks", "slick"),
         ("Slicks from the start", "slick"),
         ("Soft", "slick"),
@@ -2171,7 +2171,7 @@ for ch, want in (
         ("Take the softs off and go to mediums", "medium"),
         ("Inters or slicks? Slicks", "slick"),
         ("Slicks or wets? Wets", "wet"),
-        ("Wet track, slicks are too slow", "slick"),
+        ("Wet track, slicks are too slow", "wet"),      # slicks are ruled out on a wet track (was "slick": the first tyre named)
         ("Hard, the mediums grain", "hard"),
         ("Light rain, slicks not wets", "slick"),
         ("Take the mediums, softs won't last", "medium"),
@@ -2203,7 +2203,7 @@ for ch, want in (
         ("Slicks? No. Wets", "wet"),
         ("Medium slick: softs won't last 20 laps", "medium"),
         ("Mediums, softs won't last", "medium"),
-        ("Wet track, slicks are too slow", "slick"),
+        ("Wet track, slicks are too slow", "wet"),      # slicks are ruled out on a wet track (was "slick": the first tyre named)
         ("Softs? Mediums", "medium"),
         ("Softs or hards? Hards for the long run", "hard"),
         ("Compound: softs or mediums? Mediums", "medium"),
@@ -2402,5 +2402,51 @@ for line, want in (
     check(got == want, f"spoken {line!r} -> {want} (got {got})")
 got = [r for _st, r in steps_("Go with 59 litres and no stop.") if r[0] != "custom"]
 check(sorted(got) == [("fuel_load", "set", 59.0), ("pit_stops", "set", 0)], f"spoken no stop (got {got})")
+# round sixty-four: a tyre row is read by the role of each tyre it names (chosen, ruled out, later / kept ready,
+# conditional, an option of a question); the tyre for the start is the first one chosen
+for ch, want in (
+        # a second tyre that is kept ready or comes later is not the choice
+        ("Wets first with slicks ready", "wet"), ("Wets on the grid and slicks ready", "wet"), ("Mediums with rain tyres ready", "medium"),
+        ("Softs with hards in reserve", "slick"), ("Inters now and slicks later", "wet"), ("Hards with mediums for the last stint", "hard"),
+        ("Wets handy, slicks on", "slick"), ("Slicks in the blankets, wets", "wet"), ("Wets on the trolley, slicks on the car", "slick"),
+        ("Mediums now, softs after the pit stop", "medium"), ("Slicks from the start, inters waiting in the pits", "slick"),
+        ("Wets until the stop, then slicks", "wet"), ("Qualifying: softs, race: mediums", "medium"),
+        # a tyre that is ruled out is not the choice; praise is not a ruling-out
+        ("Forget the wets, slicks are fine.", "slick"), ("Wets are overkill, slicks", "slick"), ("Softs are off the table, mediums", "medium"),
+        ("Slicks won't work, rain tyres", "wet"), ("Softs: no, mediums", "medium"), ("Slicks? Not yet. Inters", "wet"),
+        ("Neither softs nor mediums will last, hards", "hard"), ("Wets or inters will overheat, slicks", "slick"),
+        ("Wets and slicks are too risky", "wet"), ("Not wets", "slick"), ("Wet track, slicks are hopeless", "wet"),
+        ("Hards are a second a lap slower, mediums", "medium"), ("Slicks are suicide in this, full wets", "wet"),
+        ("Never mind the softs, mediums for this one", "medium"), ("No point in wets, it's barely spitting: slicks", "slick"),
+        ("Mediums are too good to ignore, softs later", "medium"), ("Softs, they won't overheat today", "slick"),
+        ("Softs won't last, pit on lap 10", "slick"), ("Track is dry enough for slicks", "slick"),
+        # coming off now, or coming off later
+        ("Softs off and on to mediums", "medium"), ("Remove softs, fit mediums", "medium"), ("Wets on and slicks off", "wet"),
+        ("Wets off once it dries, slicks on", "wet"), ("Softs come off at lap 12, mediums on", "slick"),
+        ("Softs fall off at lap 12 and we switch to mediums", "slick"), ("Change the wets and fit slicks", "slick"),
+        # an option list or a question, then the answer
+        ("Inters or slicks = slicks", "slick"), ("Slicks or wets (wets)", "wet"), ("Inters or slicks? Slicks are a gamble, inters", "wet"),
+        ("Softs or mediums. Softs won't last, mediums", "medium"), ("Softs or mediums: softs for the last stint, mediums first", "medium"),
+        ("Wets and slicks ready: slicks", "slick"), ("We have softs and mediums left; mediums for the start", "medium"),
+        ("Wet or dry: dry", "slick"), ("Wets? Only if it rains. Slicks", "slick"), ("Do we need inters? No", "slick"),
+        ("Is it too wet for slicks? No, slicks", "slick"), ("Why softs? Mediums last longer", "medium"),
+        # a stint list or an arrow: the first tyre
+        ("Softs -> mediums", "slick"), ("Softs / mediums", "slick"), ("Soft-medium-medium", "slick"), ("Hard -> medium", "hard"),
+        ("Softs first and mediums second", "slick"), ("Softs, mediums, softs or mediums", "slick"), ("Stint 1: wets, stint 2: slicks", "wet"),
+        # which slick
+        ("C3 (medium)", "medium"), ("Dry tyres (hard)", "hard"), ("Prime tyre (medium)", "medium"), ("Slicks (soft)", "slick"),
+        # the weather on its own, or a tyre that only comes later, still says which kind starts
+        ("Track is damp", "wet"), ("Rain has stopped, track is dry", "slick"), ("Rain due on lap 10, wets from then", "slick"),
+        ("Wet start, slicks for the second stint", "wet"), ("Track will dry, slicks at the stop", "wet"),
+        # words that only look like a tyre
+        ("It's raining hard, so full wets from the start.", "wet"), ("Slicks unless it rains hard", "slick"),
+        ("Hard as the medium grains", "hard"), ("Hard-wearing medium", "medium"), ("Slick, it is hard to see rain coming", "slick"),
+):
+    check(item("Tyres", "Compound", ch) == ("tyre_compound", "set", want), f"compound {ch!r} -> {want} (got {item('Tyres', 'Compound', ch)})")
+for ch in ("It's a 20 lap race with a rolling start.", "Keep it tidy on lap one, the race is long.", "Rain is expected in the last ten minutes.",
+           "Target 27.0 to 27.4 PSI hot on slicks with balanced brake ducts.", "No tyre change needed", "Same as last race"):
+    check(item("Tyres", "Compound", ch)[0] == "custom", f"compound {ch!r} is a note (got {item('Tyres', 'Compound', ch)})")
+check(item("From the radio", "", "Soften the rear anti-roll bar for the wets")[0] != "tyre_compound", "a bar change for the wets is not a tyre choice")
+check(item("Tyres", "Tyre management", "Don't push too hard on the out lap")[0] == "custom", "pushing too hard is not the hard tyre")
 
 done()
