@@ -6023,6 +6023,8 @@ class Lap:
         self._mono_last = None
         self.off_bins = []
         self._inv_bins = set()
+        self.px = self.pz = None         # world position per bin (sims that send it), for the balance reading
+        self.wheels = False              # wheel speeds were there
 
     def add(self, f: Frame):
         pct = f.pct
@@ -6094,7 +6096,14 @@ class Lap:
         self.speed[i], self.thr[i], self.brk[i], self.t[i] = spd, thr, brk, t
         self.seen[i] = 1
         self.steer[i] = f.steer
+        p3 = f.pos
+        if p3 is not None:
+            if self.px is None:
+                self.px, self.pz = [math.nan] * BINS, [math.nan] * BINS
+            self.px[i], self.pz[i] = p3[0], p3[2]
         wk = f.wheel_kmh
+        if wk is not None:
+            self.wheels = True
         if wk is not None and spd > 40:
             w0, w1, w2, w3 = wk
             fr = w0 if w0 < w1 else w1
@@ -7472,6 +7481,308 @@ def corner_metrics(lap, c):
             "peak_brake": peak, "trail": trail, "lock": lock, "spin": spin, "overlap": overlap, "corrections": rev}
 
 
+# --- car balance from the driver's own laps: understeer / oversteer / wheelspin / lock-ups per corner phase -------
+# A reading of the telemetry, not a certainty. A symptom only counts at a corner phase when it shows there on
+# several clean laps, and only becomes a setup row when it shows at several corners (the car, not one corner).
+BAL_AREA = "From your laps"
+BAL_MIN_LAPS = 4          # clean laps before anything is said
+BAL_KEEP_LAPS = 8         # the newest clean laps that are looked at
+BAL_LAP_HITS = 3          # laps a symptom must show on at one corner phase (and on at least half the laps)
+BAL_SETUP_CORNERS = 3     # corners it must show at before it is the car (2 when that is half the track's corners)
+BAL_FAST_KMH = 150.0      # apex speed from which understeer is treated as aero rather than mechanical
+_BAL_KINDS = {            # kind: (phase, what it's called in a sentence, the driving tip when it is one corner only)
+    "us_entry": ("entry", "understeering on turn-in", "brake a touch earlier and get the car turned before you add lock"),
+    "us_mid": ("mid-corner", "understeering mid-corner", "carry a little less speed in and wait for the front to bite before adding lock"),
+    "us_exit": ("exit", "understeering on the power", "get the car pointed before you go to full throttle"),
+    "os_entry": ("entry", "catching the rear on the brakes", "come off the brake more gently as you turn in"),
+    "os_mid": ("mid-corner", "catching the rear mid-corner", "keep a little throttle on through the middle instead of lifting"),
+    "os_exit": ("exit", "catching the rear on the way out", "squeeze the throttle on more progressively"),
+    "spin": ("exit", "getting wheelspin on the way out", "feed the throttle in more gently until the car is straight"),
+    "lock_front": ("entry", "locking the fronts", "take a little off the peak brake pressure and bleed off as you slow"),
+    "lock_rear": ("entry", "locking the rears", "do your downshifts a touch later and release the brake more gently"),
+}
+_BAL_WHY = {"us_entry": "turn-in understeer", "us_mid": "mid-corner understeer", "us_exit": "power understeer",
+            "os_entry": "oversteer on the brakes", "os_mid": "mid-corner oversteer", "os_exit": "oversteer on exit",
+            "spin": "wheelspin on exit", "lock_front": "locking under braking", "lock_rear": "unstable under braking"}
+_BAL_FIX = {              # fix: (setting, change, how it's said, which way it moves the balance)
+    "front_arb": ("Front anti-roll bar", "-1 click", "a softer front anti-roll bar", "rotate"),
+    "wing_less": ("Rear wing", "-1 click", "a click less rear wing", "rotate"),
+    "rear_arb": ("Rear anti-roll bar", "-1 click", "a softer rear anti-roll bar", "stable"),
+    "tc_up": ("TC", "+1 click", "one more click of traction control", None),
+    "bias_fwd": ("Brake bias", "0.5 % forward", "half a percent more front brake bias", "bias_f"),
+    "bias_rear": ("Brake bias", "0.5 % rearward", "half a percent of brake bias to the rear", "bias_r"),
+}
+_BAL_OPPOSITE = {"rotate": "stable", "stable": "rotate", "bias_f": "bias_r", "bias_r": "bias_f"}
+
+
+def _bal_curvature(px, pz, track_len=None):
+    """|path curvature| (1/m) per bin from the car's world position, or None when the positions can't be trusted."""
+    np = _np
+    if np is None or px is None or pz is None:
+        return None
+    try:
+        x, z = np.asarray(px, dtype=float), np.asarray(pz, dtype=float)
+        good = np.flatnonzero(~(np.isnan(x) | np.isnan(z)))
+        if len(x) != BINS or len(good) < 0.8 * BINS:
+            return None
+        idx = np.arange(BINS, dtype=float)
+        x, z = np.interp(idx, good.astype(float), x[good]), np.interp(idx, good.astype(float), z[good])
+        ker = np.ones(5) / 5.0
+        x = np.convolve(np.pad(x, 2, mode="edge"), ker, mode="valid")
+        z = np.convolve(np.pad(z, 2, mode="edge"), ker, mode="valid")
+        path = float(np.hypot(np.diff(x), np.diff(z)).sum())
+        if path < 300.0 or (track_len and not 0.6 * track_len < path < 1.5 * track_len):
+            return None
+        h = max(3, int(round(8.0 * BINS / path)))
+        ax, az = x[h:-h] - x[:-2 * h], z[h:-h] - z[:-2 * h]
+        bx, bz = x[2 * h:] - x[h:-h], z[2 * h:] - z[h:-h]
+        d = 0.5 * (np.hypot(ax, az) + np.hypot(bx, bz))
+        ang = np.abs(np.arctan2(ax * bz - az * bx, ax * bx + az * bz))
+        k = np.where(d > 0.5, ang / np.maximum(d, 0.5), 0.0)
+        k = np.convolve(np.pad(k, 2, mode="edge"), ker, mode="valid")
+        return np.concatenate((np.zeros(h), k, np.zeros(h))).tolist()
+    except (ValueError, TypeError):
+        return None
+
+
+def balance_lap_record(filled, px=None, pz=None, track_len=None, wheels=False, rain=None):
+    """What the balance reading keeps of one clean lap: the filled traces, the path's curvature when the sim gives
+    the car's position, and whether wheel speeds were there (lock-up / wheelspin flags mean something)."""
+    return {"steer": filled["steer"], "speed": filled["speed"], "thr": filled["thr"], "brk": filled["brk"],
+            "t": filled["t"], "lock": list(filled.get("lock") or ()), "spin": list(filled.get("spin") or ()),
+            "kap": _bal_curvature(px, pz, track_len), "wheels": bool(wheels), "rain": rain}
+
+
+def _bal_median(xs):
+    s = sorted(xs)
+    n = len(s)
+    return 0.0 if not n else (s[n // 2] if n % 2 else 0.5 * (s[n // 2 - 1] + s[n // 2]))
+
+
+def balance_corner_symptoms(rec, c, track_len=None):
+    """The balance symptoms one lap shows at one corner: a set of kinds from _BAL_KINDS (plus 'us_sat' for steering
+    held near full lock, which is judged across the whole lap later: a gamepad does that everywhere)."""
+    s, apex, ex = c
+    st, spd, thr, brk = rec["steer"], rec["speed"], rec["thr"], rec["brk"]
+    if len(st) != BINS or ex <= s:
+        return set()
+    bin_m = (track_len or 4000.0) / BINS
+    w0, w1 = max(0, s - _W0_PAD), min(BINS - 1, ex + _W1_PAD)
+    seg = spd[s:ex + 1]
+    mn = s + seg.index(min(seg))
+    v_ms = max(8.0, spd[mn] / 3.6)
+    n08 = max(3, int(round(0.8 * v_ms / bin_m)))
+    a1 = max(w0, mn - min(max(3, int(0.4 * (mn - s))), n08))          # entry | mid-corner
+    a2 = min(w1, mn + min(max(3, int(0.4 * (ex - mn))), n08))         # mid-corner | exit
+    hold = max(2, int(round(0.25 * v_ms / bin_m)))                    # bins a symptom must last (~0.25 s)
+    nflag = max(2, int(round(6.0 / bin_m)))
+    out = set()
+    # lock-ups and wheelspin: the lap's own flags (set from wheel speeds; rear wheels taken as the driven ones)
+    lk, sp = rec.get("lock") or (), rec.get("spin") or ()
+    if rec.get("wheels") and len(lk) == BINS and len(sp) == BINS:
+        zone = lk[w0:min(w1, mn + 2) + 1]
+        if sum(1 for x in zone if x == 1) >= nflag:
+            out.add("lock_front")
+        if sum(1 for x in zone if x == 2) >= nflag:
+            out.add("lock_rear")
+        if sum(1 for x in sp[max(w0, mn - 2):w1 + 1] if x) >= nflag:
+            out.add("spin")
+    # oversteer: a quick steering correction against the way the wheel was turned, that then comes back
+    m = min(30, max(3, int(round(0.4 * v_ms / bin_m))))
+    n = min(50, max(3, int(round(0.7 * v_ms / bin_m))))
+    caught = False
+    lo_b, hi_b = max(1, w0 - m), min(BINS - 2, w1 + 2 * n + 1)
+    raw = st
+    st = list(raw)                  # a 3-bin median takes single-sample noise out before looking for corrections
+    for j in range(lo_b, hi_b + 1):
+        a_, b_, c_ = raw[j - 1], raw[j], raw[j + 1]
+        st[j] = max(min(a_, b_), min(max(a_, b_), c_))
+    k = max(w0, lo_b + m)
+    while k <= w1:
+        pre = _bal_median(st[k - m:k])
+        a_pre = abs(pre)
+        if a_pre < 0.05 or spd[k] < 40.0:
+            k += 1
+            continue
+        d0 = 1.0 if pre > 0 else -1.0
+        need = max(0.06, 0.35 * a_pre)
+        if a_pre - st[k] * d0 < need:
+            k += 1
+            continue
+        ys = [x * d0 for x in st[k:min(BINS, k + n)]]
+        bottom = min(ys)
+        jb = k + ys.index(bottom)
+        after = [x * d0 for x in st[jb:min(BINS, jb + n + 1)]]
+        depth = a_pre - bottom
+        if depth >= need and max(after) - bottom >= 0.5 * depth:
+            caught = True
+            braking = max(brk[max(0, k - m):k + 1]) > 0.1
+            on_power = thr[k] >= 0.25 or max(thr[max(0, k - m):k + 1]) >= 0.4
+            if k < a1:
+                out.add("os_entry" if braking else "os_mid")
+            elif k < a2:
+                out.add("os_exit" if thr[k] >= 0.5 else ("os_entry" if braking else "os_mid"))
+            else:
+                out.add("os_exit" if on_power else "os_mid")
+            k = jb + after.index(max(after)) + 1
+        else:
+            k += 1
+    st = raw
+    if caught:                      # a caught slide also reads as "more lock, no more turning": don't call both
+        return out
+    # understeer
+    a_st = [abs(x) for x in st[w0:w1 + 1]]
+    sm = [(a_st[max(0, i - 1)] + a_st[i] + a_st[min(len(a_st) - 1, i + 1)]) / 3.0 for i in range(len(a_st))]
+    kap = rec.get("kap")
+    hits = []                       # bins where the driver has added lock and the car isn't turning any more for it
+    if kap is not None and _np is not None and len(kap) == BINS:
+        np = _np
+        K = np.asarray(kap[w0:w1 + 1], dtype=float)
+        S = np.asarray(sm, dtype=float)
+        V = np.asarray(spd[w0:w1 + 1], dtype=float)
+        kpk = float(K[max(0, s - w0):ex - w0 + 1].max()) if ex > s else 0.0
+        if kpk >= 1.0 / 400.0:
+            okb = (K >= 0.4 * kpk) & (S >= 0.03) & (V > 40.0)
+            ii = np.arange(len(S))
+            gap = ii[None, :] - ii[:, None]
+            pair = ((gap > 0) & (gap <= max(n, int(round(1.5 * v_ms / bin_m)))) & okb[:, None] & okb[None, :]
+                    & (S[None, :] >= 1.25 * S[:, None]) & (S[None, :] - S[:, None] >= 0.04)
+                    & (K[None, :] <= 1.05 * K[:, None]))
+            hits = (w0 + np.flatnonzero(pair.any(axis=0))).tolist()
+    elif kap is None:
+        # no path to compare with: only lock added after the apex, on the throttle, with the speed already rising
+        a0 = _bal_median(a_st[max(0, mn - 1 - w0):mn + 2 - w0])
+        for j in range(mn + 1, w1 + 1):
+            sj = sm[j - w0]
+            if (thr[j] >= 0.3 and brk[j] < 0.05 and spd[j] >= 1.02 * spd[mn] and spd[j] > 40.0
+                    and sj >= 1.35 * a0 and sj - a0 >= 0.05 and a0 >= 0.03):
+                hits.append(j)
+    where = max(((sum(1 for j in hits if lo <= j < hi), name) for name, lo, hi in
+                 (("us_entry", w0, a1), ("us_exit", a2, w1 + 1), ("us_mid", a1, a2))))
+    if where[0] >= hold:            # one understeer call a corner: the phase that shows most of it
+        out.add(where[1])
+    if sum(1 for j in range(a1, w1 + 1) if a_st[j - w0] >= 0.93 and spd[j] > 50.0) >= max(hold, nflag):
+        out.add("us_sat")
+    return out
+
+
+def _bal_turns(cis):
+    ns = [str(ci + 1) for ci in cis]
+    if len(ns) > 4:
+        ns = ns[:3] + [f"{len(ns) - 3} more"]
+    if len(ns) == 1:
+        return f"turn {ns[0]}"
+    return "turns " + ", ".join(ns[:-1]) + " and " + ns[-1]
+
+
+def balance_findings(laps, corners, track_len=None):
+    """Read the car's balance from clean laps (balance_lap_record) and the mapped corners.
+
+    Returns {"laps", "enough", "reason", "signals", "symptoms", "rows", "tips", "line"}:
+    symptoms: [{"kind", "phase", "label", "corners": [corner indexes], "setup": bool}], most widespread first;
+    rows: at most two (area, setting, change) setup-sheet rows, only for symptoms seen at several corners;
+    tips: driving advice for a symptom that shows at one or two corners only; line: one sentence to say ("" = nothing).
+    "enough" is False (and nothing else is filled in) when the data is too thin to say anything."""
+    laps = list(laps or ())[-BAL_KEEP_LAPS:]
+    out = {"laps": len(laps), "enough": False, "reason": None, "symptoms": [], "rows": [], "tips": [], "line": "",
+           "signals": {"steering": bool(laps), "path": bool(laps) and all(r.get("kap") is not None for r in laps),
+                       "wheels": bool(laps) and all(r.get("wheels") for r in laps)}}
+    if not corners:
+        out["reason"] = "no_corners"
+        return out
+    if len(laps) < BAL_MIN_LAPS:
+        out["reason"] = "few_laps"
+        return out
+    rains = [r.get("rain") or 0.0 for r in laps]
+    if max(rains) - min(rains) > 0.1 or (min(rains) <= 0.02 < max(rains)):
+        out["reason"] = "wet_changing"
+        return out
+    if not out["signals"]["path"]:                 # a mix of laps with and without positions: read them all without
+        laps = [dict(r, kap=None) for r in laps]
+    if not out["signals"]["wheels"]:
+        laps = [dict(r, wheels=False) for r in laps]
+    n_laps, n_c = len(laps), len(corners)
+    need = max(BAL_LAP_HITS, (n_laps + 1) // 2)
+    counts = {}
+    for r in laps:
+        for ci, c in enumerate(corners):
+            for kind in balance_corner_symptoms(r, c, track_len):
+                counts[(kind, ci)] = counts.get((kind, ci), 0) + 1
+    by_kind = {}
+    for (kind, ci), cnt in counts.items():
+        if cnt >= need:
+            by_kind.setdefault(kind, []).append(ci)
+    sat = by_kind.pop("us_sat", [])
+    if sat and len(sat) <= 0.6 * n_c:              # full lock nearly everywhere is the controller, not the car
+        by_kind["us_mid"] = sorted(set(by_kind.get("us_mid", [])) | set(sat))
+    out["enough"] = True
+    setup_at = BAL_SETUP_CORNERS if n_c >= 2 * BAL_SETUP_CORNERS else max(2, (n_c + 1) // 2)
+    order = sorted(by_kind, key=lambda kd: (-len(by_kind[kd]), -sum(counts.get((kd, ci), 0) for ci in by_kind[kd]), kd))
+    spin_at = set(by_kind.get("spin", ()))
+    chosen = []                                    # (fix, kind)
+    for kind in order:
+        cis = sorted(by_kind[kind])
+        phase, label, tip = _BAL_KINDS[kind]
+        is_setup = len(cis) >= setup_at
+        out["symptoms"].append({"kind": kind, "phase": phase, "label": label, "corners": cis, "setup": is_setup})
+        if not is_setup:
+            if len(out["tips"]) < 2:
+                out["tips"].append(f"{_bal_turns(cis).capitalize()}: you're {label} there and nowhere else, so that's "
+                                   f"driving rather than setup. Try to {tip}.")
+            continue
+        if kind.startswith("us_"):
+            apex_v = _bal_median([laps[-1]["speed"][corners[ci][1]] for ci in cis])
+            fix = "wing_less" if apex_v >= BAL_FAST_KMH else "front_arb"
+        elif kind == "spin":
+            fix = "tc_up"
+        elif kind == "os_exit":
+            fix = "tc_up" if (spin_at & set(cis) or not out["signals"]["wheels"]) else "rear_arb"
+        elif kind == "os_mid":
+            fix = "rear_arb"
+        elif kind in ("os_entry", "lock_rear"):
+            fix = "bias_fwd"
+        else:
+            fix = "bias_rear"
+        way = _BAL_FIX[fix][3]
+        if len(chosen) >= 2 or any(f == fix or _BAL_FIX[f][0] == _BAL_FIX[fix][0]
+                                   or (way and _BAL_FIX[f][3] == _BAL_OPPOSITE.get(way)) for f, _ in chosen):
+            continue
+        chosen.append((fix, kind))
+        out["rows"].append((BAL_AREA, _BAL_FIX[fix][0], f"{_BAL_FIX[fix][1]} ({_BAL_WHY[kind]})"))
+    if chosen:
+        said = []
+        for fix, kind in chosen:
+            said.append(f"you're {_BAL_KINDS[kind][1]} at {_bal_turns(sorted(by_kind[kind]))}")
+        fixes = " and ".join(_BAL_FIX[f][2] for f, _ in chosen)
+        out["line"] = (f"From your last {n_laps} clean laps it looks like {' and '.join(said)}. "
+                       f"I've put {fixes} on the setup sheet to try.")
+        out["fix_words"] = fixes
+    elif out["tips"]:
+        out["line"] = out["tips"][0]
+    return out
+
+
+def balance_html(coach):
+    """A short "Car balance" section for the Coach Report ("" when there's nothing to show)."""
+    try:
+        if getattr(coach, "_bal_laps", None) and not coach._bal_fresh:
+            coach.balance_report()                  # the laps since the last call, if nobody asked
+    except Exception as e:
+        file_log(f"Car balance, report: {type(e).__name__}: {e}")
+    rep = getattr(coach, "_bal_last", None)
+    if not rep or not rep.get("enough") or not rep.get("symptoms"):
+        return ""
+    import html as _h
+    items = "".join(f"<li>{_h.escape(sy['label'].capitalize())} ({_h.escape(sy['phase'])}) at {_h.escape(_bal_turns(sy['corners']))}"
+                    f"{'' if sy['setup'] else ': one or two corners only, so driving rather than setup'}</li>"
+                    for sy in rep["symptoms"])
+    rows = "".join(f"<li>Suggested: {_h.escape(st)} {_h.escape(ch)}</li>" for _a, st, ch in rep.get("rows") or ())
+    sig = rep.get("signals") or {}
+    used = "steering" + (", the car's path" if sig.get("path") else "") + (", wheel speeds" if sig.get("wheels") else "")
+    return (f"<h2>Car balance</h2><p>Read from {rep['laps']} clean laps ({used}). It's a reading of the telemetry, "
+            f"not a certainty: only what repeated at the same place lap after lap is listed.</p><ul>{items}{rows}</ul>")
+
+
 def fmt_time(s):
     s = round(s, 1)
     m = int(s // 60)
@@ -7632,6 +7943,7 @@ class Coach:
         self._ai_analysis_busy = False
         self._debrief_parts = None
         self.goals = []                  # carried over from the last session here (see carry_goals)
+        self._bal_laps, self._bal_told, self._bal_fresh, self._bal_last = [], True, False, None   # car balance
         self._goals_said = set()
 
     _RE_SAFE_KEY = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -8903,8 +9215,113 @@ class Coach:
                     self.exit_feedback(i, now)
                     self.brake_countdown(f, i)
         self.prev_i = i
+        if not self._bal_told and f.in_pit and f.speed < 3.0:
+            self._balance_pit_call(f, now)
         if self.crew is not None:
             self.crew.update(f, now)
+
+    # --- car balance from the driver's own laps (see balance_findings) ----------------------------------------
+    def _balance_note_lap(self, lap, filled, cov):
+        """Keep a clean, complete lap for the balance reading. Called once per finished lap."""
+        try:
+            if (filled is None or cov <= 0.80 or lap.invalid or lap.pit or lap.ctx_yellow or lap.ctx_traffic_s >= 5.0
+                    or self.race_finished):
+                return
+            f = self.last_frame
+            if f is not None and f.game in RALLY_GAMES:
+                return
+            if self._bal_fresh:                    # laps from before the last call were on the old setup
+                self._bal_laps, self._bal_fresh = [], False
+            self._bal_laps.append(balance_lap_record(filled, lap.px, lap.pz, self.track_len,
+                                                     wheels=bool(lap.wheels), rain=f.rain if f is not None else None))
+            del self._bal_laps[:-BAL_KEEP_LAPS]
+            self._bal_told = False
+        except Exception as e:
+            file_log(f"Car balance, lap: {type(e).__name__}: {e}")
+
+    def balance_report(self):
+        """The balance reading for the clean laps kept so far (balance_findings)."""
+        with self.lock:
+            laps, corners = list(self._bal_laps), list(self.corners)
+        rep = balance_findings(laps, corners, self.track_len)
+        if rep["enough"]:
+            self._bal_last = rep
+        return rep
+
+    def balance_to_sheet(self, rep):
+        """Add the reading's rows to the current setup sheet (at the end, unticked; rows already there are left
+        alone and never repeated). Returns the rows that were added."""
+        rows = list((rep or {}).get("rows") or ())
+        if not rows:
+            return []
+        P = SetupApplier.parse_item
+        with self.lock:
+            sheet = self.last_setup_sheet
+            if sheet is not None and sheet.get("key") not in (None, (self.key, self.session_id)):
+                sheet = None
+            items = list((sheet or {}).get("items") or ())
+            applied = set((sheet or {}).get("applied") or ())
+            added = []
+            for area, setting, change in rows:
+                want = P(area, setting, change)
+                same = [i for i, it in enumerate(items) if it[0] == area and it[1] == setting
+                        and (lambda r: (r.get("key"), r.get("op"), r.get("val")))(P(*it)) == (want.get("key"), want.get("op"), want.get("val"))]
+                if any(i not in applied for i in same):
+                    continue                        # already waiting on the sheet
+                if same:                            # the earlier one was applied: this is one more step
+                    change = change.replace(" click", " click more", 1) if " click" in change else change.replace(" %", " % more", 1)
+                    if any(tuple(it) == (area, setting, change) for it in items):
+                        continue
+                items.append((area, setting, change))
+                added.append((area, setting, change))
+            if not added:
+                return []
+            if sheet is None:
+                f = self.last_frame
+                sheet = {"title": f"{f.track} · {f.car}" if f is not None else "", "sim": f.game if f is not None else "",
+                         "race": (f.session or "").capitalize() if f is not None else "", "conditions": "", "grid": "",
+                         "items": [], "strategist": "", "coach": rep.get("line", ""), "source": "From your laps",
+                         "made": time.strftime("%d %b %H:%M"), "key": (self.key, self.session_id)}
+            sheet["items"] = items
+        self._publish_setup_sheet(sheet, popup="auto" if self.cfg.get("sheet_autopop", True) else "never")
+        return added
+
+    def _balance_pit_call(self, f, now):
+        """Stopped in the pits after enough clean laps: one line on what the laps showed, rows onto the sheet."""
+        self._bal_told = True
+        try:
+            if self.race_finished or f.session == "race" or f.game in RALLY_GAMES or len(self._bal_laps) < BAL_MIN_LAPS:
+                return
+            rep = self.balance_report()
+            if not rep["enough"] or not rep["line"]:
+                return
+            if rep["rows"] and not self.balance_to_sheet(rep):
+                return                              # nothing new since the last time it was said
+            self._bal_fresh = True
+            self.say(rep["line"], now, force=True)
+        except Exception as e:
+            file_log(f"Car balance, pit call: {type(e).__name__}: {e}")
+
+    def balance_answer(self):
+        """The spoken answer to "how's the balance?" / "what should I change on the setup?"."""
+        rep = self.balance_report()
+        if not rep["enough"]:
+            if rep["reason"] == "wet_changing":
+                return "The track's been changing between wet and dry, so I can't read the balance from these laps."
+            if rep["reason"] == "no_corners":
+                return "Give me a clean lap to map the corners first, then a few more to read the balance."
+            n = rep["laps"]
+            return (f"I need {BAL_MIN_LAPS} clean laps on this setup to read the balance, and I have "
+                    f"{n if n else 'none'}{' so far' if n else ' yet'}.")
+        if rep["rows"]:
+            added = self.balance_to_sheet(rep)
+            return rep["line"] if added else rep["line"].replace("I've put", "I already have").replace(" to try.", ".")
+        if rep["tips"]:
+            return rep["tips"][0] + " Nothing that says the setup needs changing."
+        seen = "steering" + (", the car's path" if rep["signals"]["path"] else "") + \
+               (" and wheel speeds" if rep["signals"]["wheels"] else "")
+        return (f"Nothing repeats over your last {rep['laps']} clean laps, going by {seen}: the balance reads neutral. "
+                f"I'd leave the setup alone.")
 
     def brake_countdown(self, f, i):
         """Three tones that land on your reference braking point: 1 s out, 0.5 s out, and BRAKE."""
@@ -9486,6 +9903,7 @@ class Coach:
             return
         cov = lap.coverage()
         filled = lap.filled() if cov >= 0.25 else None
+        self._balance_note_lap(lap, filled, cov)
         fuel_used = max(0.0, (lap.fuel_start or 0) - (lap.fuel_end or 0))
         if cov <= 0.80 or filled is None:
             if (in_race or self.ref is not None) and cov >= 0.25 and lap._samples >= 30 and not wall_timed:
@@ -11835,6 +12253,7 @@ def write_report(coach, sessions, existing_path=None):
                    + "".join(f"<tr><td>Turn {d['turn']}</td><td>{d['laps']} of {d['planned']}</td><td>{_sgn(d['before'])}</td>"
                              f"<td>{_sgn(d['avg'])}</td><td>{_sgn(d['best'])}</td></tr>" for d in drills)
                    + "</table></div>") if drills else ""
+    drills_html += balance_html(coach)
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Coach Report · {html.escape(track)}</title><style>
 :root{{--bg:#fafaf7;--fg:#1d1d1b;--mut:#6b6b66;--line:#e3e2dc;--acc:#2f6f9f;--acc2:#c2552d}}
@@ -15175,6 +15594,9 @@ class Conversation:
     _RE_SETUP_APPLY = re.compile(r"\b(apply|load|set|put on)( all)?( the| my| this)? (race |pre[- ]?race |car |written )?setup( sheet)?\b")
     _RE_NEGATED = re.compile(r"\b(don'?t|do not|not|never|no need)\b")
     _RE_SETUP = re.compile(r"\b((optimal|race|pre[- ]?race|car|suggest( a)?) setup|setup (advice|for the race|recommendation|suggestion)|what setup)\b")
+    _RE_BALANCE = re.compile(r"\b(how('s| is| does) (the |my )?(car'?s? )?(balance|handling)|(car|the) balance|"
+                             r"what (should|would|do|can) (i|we|you) change (on|in|to|with) (the |my )?(setup|car)|"
+                             r"(is|am|are) (the car|i|we|it) (under|over)steering|setup from my laps)\b")
 
     def _clean_best(self):
         """The best lap that counts: the reference lap (unless it's a provisional off-track one), else this
@@ -15440,6 +15862,8 @@ class Conversation:
             return c.crew.pit_advice(c.last_frame)
         if self._RE_DEBRIEF.search(t) and hist:
             return c.after_race_debrief(c.last_frame, time.monotonic(), speak=False)
+        if self._RE_BALANCE.search(t):
+            return c.balance_answer()
         if self._RE_SETUP.search(t) or self._RE_SHEET.search(t):
             s_line, c_line = c.collaborate_race_setup(c.last_frame, time.monotonic(), speak=False, use_openai=False,
                                                       user_query=t, show=bool(self._RE_SHEET.search(t)))
