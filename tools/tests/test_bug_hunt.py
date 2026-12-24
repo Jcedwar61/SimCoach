@@ -2998,7 +2998,7 @@ check(A_.live_commands({"key": "tc", "op": "set", "val": 4}) == [(15, 2, 4.0)], 
 check(A_.live_commands({"key": "tc_abs", "op": "set", "val": 3}) == [(15, 2, 3.0), (16, 2, 3.0)], "TC and ABS levels both set")
 check(A_.live_commands({"key": "rear_wing", "op": "set", "val": 6}) == [(7, 2, 6.0)], "wing position goes to the car as a set")
 check(A_.live_commands({"key": "tc", "op": "delta", "val": 1}) == [(15, 0, 1)], "TC clicks still go as clicks")
-check(A_._row_commands(("Tyres", "Pressures", "Fronts +0.3 psi, rears -0.2 psi")) == [(2, 1, 0.3), (3, 1, 0.3), (4, 1, -0.2), (5, 1, -0.2)], "both halves of a row reach the car")
+check(A_._row_commands({"items": [("Tyres", "Pressures", "Fronts +0.3 psi, rears -0.2 psi")]}, 0) == [(2, 1, 0.3), (3, 1, 0.3), (4, 1, -0.2), (5, 1, -0.2)], "both halves of a row reach the car")
 st_ = {"tc": 3, "abs": 3, "rear_wing": 6}
 A_._apply_act(st_, {"key": "tc", "op": "set", "val": 5}); A_._apply_act(st_, {"key": "rear_wing", "op": "set", "val": 2}); A_._apply_act(st_, {"key": "abs", "op": "delta", "val": -1})
 check(st_ == {"tc": 5, "abs": 2, "rear_wing": 2}, f"levels set, clicks added (got {st_})")
@@ -3007,5 +3007,25 @@ r_ = sc.SetupApplier.parse_item("Electronics", "Traction control", "1 to cut whe
 check(r_["key"] == "custom" and "Unclear" in r_["badge"], f"a number that could be a level or clicks says so (got {r_})")
 check(sc.SetupApplier.parse_item("Aero", "Rear wing", "3")["badge"] == "Wing set to 3 ✓" and sc.SetupApplier.parse_item("Aero", "Rear wing", "+3")["badge"] == "Wing +3 ✓",
       "the badge tells a level from clicks")
+
+# a bare number under a wing / TC heading: a level by default, clicks if the driver says so
+sh_ = {"items": [("Aero", "Rear wing", "3"), ("Electronics", "TC", "2 for the wet"), ("Electronics", "ABS", "Set to 3"), ("Aero", "Rear wing", "+2"),
+                 ("Electronics", "TC", "4 (was 6)"), ("Aero", "Rear wing", "12")], "applied": {0, 1}}
+check(A_.row_readings(sh_, 0) == ("wing position 3", "+3 clicks") and A_.row_readings(sh_, 1) == ("level 2", "+2 clicks"), f"a bare number has two readings (got {A_.row_readings(sh_, 0)}, {A_.row_readings(sh_, 1)})")
+check(all(A_.row_readings(sh_, i) is None for i in (2, 3, 4, 5)), "\"Set to 3\", \"+2\", \"4 (was 6)\" and a big number have one reading")
+st_, bd_ = A_.compute_state(sh_)
+check(st_["rear_wing"] == 3 and st_["tc"] == 2 and bd_[0] == "Wing set to 3 ✓", f"read as levels by default (got {st_['rear_wing']}, {st_['tc']}, {bd_[0]})")
+check(A_._row_commands(sh_, 0) == [(7, 2, 3.0)], "the level goes to the car as a set")
+check(not A_.set_reading(sh_, 0, True) and not sh_.get("as_clicks"), "an applied row keeps its reading until it's unticked")
+sh_["applied"] = set()
+check(A_.set_reading(sh_, 0, True) and A_.set_reading(sh_, 1, True) and not A_.set_reading(sh_, 2, True), "the driver can switch a bare number to clicks, and nothing else")
+sh_["applied"] = {0, 1}
+st_, bd_ = A_.compute_state(sh_)
+base_ = A_.BASELINE
+check(st_["rear_wing"] == base_["rear_wing"] + 3 and st_["tc"] == base_["tc"] + 2 and bd_[0] == "Wing +3 ✓", f"switched: three clicks more (got {st_['rear_wing']}, {st_['tc']}, {bd_[0]})")
+check(A_._row_commands(sh_, 0) == [(7, 0, 3)] and A_._row_commands(sh_, 1) == [(15, 0, 2)], "switched: clicks go to the car")
+check(A_.row_readings(sh_, 0) == ("+3 clicks", "wing position 3"), "the row says which reading it has")
+sh_["applied"] = set()
+check(A_.set_reading(sh_, 0, False) and A_._row_commands(sh_, 0) == [(7, 2, 3.0)], "and it switches back")
 
 done()

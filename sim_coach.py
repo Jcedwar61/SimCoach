@@ -13777,7 +13777,42 @@ class SetupApplier:
         if res.get("op") == "set" and res.get("key") in ("tc", "abs", "tc_abs", "rear_wing") \
                 and re.search(r"(?i)\bcurrent\b|\bbaseline\s*[+-]|^\s*\d+\s+to\s+(?!start\b|begin\b)[a-z]", change or ""):
             return {"key": "custom", "op": "set", "val": change, "badge": "Unclear: level or clicks?"}    # "1 to cut wheelspin": not plainly a level
+        if res.get("op") == "set" and res.get("key") in ("tc", "abs", "tc_abs", "rear_wing") and (setting or "").strip() \
+                and isinstance(res.get("val"), int) and 1 <= res["val"] <= 6 \
+                and not re.search(r"(?i)\b(?:set|to|at|on|level|position|setting|map|back|was|from|tc|abs|wing)\b|=|\(\s*[+-\u2212\u2013]", change or ""):
+            # "Rear wing | 3": read as position 3, but it could be three clicks; the sheet lets the driver say which
+            k, n = res["key"], res["val"]
+            name = "Wing" if k == "rear_wing" else k.upper().replace("_", "/")
+            res = dict(res, alt={"key": k, "op": "delta", "val": n, "badge": f"{name} +{n} ✓"})
         return res
+
+    @classmethod
+    def row_acts(cls, sheet: dict, idx: int) -> list:
+        """The changes row `idx` of a sheet makes, in the reading the driver chose for it (sheet["as_clicks"])."""
+        acts = cls.parse_items(*(sheet.get("items") or [])[idx])
+        if idx in (sheet.get("as_clicks") or ()):
+            acts = [a.get("alt", a) for a in acts]
+        return acts
+
+    @classmethod
+    def row_readings(cls, sheet: dict, idx: int):
+        """(how the row is read now, the other way to read it) for a row that is a bare number, else None."""
+        for a in cls.parse_items(*(sheet.get("items") or [])[idx]):
+            if a.get("alt"):
+                name = "wing position" if a["key"] == "rear_wing" else "level"
+                lvl, clk = f"{name} {a['val']}", f"+{a['val']} click{'s' if a['val'] != 1 else ''}"
+                return (clk, lvl) if idx in (sheet.get("as_clicks") or ()) else (lvl, clk)
+        return None
+
+    @classmethod
+    def set_reading(cls, sheet: dict, idx: int, as_clicks: bool) -> bool:
+        """Choose how a bare-number row is read. Only while it isn't applied (untick it first); True if changed."""
+        if idx in set(sheet.get("applied") or ()) or cls.row_readings(sheet, idx) is None:
+            return False
+        chosen = set(sheet.get("as_clicks") or ())
+        (chosen.add if as_clicks else chosen.discard)(idx)
+        sheet["as_clicks"] = chosen
+        return True
 
     _KEY_GROUP = {"press_all": "press", "press_front": "press", "press_rear": "press", "arb_front": "arb", "arb_rear": "arb", "arb_both": "arb",
                   "dampers_front": "dampers", "dampers_rear": "dampers", "dampers_both": "dampers", "tc": "aids", "abs": "aids", "tc_abs": "aids"}
@@ -14645,7 +14680,7 @@ class SetupApplier:
         applied = set(sheet.get("applied") or ())
         badges = {}
         for idx, (area, setting, change) in enumerate(sheet.get("items") or []):
-            acts = cls.parse_items(area, setting, change)
+            acts = cls.row_acts(sheet, idx)
             badges[idx] = " · ".join(dict.fromkeys(a["badge"] for a in acts))
             if idx not in applied:
                 continue
@@ -14794,9 +14829,9 @@ class SetupApplier:
         return targets
 
     @classmethod
-    def _row_commands(cls, item) -> list:
+    def _row_commands(cls, sheet: dict, idx: int) -> list:
         """The live commands for everything a sheet row asks for."""
-        return [c for act in cls.parse_items(*item) for c in cls.live_commands(act)]
+        return [c for act in cls.row_acts(sheet, idx) for c in cls.live_commands(act)]
 
     @staticmethod
     def live_commands(act: dict) -> list:
@@ -14857,7 +14892,7 @@ class SetupApplier:
             rev_own.append((k, [i for i in gone if touched(i, k)]))
             for i in live:                           # ...then the items still ticked put theirs back, in order
                 if i in want and any(key(e[0]) == k for e in live[i]):
-                    for c in cls._row_commands(items[i]):
+                    for c in cls._row_commands(sheet, i):
                         if key(c[0]) == k:
                             again.append(c)
                             again_own.append(("again", i))
@@ -14881,10 +14916,10 @@ class SetupApplier:
         owners = [o for c, o in zip(again, again_own) if key(c[0]) in back_ok]
         for idx in sorted(i for i in want if i not in live):
             area, setting, change = items[idx]
-            for c in cls._row_commands((area, setting, change)):
+            for c in cls._row_commands(sheet, idx):
                 cmds.append(c)
                 owners.append(("apply", idx))
-        info = [i for i in want if i not in live and not cls._row_commands(items[i])]
+        info = [i for i in want if i not in live and not cls._row_commands(sheet, i)]
         results = []
         for start in range(0, len(cmds), 16):
             r = CSPSetupLink.send(cmds[start:start + 16])
@@ -15005,7 +15040,7 @@ class SetupApplier:
         if last_idx is not None and 0 <= last_idx < len(items):
             area, setting, change = items[last_idx]
             lbl_name = setting or area
-            act = {"badge": " · ".join(dict.fromkeys(a["badge"] for a in cls.parse_items(area, setting, change)))}
+            act = {"badge": " · ".join(dict.fromkeys(a["badge"] for a in cls.row_acts(sheet, last_idx)))}
             if last_idx in applied:
                 status_msg = f"Applied in {sim}: {lbl_name} ({act['badge'].replace(' ✓', '')})"
             else:
@@ -16407,6 +16442,7 @@ class SetupSheetWindow:
         applied_init = set(sheet.get("applied") or ())
         _, badges = SetupApplier.compute_state(sheet)
         self.checks = []
+        self._alt_lbls = {}
         r = 0
         for area, rows in groups.items():
             lbl(body, area.upper(), C["teal"], 9, True, bg=C["panel"]).grid(row=r, column=0, columnspan=4, sticky="w",
@@ -16430,6 +16466,14 @@ class SetupSheetWindow:
                     c_l.grid(row=r, column=1, columnspan=2, sticky="nw", padx=(0, 8), pady=2)
                 st_l.grid(row=r, column=3, sticky="ne", padx=(0, 12), pady=3)
                 item = (idx, var, s_l, c_l, st_l, badge_txt)
+                if SetupApplier.row_readings(sheet, idx):
+                    # a bare number ("Rear wing | 3"): say how it's read, and let the driver switch it
+                    r += 1
+                    alt_l = lbl(body, "", C["mut"], 9, bg=C["panel"], wraplength=400)
+                    alt_l.grid(row=r, column=1, columnspan=3, sticky="nw", padx=(0, 12), pady=(0, 3))
+                    alt_l.configure(cursor="hand2")
+                    alt_l.bind("<Button-1>", lambda e, it=item: self._switch_reading(it))
+                    self._alt_lbls[idx] = alt_l
                 cb.configure(command=lambda it=item: self._ticked(it))
                 for x in (s_l, c_l, st_l):
                     x.configure(cursor="hand2")
@@ -16482,9 +16526,28 @@ class SetupSheetWindow:
             w.lift()
         _win_dark_titlebar(w)
 
+    def _switch_reading(self, item):
+        """A bare-number row read the other way (a level, or that many clicks). Not while it's applied."""
+        idx, var = item[0], item[1]
+        if var.get():
+            self._last_status = "Untick it first, then choose how to read it"
+        else:
+            now = SetupApplier.row_readings(self.sheet, idx)
+            SetupApplier.set_reading(self.sheet, idx, idx not in (self.sheet.get("as_clicks") or ()))
+            new = SetupApplier.row_readings(self.sheet, idx)
+            self._last_status = f"Now read as {new[0]}" if new and new != now else ""
+        self._style_row(item)
+        self._update_progress()
+
     def _style_row(self, item):
         _idx, var, s_l, c_l, st_l, badge_txt = item
         done = var.get()
+        how = SetupApplier.row_readings(self.sheet, _idx)
+        if how:
+            badge_txt = SetupApplier.compute_state(self.sheet)[1].get(_idx, badge_txt)
+            alt_l = self._alt_lbls.get(_idx)
+            if alt_l is not None:
+                alt_l.configure(text=f"Read as {how[0]}." + ("" if done else f" Click here if it means {how[1]}."))
         s_l.configure(fg=C["mut"] if done else C["fg"])
         c_l.configure(fg=C["good"] if done else C["tip"], font=self.font(11, not done))
         st_l.configure(text=badge_txt if done else "Apply", fg=C["good"] if done else C["mut"],
