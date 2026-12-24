@@ -42,6 +42,7 @@ import time
 import traceback
 from bisect import bisect_left
 from collections import OrderedDict, deque
+import dataclasses
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -710,6 +711,8 @@ class Frame:
     track_limits: Optional[int] = None
     penalty_s: Optional[int] = None        # time penalties still to be added or served, seconds
     penalty_stops: Optional[tuple] = None  # (drive-throughs, stop-go penalties) still to serve
+    side_cars: Optional[tuple] = None      # (car on the left, car on the right) when the sim itself says who is alongside
+    pit_press_kpa: Optional[list] = None   # cold pressures set for the next pit stop, kPa (LF RF LR RR)
 
 
 class Reader:
@@ -2991,7 +2994,10 @@ class IRacingReader(Reader):
     WANT = ("Speed", "Throttle", "Brake", "SteeringWheelAngle", "SteeringWheelAngleMax", "Gear", "RPM",
             "LapDistPct", "LapCompleted", "LapCurrentLapTime", "LapLastLapTime", "OnPitRoad", "PlayerTrackSurface",
             "FuelLevel", "PlayerCarPosition", "PlayerCarIdx", "SessionNum", "SessionState", "SessionFlags",
-            "SessionTimeRemain", "WaterTemp", "OilTemp", "CarIdxPosition", "CarIdxF2Time", "IsOnTrack")
+            "SessionTimeRemain", "WaterTemp", "OilTemp", "CarIdxPosition", "CarIdxF2Time", "IsOnTrack",
+            "CarLeftRight", "dpLFTireColdPress", "dpRFTireColdPress", "dpLRTireColdPress", "dpRRTireColdPress")
+    SIDES = {0: (False, False), 1: (False, False), 2: (True, False), 3: (False, True), 4: (True, True),
+             5: (True, False), 6: (False, True)}     # CarLeftRight: off, clear, left, right, both, two left, two right
 
     def __init__(self):
         self.m = None
@@ -3096,6 +3102,12 @@ class IRacingReader(Reader):
             if b is not None and fr.gap_behind:
                 fr.car_behind = {"name": names.get(b, {}).get("name", ""), "position": fr.position + 1,
                                  "car": names.get(b, {}).get("car", ""), "gap_s": fr.gap_behind}
+        lr = g("CarLeftRight")
+        if isinstance(lr, int) and not isinstance(lr, bool):
+            fr.side_cars = self.SIDES.get(lr)          # iRacing's own spotter: no car positions needed
+        cold = [g(f"dp{w}TireColdPress") for w in ("LF", "RF", "LR", "RR")]
+        if all(isinstance(x, (int, float)) and not isinstance(x, bool) and 20.0 < x < 1000.0 for x in cold):
+            fr.pit_press_kpa = [float(x) for x in cold]
         return fr
 
 
@@ -10569,7 +10581,7 @@ class Crew:
         if new_key:
             self.key = key
             self.reset()
-            if self.on("spotter") and f.others is not None:
+            if self.on("spotter") and (f.others is not None or f.side_cars is not None):
                 for ph in SPOT_PHRASES:
                     self.voice.prefetch(ph, self.voice_for("spotter"))
         if new_key or f.session != self.session:
@@ -10745,7 +10757,7 @@ class Crew:
         if f.session in ("practice", "qualifying"):
             self.say("strategist", f"Strategist here. I'll track your times and position this {f.session}.", now)
         if f.game not in RALLY_GAMES:
-            if f.others is not None:
+            if f.others is not None or f.side_cars is not None:
                 self.say("spotter", "Spotter's up in the stand. I'll call cars alongside.", now)
             elif f.game == "AC":
                 self.say("spotter", "Spotter here, but the game isn't showing me the other cars. I need Custom "
@@ -11487,8 +11499,23 @@ class Crew:
             F["caution"] = fl
         self.say(role, self.FLAG_CALLS[fl], now, urgent=True)
 
+    def _side_frame(self, f):
+        """A sim that says itself who is alongside (iRacing: Frame.side_cars) and gives no car positions: the same
+        frame with a car placed 3 m to each side that is taken, so the spotter's calls, wording and timing are the
+        ones every other sim gets. The left/right swap setting is for sims whose axes differ; it doesn't apply here."""
+        try:
+            left, right = bool(f.side_cars[0]), bool(f.side_cars[1])
+        except (TypeError, IndexError):
+            return f
+        swap = self.cfg.get("spotter_swap") or []
+        sgn = -1.0 if (swap is True or (isinstance(swap, list) and f.game in swap)) else 1.0
+        cars = ([(-3.0 * sgn, 0.0, 0.0)] if left else []) + ([(3.0 * sgn, 0.0, 0.0)] if right else [])
+        return dataclasses.replace(f, pos=(0.0, 0.0, 0.0), right=(1.0, 0.0), others=cars, others_meta=None)
+
     def spotter(self, f, now):
         P = self.spot
+        if f.side_cars is not None and f.pos is None and f.others is None:
+            f = self._side_frame(f)
         if f.pos is None or f.others is None or f.in_pit or f.speed < 40 or not self.on("spotter"):
             if P["hist"]:
                 P["hist"].clear()
@@ -13081,6 +13108,55 @@ class CSPSetupLink:
             return "wets" if x else "slicks"
         v = f"{x:.0f}" if abs(x - round(x)) < 0.05 else f"{x:.1f}"
         return v + cls.UNITS.get(kind, "")
+
+
+class IRacingPit:
+    """iRacing's pit service, asked for through its broadcast window message: fuel to add and tyre changes with
+    their cold pressures, done by the crew at the next pit stop. Nothing changes on the car until it stops.
+    Commands: 2 fuel (litres to add), 3-6 change tyre LF RF LR RR (cold pressure in kPa), 7 clear the tyre
+    changes, 11 clear the fuel."""
+    FUEL, TYRES, CLEAR_TYRES, CLEAR_FUEL = 2, (3, 4, 5, 6), 7, 11
+    WHEELS = ("LF", "RF", "LR", "RR")
+    KPA_PER_PSI = 6.894757
+    sender = None           # tests put a function (pit_cmd, value) -> bool here
+    _msg = None
+
+    @classmethod
+    def ready(cls) -> bool:
+        if cls.sender is not None:
+            return True
+        return sys.platform == "win32" and ctypes is not None and running("iracingsim")
+
+    @classmethod
+    def _win_send(cls, pit_cmd: int, value: int) -> bool:
+        if sys.platform != "win32" or ctypes is None:
+            return False
+        try:
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            u32.RegisterWindowMessageW.restype = wintypes.UINT
+            u32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+            u32.SendNotifyMessageW.restype = wintypes.BOOL
+            u32.SendNotifyMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            if not cls._msg:
+                IRacingPit._msg = u32.RegisterWindowMessageW("IRSDK_BROADCASTMSG")
+            if not cls._msg:
+                return False
+            wparam = (9 & 0xFFFF) | ((pit_cmd & 0xFFFF) << 16)        # MAKELONG(BroadcastPitCommand, pit_cmd)
+            return bool(u32.SendNotifyMessageW(wintypes.HWND(0xFFFF), cls._msg, wparam, int(value)))
+        except Exception:
+            return False
+
+    @classmethod
+    def send(cls, cmds) -> bool:
+        """Send [(pit_cmd, value)]; True when every one went out."""
+        fn = cls.sender or cls._win_send
+        ok = True
+        for pit_cmd, value in cmds:
+            try:
+                ok = bool(fn(int(pit_cmd), max(0, min(0xFFFF, int(value))))) and ok
+            except Exception:
+                ok = False
+        return ok
 
 
 class SetupApplier:
@@ -14981,6 +15057,107 @@ class SetupApplier:
         return {"ok": True, "lines": lines, "changed": changed, "refused": refused, "unticked": unticked,
                 "reticked": set(stuck), "status": status}
 
+    _PIT_WHEELS = {"press_all": (0, 1, 2, 3), "press_front": (0, 1), "press_rear": (2, 3)}
+
+    @classmethod
+    def iracing_pit_plan(cls, sheet: dict, want, fuel_now=None, cold_kpa=None) -> dict:
+        """What the ticked rows ask iRacing's pit crew for: {"fuel": litres to add (None: nothing asked),
+        "tyres": [cold kPa or None] LF RF LR RR, "rows": rows with a request, "skipped": {row: why not}}.
+        Only fuel and tyre pressure rows count; iRacing takes nothing else from outside the garage."""
+        fuel, tyres, rows, skipped = None, [None] * 4, set(), {}
+        items = sheet.get("items") or []
+        for idx in sorted(i for i in want if 0 <= i < len(items)):
+            for act in cls.row_acts(sheet, idx):
+                k, op, v = act["key"], act["op"], act["val"]
+                if not isinstance(v, (int, float)) or isinstance(v, bool):
+                    continue
+                if k == "fuel_load":
+                    if op == "delta" and v < 0:
+                        skipped[idx] = "the pit crew can only add fuel"
+                    elif op == "delta":
+                        fuel = (fuel or 0) + math.ceil(v - 1e-6)
+                        rows.add(idx)
+                    elif fuel_now is None:
+                        skipped[idx] = "I need the car's fuel level from iRacing to work out how much to add"
+                    else:
+                        fuel = max(0, math.ceil(float(v) - float(fuel_now) - 1e-6))
+                        rows.add(idx)
+                elif k in cls._PIT_WHEELS:
+                    for w in cls._PIT_WHEELS[k]:
+                        if op == "delta":
+                            base = tyres[w] if tyres[w] is not None else (cold_kpa[w] if cold_kpa else None)
+                            if base is None:
+                                skipped[idx] = ("iRacing isn't showing its pit pressures, so a change by an amount "
+                                                "can't be worked out. Give the pressure itself")
+                                continue
+                            kpa = base + float(v) * IRacingPit.KPA_PER_PSI
+                        else:
+                            kpa = float(v) * IRacingPit.KPA_PER_PSI
+                        if kpa < 1.0:
+                            skipped[idx] = "that pressure makes no sense"
+                            continue
+                        tyres[w] = kpa
+                        rows.add(idx)
+        return {"fuel": fuel, "tyres": [None if x is None else int(round(x)) for x in tyres], "rows": rows,
+                "skipped": skipped}
+
+    @classmethod
+    def _iracing_sync(cls, sheet: dict, want: set, coach=None) -> dict:
+        """iRacing: turn the ticked fuel and tyre pressure rows into pit service requests (and clear the requests of
+        rows that were unticked). Returns {"ok", "status", "lines", "unticked"}; status is "" when nothing about
+        the pit requests changed. The car itself is not touched: the crew does this at the next stop."""
+        lf = coach.last_frame if coach is not None else None
+        if lf is not None and getattr(lf, "game", None) != "iRacing":
+            lf = None
+        prev = sheet.get("ir_pit") or {"fuel": None, "tyres": [None] * 4, "rows": set()}
+        fuel_now = lf.fuel if lf is not None else prev.get("fuel_now")      # no frame right now: what it was last time
+        cold = (lf.pit_press_kpa if lf is not None else None) or prev.get("cold")
+        plan = cls.iracing_pit_plan(sheet, want, fuel_now=fuel_now, cold_kpa=cold)
+        items = sheet.get("items") or []
+        name = lambda i: (items[i][1] or items[i][0]) if i < len(items) else "Setting"
+        new_skips = {i: w for i, w in plan["skipped"].items() if i not in prev["rows"]}
+        unticked = {i for i in new_skips if i not in plan["rows"]}
+        notes = [f"{name(i)}: {w}" for i, w in sorted(new_skips.items())]
+        cmds, lines, cleared = [], [], []
+        if (plan["fuel"] or 0) != (prev["fuel"] or 0):
+            if plan["fuel"]:
+                cmds.append((IRacingPit.FUEL, plan["fuel"]))
+                lines.append(f"add {plan['fuel']} L of fuel")
+            else:
+                cmds.append((IRacingPit.CLEAR_FUEL, 0))
+                cleared.append("fuel")
+        elif plan["fuel"] == 0 and prev["fuel"] is None:
+            notes.append("Fuel: the car already has that much, nothing to add")
+        if plan["tyres"] != prev["tyres"]:
+            if any(p is not None and n is None for p, n in zip(prev["tyres"], plan["tyres"])):
+                cmds.append((IRacingPit.CLEAR_TYRES, 0))          # a wheel was taken off the list: start it again
+                resend = [w for w in range(4) if plan["tyres"][w] is not None]
+                if not resend:
+                    cleared.append("tyres")
+            else:
+                resend = [w for w in range(4) if plan["tyres"][w] != prev["tyres"][w]]
+            cmds += [(IRacingPit.TYRES[w], plan["tyres"][w]) for w in resend]
+            now_on = [w for w in range(4) if plan["tyres"][w] is not None]
+            if now_on:
+                lines.append("change tyres, cold pressures " + ", ".join(
+                    f"{IRacingPit.WHEELS[w]} {plan['tyres'][w]} kPa" for w in now_on))
+        if cmds and not (IRacingPit.ready() and IRacingPit.send(cmds)):
+            fresh = plan["rows"] - prev["rows"]
+            return {"ok": False, "lines": [], "unticked": unticked | fresh,
+                    "status": "Not sent: SimCoach could not reach iRacing. Get in the car, then tick it again."}
+        if cmds or plan["rows"] or "ir_pit" in sheet:
+            sheet["ir_pit"] = {"fuel": plan["fuel"], "tyres": list(plan["tyres"]), "rows": set(plan["rows"]),
+                               "fuel_now": fuel_now, "cold": list(cold) if cold else None}
+        status = ""
+        if lines:
+            status = ("Asked iRacing's pit crew for the next stop: " + "; ".join(lines)
+                      + ". Nothing changes on the car until you pit")
+        if cleared:
+            status = (status + ". " if status else "") + "Pit request cleared in iRacing: " + " and ".join(cleared)
+        if notes:
+            status = (status + ". " if status else "") + "Not requested: " + "; ".join(notes[:3])
+        return {"ok": True, "lines": lines, "unticked": unticked, "status": status}
+
     @classmethod
     def sync(cls, sheet: dict, coach=None, log=file_log, last_idx: Optional[int] = None) -> dict:
         if not sheet:
@@ -15002,6 +15179,14 @@ class SetupApplier:
             if live_res["unticked"] or live_res.get("reticked"):
                 applied -= live_res["unticked"]
                 applied |= live_res.get("reticked") or set()
+                sheet["applied"] = applied
+                st, badges = cls.compute_state(sheet)
+                sheet["applied_state"] = st
+        pit_res = None
+        if sim == "iRacing":
+            pit_res = cls._iracing_sync(sheet, set(applied), coach=coach)
+            if pit_res["unticked"]:
+                applied -= pit_res["unticked"]
                 sheet["applied"] = applied
                 st, badges = cls.compute_state(sheet)
                 sheet["applied_state"] = st
@@ -15058,8 +15243,12 @@ class SetupApplier:
                 status_msg = live_res["status"]
             if log and live_res["status"]:
                 log(f"Setup sheet: {live_res['status']}")
+        if pit_res is not None and pit_res["status"]:
+            status_msg = pit_res["status"]
+            if log:
+                log(f"Setup sheet: {status_msg}")
         return {"status": status_msg, "badges": badges, "state": st, "setup_file": saved_path,
-                "live": live_res, "applied": set(applied)}
+                "live": live_res, "pit": pit_res, "applied": set(applied)}
 
     @classmethod
     def toggle_item(cls, sheet: dict, idx: int, enabled: Optional[bool] = None, coach=None, log=file_log) -> dict:
@@ -15256,6 +15445,12 @@ class Conversation:
                                      .replace(" L", " litres") for x in live["lines"][:3])
                     more = f", and {len(live['lines']) - 3} more" if len(live["lines"]) > 3 else ""
                     return f"Done on the car: {said}{more}."
+                pit = res.get("pit")
+                if pit is not None and not pit["ok"]:
+                    return "I couldn't reach iRacing's pit crew. Get in the car, then ask again."
+                if pit is not None and pit["lines"]:
+                    said = "; ".join(pit["lines"]).replace(" L of", " litres of").replace(" kPa", "")
+                    return f"Requested for your next pit stop: {said}. Nothing changes on the car until you stop."
                 if not changes:
                     return "Setup's already applied, nothing to change."
                 said = ", ".join(f"{lbl.split(' FL/')[0].lower()} {a}" for lbl, _b, a in changes[:3])
@@ -16569,6 +16764,9 @@ class SetupSheetWindow:
         if res.get("live") is not None:            # Assetto Corsa: the tick shows what really changed on the car
             self._last_status = res.get("status") or ("Reverted on the car" if not done else "")
             var.set(idx in res.get("applied", ()))      # a change or a revert the game refused shows as it is
+        elif (res.get("pit") or {}).get("status"):  # iRacing: a request to the pit crew for the next stop
+            self._last_status = res["pit"]["status"]
+            var.set(idx in res.get("applied", ()))
         else:
             what = "; ".join(f"{lbl} {b} → {a}" for lbl, b, a in changes[:2])
             self._last_status = (("Applied: " if done else "Reverted: ") + what) if what else res.get("status", "")
