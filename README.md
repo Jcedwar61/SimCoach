@@ -199,6 +199,20 @@ and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - **Known limits:** tested against stand-ins for GitHub and the drop-off, not yet with a real driver's lap. ntfy.sh takes 250
   messages a day from one internet address, and a lap needs about five.
 
+**The race overlays** (simulated data on a drawn background):
+
+![All three overlays on the race screen](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay.png)
+
+| ![Pedals and telemetry overlay](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-pedals.png) | ![Radar overlay, a car alongside on the left and then on the right](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-radar.png) | ![Tyre overlay](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-tyres.png) |
+|---|---|---|
+| **Pedals and telemetry** | **Radar**: the bar at the edge means a car is alongside on that side | **Tyres** |
+
+**The SimHub dashboard** (demo data):
+
+| ![Coach screen](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/simhub/screenshots/coach.jpg) | ![Corners and laps screen](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/simhub/screenshots/corners.jpg) | ![Controls screen](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/simhub/screenshots/controls.jpg) |
+|---|---|---|
+| **Coach** | **Corners & laps** | **Controls** |
+
 Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
 ### What's new in 6.37
