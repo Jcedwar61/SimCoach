@@ -19,6 +19,12 @@ files = {}          # (repo, ref, path) -> bytes
 prs = {}            # number -> {"files": [(path, status)], "state", "comments": []}
 
 
+def clock(_n=[0]):
+    """GitHub's timestamps, a minute apart."""
+    _n[0] += 1
+    return f"2026-12-24T{_n[0] // 60:02d}:{_n[0] % 60:02d}:00Z"
+
+
 def lap(key, t, **extra):
     r = sc.starter_reference("Spa", "gt3")
     d = {"key": list(key), "ref": r["ref"], "best_time": t, "corners": [list(c) for c in r["corners"]],
@@ -47,12 +53,28 @@ class H(BaseHTTPRequestHandler):
         m = re.fullmatch(rf"/repos/{REPO}/pulls/(\d+)", self.path)
         if m:
             p = prs[int(m.group(1))]
+            if p.get("broken"):
+                return self.reply(500, {"message": "oops"})
             return self.reply(200, {"state": p["state"], "user": {"login": p.get("login", "speedy")},
                                     "author_association": p.get("assoc", "COLLABORATOR"), "base": {"ref": "main"},
-                                    "head": {"sha": f"h{m.group(1)}", "repo": {"full_name": FORK}}})
+                                    "head": {"sha": p.get("sha", f"h{m.group(1)}"), "repo": {"full_name": FORK}}})
         m = re.fullmatch(rf"/repos/{REPO}/pulls/(\d+)/files\?per_page=100", self.path)
         if m:
             return self.reply(200, [{"filename": f, "status": st} for f, st in prs[int(m.group(1))]["files"]])
+        m = re.fullmatch(rf"/repos/{REPO}/pulls\?state=open&per_page=100&page=(\d+)", self.path)
+        if m:                                                          # GitHub lists 100 at a time
+            pr = [{"number": n, "labels": [{"name": x} for x in p.get("labels", [])], "user": {"login": p["login"]},
+                   "author_association": p["assoc"], "head": {"sha": p.get("sha", f"h{n}")}}
+                  for n, p in sorted(prs.items()) if p["state"] == "open"]
+            k = int(m.group(1))
+            return self.reply(200, pr[100 * k - 100:100 * k])
+        m = re.fullmatch(rf"/repos/{REPO}/issues/(\d+)/(comments|events)\?per_page=100&page=1", self.path)
+        if m:
+            p = prs[int(m.group(1))]
+            if m.group(2) == "events":
+                return self.reply(200, p.get("events", []))
+            return self.reply(200, p.get("planted", []) + [
+                {"user": {"login": rv.BOT}, "body": b, "created_at": p["times"][i]} for i, b in enumerate(p["comments"])])
         m = re.fullmatch(r"/repos/([^/]+/[^/]+)/contents/(.+)\?ref=(.+)", self.path)
         if m and (m.group(1), m.group(3), m.group(2)) in files:
             b = files[(m.group(1), m.group(3), m.group(2))]
@@ -77,6 +99,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, [])
         m = re.fullmatch(rf"/repos/{REPO}/issues/(\d+)/comments", self.path)
         prs[int(m.group(1))]["comments"].append(self.body()["body"])
+        prs[int(m.group(1))].setdefault("times", []).append(clock())
         self.reply(201, {})
 
     def do_PATCH(self):
@@ -181,4 +204,72 @@ holey = json.loads(lap(B, 141.0))
 holey["ref"]["speed"][10] = float("nan")
 r = submit(14, [(nB, "added", json.dumps(holey).encode())])
 check(r == "refused" and "NaN" in prs[14]["comments"][0], "NaN in a lap trace refused")
+
+
+# --- the sweep: what the timer runs --------------------------------------------------------------------------------
+def opened(n, key, t, assoc="NONE", other=None, **kw):
+    name = sc.library_file_name(key)
+    prs[n] = dict({"files": [(f"references/{name}", "added")] + (other or []), "state": "open", "comments": [],
+                   "assoc": assoc, "login": "stranger"}, **kw)
+    files[(FORK, kw.get("sha", f"h{n}"), f"references/{name}")] = lap(key, t)
+    return (REPO, "main", f"references/{name}")
+
+
+def label(n):
+    prs[n].setdefault("labels", []).append(rv.APPROVED)
+    prs[n].setdefault("events", []).append({"event": "labeled", "label": {"name": rv.APPROVED}, "created_at": clock()})
+
+
+for p in prs.values():
+    p["state"] = "closed"
+k1 = opened(101, ("ACC", "imola", "a_gt3"), 139.0)
+opened(102, ("ACC", "imola", "b_gt3"), 139.0, broken=True)
+opened(103, ("ACC", "imola", "c_gt3"), 139.0, other=[("sim_coach.py", "modified")])
+k4 = opened(104, ("ACC", "imola", "d_gt3"), 139.0)
+bad = rv.sweep()
+check(k1 in files and k4 in files and prs[101]["state"] == prs[104]["state"] == "closed", "sweep: every open lap submission is added")
+check(bad == 1 and prs[102]["state"] == "open", "...one that fails is reported and doesn't stop the rest")
+check(prs[103]["state"] == "open" and not prs[103]["comments"], "...and other pull requests are left alone")
+prs[102]["state"] = "closed"
+for n in range(200, 305):
+    opened(n, ("ACC", "imola", "x"), 139.0, other=[("README.md", "modified")])
+k5 = opened(305, ("ACC", "imola", "e_gt3"), 139.0)
+check(rv.sweep() == 0 and k5 in files, "...past the first hundred too")
+for n in range(200, 305):
+    prs[n]["state"] = "closed"
+
+os.environ["LIBRARY_AUTO_APPROVE"] = "false"                 # laps wait for the owner's label
+k = opened(110, ("ACC", "imola", "f_gt3"), 139.0)
+rv.sweep(), rv.sweep()
+check(k not in files and len(prs[110]["comments"]) == 1 and prs[110]["state"] == "open", "waiting: said once, not at every sweep")
+label(110)
+rv.sweep()
+check(k in files and prs[110]["state"] == "closed", "the owner's label adds it at the next sweep")
+k = opened(111, ("ACC", "imola", "g_gt3"), 139.0)
+rv.sweep()
+label(111)
+prs[111]["sha"] = "changed"                                  # swapped after the owner approved
+files[(FORK, "changed", k[2])] = lap(("ACC", "imola", "g_gt3"), 138.0)
+rv.sweep()
+check(k not in files and len(prs[111]["comments"]) == 2, "a lap changed after its approval isn't added: it waits again")
+rv.sweep()
+check(k not in files and len(prs[111]["comments"]) == 2, "...and stays waiting while the old label is on it")
+label(111)
+rv.sweep()
+check(json.loads(files.get(k, b"{}")).get("best_time") == 138.0, "...until it's approved again")
+k = opened(112, ("ACC", "imola", "h_gt3"), 139.0, planted=[
+    {"user": {"login": "stranger"}, "body": rv.MARK.format("h112"), "created_at": "2020-01-01T00:00:00Z"}])
+label(112)
+rv.sweep()
+check(k not in files, "a stranger's copy of the script's note doesn't make an old label count")
+os.environ["LIBRARY_AUTO_APPROVE"] = ""                      # how Actions passes a variable nobody has set
+rv.sweep()
+check(k in files, "the switch not set: passing laps go in by themselves")
+
+wf = open(os.path.join(here, "..", "..", ".github", "workflows", "library-auto-add.yml"), encoding="utf-8").read()
+on = wf[wf.index("\non:"):wf.index("\npermissions:")]
+check("schedule:" in on and "workflow_dispatch:" in on and "pull_request" not in on,
+      "the job runs on a timer: GitHub blocks pull_request_target in public repositories")
+check("LIBRARY_AUTO_APPROVE: ${{ vars.LIBRARY_AUTO_APPROVE }}" in wf and "LIBRARY_TRUSTED: ${{ vars.LIBRARY_TRUSTED }}" in wf,
+      "both repository variables reach the checker")
 done()

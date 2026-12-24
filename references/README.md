@@ -15,7 +15,7 @@ own lap for a combination is never replaced.
    `Documents\SimCoach Reports\Best laps`.
 2. In SimCoach: **Best laps** tab, select the lap, **Share selected** (or **Share all new**). The first time,
    sign in to GitHub with the code SimCoach shows (free account; your password never goes through SimCoach).
-3. The lap is checked on GitHub within a minute or two, and every SimCoach picks it up at its next library check
+3. The lap is checked on GitHub, usually within the hour (the check runs twice an hour), and every SimCoach picks it up at its next library check
    once it's in. The owner's and collaborators' laps are committed straight in. Everyone else's are sent as a
    pull request that `.github/workflows/library-auto-add.yml` checks. A lap that passes every check goes in by
    itself (`LIBRARY_AUTO_APPROVE`, on by default). A lap that fails is refused with the reason. If the owner sets

@@ -1,33 +1,34 @@
-# Checks reference laps shared from SimCoach: every pull request that only adds or changes files in references/ is
-# checked (complete, clean, believable lap, faster than the library's lap). Good laps are committed straight in
-# (LIBRARY_AUTO_APPROVE, on by default; set it to "false" to make them wait, labelled "library-review", for the owner
-# to add the "library-approved" label). Laps are committed as SimCoach's canonical
-# JSON, not the submitted bytes. Nothing from the pull request runs: the checker comes from main and only reads the
-# submitted files as data.
+# Checks reference laps shared from SimCoach: twice an hour, every open pull request that only adds or changes lap
+# files in references/ is checked (complete, clean, believable lap, faster than the library's lap). Good laps are
+# committed straight in. To make them wait for the owner's "library-approved" label instead, set the repository
+# variable LIBRARY_AUTO_APPROVE to "false". Laps are committed as SimCoach's canonical JSON, not the submitted bytes.
+# Nothing from the pull request runs: the checker is the repository's own and only reads the submitted files as data.
+#
+# It runs on a timer because GitHub has blocked the pull_request_target trigger in public repositories by default
+# since 2 December 2026, and an ordinary pull_request run from a fork may not write to the repository.
+# To check at once: Actions > Library auto-add > Run workflow.
 name: Library auto-add
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, labeled]
-    paths: ["references/**"]
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
 
 permissions:
   contents: write
   pull-requests: write
 
 concurrency:
-  group: library-auto-add-${{ github.event.pull_request.number }}
+  group: library-auto-add
   cancel-in-progress: false
 
 jobs:
   review:
-    if: github.event.action != 'labeled' || github.event.label.name == 'library-approved'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -36,4 +37,5 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIBRARY_TRUSTED: ${{ vars.LIBRARY_TRUSTED }}
+          LIBRARY_AUTO_APPROVE: ${{ vars.LIBRARY_AUTO_APPROVE }}
         run: python tools/references/review_submission.py

@@ -27,7 +27,7 @@ Needs `numpy`, `openai` and `pyflakes` (and `tkinter` for `--gui`).
 | test_iracing | iRacing reader against a synthetic SDK memory image |
 | test_starter_laps | starter laps: track matching, car classes, lap times, line-up, replacement, mismatch drop |
 | test_reference_library | shared library downloads (local stand-in for GitHub) and the coach flow |
-| test_library_review | GitHub-side checker that adds shared laps (faster / slower / broken / mismatched / non-lap PRs; strangers' laps wait for the owner's `library-approved` label; only canonical lap data is written) |
+| test_library_review | GitHub-side checker that adds shared laps (faster / slower / broken / mismatched / non-lap PRs; strangers' laps wait for the owner's `library-approved` label; only canonical lap data is written; the twice-an-hour sweep over open PRs) |
 | test_share_laps | Best laps folder, library fingerprint, GitHub code sign-in, owner commit vs fork + pull request (local stand-in) |
 | test_ac_setup_live | Assetto Corsa setup sheet: runs the in-game helper's real Lua code (needs `pip install lupa`) against a stand-in for CSP: apply, revert, pits rule, missing settings, radio command |
 | test_session_goals | goals carried from one session to the next: chosen corners, opening call, "Goal done", radio answer, report, AI data; Simple view default for new and existing configs |
