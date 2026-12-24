@@ -23,8 +23,10 @@ by Sector3 Studios / KW Studios, the makers of RaceRoom Racing Experience. Only 
 
 ## Starter-lap tracks in the library
 
-Twelve starter-lap tracks in the library (`references/tracks/`: Donington, Fuji, IndianapolisGP, IndianapolisRoad,
-Jerez, LagunaSeca, Misano, RoadAmerica, RoadAtlanta, TheBend, Valencia, Zolder) are derived from **OpenStreetMap**
+Thirty starter-lap tracks in the library (`references/tracks/`: Anderstorp, BrandsHatchIndy, DaytonaRoad,
+Donington, Dubai, Fuji, IndianapolisGP, IndianapolisRoad, Jerez, Knockhill, LagunaSeca, MidOhio, Misano, Mosport,
+Most, Motegi, Nordschleife, Okayama, OultonPark, PhillipIsland, Portland, RoadAmerica, RoadAtlanta, Sachsenring,
+Snetterton, SydneyMotorsportPark, TheBend, Thruxton, Valencia, Zolder) are derived from **OpenStreetMap**
 data, © OpenStreetMap contributors, available under the **Open Database License (ODbL 1.0)**
 (https://www.openstreetmap.org/copyright, https://opendatacommons.org/licenses/odbl/1-0/). Those files are a
 derived database and are themselves available under the ODbL. Changes: each circuit's raceway outline was taken in

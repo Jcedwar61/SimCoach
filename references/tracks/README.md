@@ -16,5 +16,9 @@ Built with `tools/references/make_library_tracks.py` from
 [bacinger/f1-circuits](https://github.com/bacinger/f1-circuits) (MIT), and with
 `tools/references/make_osm_tracks.py` from OpenStreetMap raceway outlines (© OpenStreetMap contributors, ODbL:
 Donington, Fuji, Indianapolis GP and road course, Jerez, Laguna Seca, Misano, Road America, Road Atlanta, The
-Bend, Valencia, Zolder). Every OpenStreetMap track was checked against real GT3 (or class) lap times: the
-calculated lap was within 4 % of them before tuning. Checked by `tools/references/check_library.py`.
+Bend, Valencia, Zolder; and a second batch: Anderstorp, Brands Hatch Indy, Daytona road course, Dubai, Knockhill, Mid-Ohio, Mosport, Most, Motegi, Nordschleife, Okayama, Oulton Park, Phillip Island, Portland, Sachsenring, Snetterton, Sydney Motorsport Park, Thruxton). Each track of the first twelve was checked against real GT3 (or class) lap
+times: the calculated lap was within 4 % of them before tuning. In the second batch a track was only added when
+the map held one loop of the circuit's length (within 1 %; a chicane was picked by its name where there were
+two), running with the map's one-way tags. Five of them have a real GT3 lap time in the benchmarks: Oulton Park,
+Motegi, the Nordschleife and Daytona are within 2 % of it before tuning, Snetterton is 5.5 % quick. The others
+have no lap time here to check against. Checked by `tools/references/check_library.py`.
