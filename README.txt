@@ -25,6 +25,18 @@ Quick start & installation (Windows 10 / 11)
     you prefer pressing Start manually). The interface uses an always-dark theme with a dark title bar.
 
 
+Beginner mode: new to sim racing?
+---------------------------------
+  - Turn it on: pick "I'm new to this" in Quick setup, tick it in Settings > Coaching, or just say
+    "I'm new to this".
+  - Plain words, one tip at a time, and praise for clean laps. No tenths, lap times or setup talk.
+  - Five short lessons, each unlocked by doing the last: a clean lap, braking in a straight line, finishing
+    your braking before you turn, squeezing the throttle on, and three laps within a second of each other.
+  - Help with your first three races: what to aim for, how to get through turn one, what each flag means.
+  - For everyone: a one-minute wheel and pedal check, "what does that mean?", "why did I spin?", "where should
+    I start?" and "is my force feedback OK?". The details are under 6.36 below.
+
+
 Supported sims (detected automatically)
 ---------------------------------------
   Assetto Corsa, Assetto Corsa Competizione (ACC), AC Rally, AC EVO*, Le Mans Ultimate (LMU),
@@ -386,10 +398,12 @@ On track: live coaching & voice commands
     (c) OpenStreetMap contributors. See THIRD_PARTY_NOTICES.md and github.com/TUMFTM/racetrack-database.
   - Best laps tab: your best lap for every sim / track / car, kept ready to share in Documents\SimCoach
     Reports\Best laps, with its library status (Not shared / Sent, waiting for approval / In the library).
-    Share selected or Share all new uploads them to the library from the app: the first time, sign in to
-    GitHub with the code SimCoach shows. Laps are checked on GitHub, usually within the hour (only a lap faster
-    than the library's lap for that car and track gets in) and go into the library straight away. Shared: sim,
-    track, car and the lap trace only.
+    Share selected or Share all new sends them to the library from the app. No account is needed, to share or
+    to receive laps. Laps are checked on GitHub, usually within the hour (only a lap faster than the library's
+    lap for that car and track gets in) and go into the library straight away. Shared: sim, track, car and the
+    lap trace only. Without an account a lap travels through ntfy.sh, a free drop-off service that deletes it
+    after 12 hours and, like any website, sees your internet address. A lap that doesn't arrive is sent again
+    by itself. Signing in to GitHub is optional: your username then shows on the submission.
   - SimCoach reference library: the first time you drive a sim / track / car with no lap of your own, SimCoach
     checks the shared library (the references folder of SimCoach's GitHub repository) for a lap with exactly
     that sim, track and car, and coaches you against it until you beat it. Share your own laps with
@@ -520,7 +534,7 @@ Tabs & settings
     Settings > Quick setup.
   - Best laps: your best lap per sim / track / car, ready to share. Tick "Share new best laps
     automatically" to send new and improved laps to the library without being asked each time (off by
-    default; needs GitHub sign-in).
+    default; no account needed).
   - Radio check: test push-to-talk, microphone level meter, speech recognition, coach reply, voice output,
     and total round-trip time before launching a sim, or send a typed question. The microphone row names the
     host API that opened your mic (WASAPI shared mode is preferred; it never takes the mic exclusively) and

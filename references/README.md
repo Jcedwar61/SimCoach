@@ -13,8 +13,8 @@ own lap for a combination is never replaced.
 
 1. Drive a clean, quick lap. SimCoach saves it as your reference, and a ready-to-share copy in
    `Documents\SimCoach Reports\Best laps`.
-2. In SimCoach: **Best laps** tab, select the lap, **Share selected** (or **Share all new**). The first time,
-   sign in to GitHub with the code SimCoach shows (free account; your password never goes through SimCoach).
+2. In SimCoach: **Best laps** tab, select the lap, **Share selected** (or **Share all new**). No account is needed.
+   Signing in to GitHub is optional; your username then shows on the submission.
 3. The lap is checked on GitHub, usually within the hour (the check runs twice an hour), and every SimCoach picks it up at its next library check
    once it's in. The owner's and collaborators' laps are committed straight in. Everyone else's are sent as a
    pull request that `.github/workflows/library-auto-add.yml` checks. A lap that passes every check goes in by
@@ -33,11 +33,22 @@ own lap for a combination is never replaced.
 Laps are written into the library as SimCoach's own lap data only: any other fields a file carries are dropped.
 Pull requests that change anything outside the lap files are left for the owner.
 
-Without in-app sign-in, **Share selected** opens this folder's upload page on GitHub and the Best laps folder:
-drag the file onto the page and commit.
-
 Only share laps you drove yourself. A file holds the sim, track and car names and the lap trace (speed, pedals,
 corner data): no driver name, settings or keys.
+
+## Laps shared without an account
+
+GitHub takes nothing from somebody who isn't signed in, so these laps travel through [ntfy.sh](https://ntfy.sh), a free
+service that passes on short messages without an account and deletes them after 12 hours. The same twice-hourly check
+collects them. On top of the checks above:
+
+* The speeds and times have to describe one lap, and the lap can't be far quicker than any known at that circuit.
+* At most 30 laps go in per run, and a lap that was taken out of the library isn't put back.
+* Nobody is there to answer, so a lap that fails is left out without a note. SimCoach makes the same checks before
+  sending and says why. If a lap hasn't arrived after 13 hours, SimCoach sends it again, up to three times in all.
+
+ntfy.sh is run by somebody else, on a best-effort basis. If it's down, share again later or signed in to GitHub. The
+owner can stop taking laps this way by setting the repository variable `LIBRARY_ANONYMOUS` to `false`.
 
 ## File rules (checked by `tools/references/check_library.py`)
 

@@ -2,6 +2,8 @@
 # files in references/ is checked (complete, clean, believable lap, faster than the library's lap). Good laps are
 # committed straight in. To make them wait for the owner's "library-approved" label instead, set the repository
 # variable LIBRARY_AUTO_APPROVE to "false". Laps are committed as SimCoach's canonical JSON, not the submitted bytes.
+# Laps shared without a GitHub account wait in a drop-off (ntfy.sh) and are collected and checked in the same run; set the
+# repository variable LIBRARY_ANONYMOUS to "false" to stop that.
 # Nothing from the pull request runs: the checker is the repository's own and only reads the submitted files as data.
 #
 # It runs on a timer because GitHub has blocked the pull_request_target trigger in public repositories by default
@@ -38,4 +40,5 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIBRARY_TRUSTED: ${{ vars.LIBRARY_TRUSTED }}
           LIBRARY_AUTO_APPROVE: ${{ vars.LIBRARY_AUTO_APPROVE }}
+          LIBRARY_ANONYMOUS: ${{ vars.LIBRARY_ANONYMOUS }}
         run: python tools/references/review_submission.py

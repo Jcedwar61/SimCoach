@@ -5,6 +5,7 @@ doesn't trust wait for the owner's "library-approved" label, and only canonical 
 import base64
 import importlib.util
 import json
+import lzma
 import os
 import re
 import threading
@@ -16,6 +17,8 @@ os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"
 sc = load()
 REPO, FORK = "Jcedwar61/SimCoach", "speedy/SimCoach"
 files = {}          # (repo, ref, path) -> bytes
+inbox = []          # what the drop-off holds: dicts, or raw lines
+commits = []        # (path, message)
 prs = {}            # number -> {"files": [(path, status)], "state", "comments": []}
 
 
@@ -50,6 +53,15 @@ class H(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n)) if n else {}
 
     def do_GET(self):
+        if self.path == "/inbox/json?poll=1&since=all":
+            if inbox is None:
+                return self.reply(429, {"error": "busy"})
+            return self.reply(200, raw=b"\n".join(json.dumps(m).encode() if isinstance(m, dict) else m for m in inbox))
+        if self.path == f"/repos/{REPO}":
+            return self.reply(200, {"default_branch": "main"})
+        m = re.fullmatch(rf"/repos/{REPO}/commits\?path=(.+)&per_page=30", self.path)
+        if m:
+            return self.reply(200, [{"commit": {"message": t}} for p, t in commits if p == m.group(1)])
         m = re.fullmatch(rf"/repos/{REPO}/pulls/(\d+)", self.path)
         if m:
             p = prs[int(m.group(1))]
@@ -90,6 +102,7 @@ class H(BaseHTTPRequestHandler):
         if key in files and b.get("sha") != sc.git_blob_sha(files[key]):
             return self.reply(409, {"message": "sha"})
         files[key] = base64.b64decode(b["content"])
+        commits.append((m.group(1), b["message"]))
         self.reply(201, {})
 
     def do_POST(self):
@@ -110,7 +123,8 @@ class H(BaseHTTPRequestHandler):
 
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-os.environ.update(GITHUB_API_URL=f"http://127.0.0.1:{srv.server_port}", GITHUB_TOKEN="t", GITHUB_REPOSITORY=REPO)
+os.environ.update(GITHUB_API_URL=f"http://127.0.0.1:{srv.server_port}", GITHUB_TOKEN="t", GITHUB_REPOSITORY=REPO,
+                  SIMCOACH_LAP_INBOX=f"http://127.0.0.1:{srv.server_port}/inbox")
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("review", os.path.join(here, "..", "references", "review_submission.py"))
 rv = importlib.util.module_from_spec(spec)
@@ -274,10 +288,67 @@ os.environ["LIBRARY_AUTO_APPROVE"] = ""                      # how Actions passe
 rv.sweep()
 check(k in files, "the switch not set: passing laps go in by themselves")
 
+# laps shared without an account: read from the drop-off, where anybody can write anything
+
+
+def drop(data, only=None):
+    msgs = sc.pack_lap(data)
+    inbox.extend({"id": "x", "event": "message", "message": t} for t in (msgs if only is None else msgs[:only]))
+
+
+def held(key):
+    return files.get((REPO, "main", f"references/{sc.library_file_name(key)}"))
+
+
+D1, D2, D3 = ("ACC", "spa", "amr_v8_vantage_gt3"), ("ACC", "spa", "bmw_m4_gt3"), ("AC", "spa", "rss_formula_hybrid")
+inbox[:] = [{"event": "open"}, b"not json", b"[1]", {"event": "message", "message": "hello"}, {"event": "message", "message": 5},
+            {"event": "message", "message": '{"simcoach":1,"id":"zz","i":0,"n":1,"d":"x"}'},
+            {"event": "message", "message": json.dumps({"simcoach": 1, "id": "a" * 40, "i": 0, "n": 1, "d": "zz!"})},
+            {"event": "message", "message": "[" * 3000}]
+drop(lap(D1, 139.0))
+drop(lap(D1, 138.0))
+drop(lap(D2, 138.5), only=2)
+check(rv.collect() == [sc.library_file_name(D1)] and held(D1) == lap(D1, 138.0) and held(D2) is None,
+      "drop-off: the quickest whole lap goes in, junk and half-sent laps don't")
+check(rv.collect() == [], "...and isn't added again while it still waits there")
+drop(lap(D2, 138.5))
+drop(lap(D1, 138.6))
+check(rv.collect() == [sc.library_file_name(D2)] and held(D1) == lap(D1, 138.0), "a slower lap is left out")
+del files[(REPO, "main", f"references/{sc.library_file_name(D2)}")]
+check(rv.collect() == [] and held(D2) is None, "a lap the owner took out of the library isn't put back")
+inbox.clear()
+fast = json.loads(lap(D3, 100.0))                              # a made-up lap: a quick time squeezed onto a GT3 trace
+drop(json.dumps(fast).encode())
+k = 90.0 / fast["ref"]["t"][-1]
+fast["ref"]["t"], fast["best_time"] = [x * k for x in fast["ref"]["t"]], 90.0
+fast["ref"]["speed"] = [x / k for x in fast["ref"]["speed"]]
+drop(json.dumps(fast).encode())
+flat = json.loads(lap(D3, 138.0))
+flat["ref"]["speed"] = [180.0] * len(flat["ref"]["speed"])
+drop(json.dumps(flat).encode())
+odd = json.loads(lap(("ACC", "x" * 200, "y_gt3"), 138.0))
+drop(json.dumps(odd).encode())
+check(rv.collect() == [] and held(D3) is None, "made-up laps don't get in")
+check("far quicker" in sc.inbox_lap_problem(fast, sc.library_file_name(D3)) and "one lap" in sc.inbox_lap_problem(flat, sc.library_file_name(D3)),
+      "...for the right reasons")
+drop(json.dumps(dict(json.loads(lap(D3, 138.0)), note="buy my stuff")).encode())
+check(rv.collect() and held(D3) == lap(D3, 138.0), "only lap data is written, whatever else was sent with it")
+rv.INBOX_ADDS = 2
+inbox.clear()
+for i in range(4):
+    drop(lap(("ACC", "spa", f"flood_{i}_gt3"), 138.0))
+check(len(rv.collect()) == 2 and len(rv.collect()) == 2, "a flood goes in a few at a time")
+bomb = lzma.compress(b"0" * 50_000_000)
+txt = base64.b85encode(bomb).decode()
+n = -(-len(txt) // sc.INBOX_PART)
+msgs = [json.dumps({"simcoach": 1, "id": "b" * 40, "i": i, "n": n, "d": txt[i * sc.INBOX_PART:(i + 1) * sc.INBOX_PART]}) for i in range(n)]
+check(sc.unpack_laps(msgs) == [], "something that unpacks to a huge file is dropped")
+
 wf = open(os.path.join(here, "..", "..", ".github", "workflows", "library-auto-add.yml"), encoding="utf-8").read()
 on = wf[wf.index("\non:"):wf.index("\npermissions:")]
 check("schedule:" in on and "workflow_dispatch:" in on and "pull_request" not in on,
       "the job runs on a timer: GitHub blocks pull_request_target in public repositories")
 check("LIBRARY_AUTO_APPROVE: ${{ vars.LIBRARY_AUTO_APPROVE }}" in wf and "LIBRARY_TRUSTED: ${{ vars.LIBRARY_TRUSTED }}" in wf,
       "both repository variables reach the checker")
+check("LIBRARY_ANONYMOUS: ${{ vars.LIBRARY_ANONYMOUS }}" in wf, "and so does the switch for laps without an account")
 done()

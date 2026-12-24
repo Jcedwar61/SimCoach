@@ -215,4 +215,63 @@ try:
     check(False, "expired sign-in reported")
 except sc.GitHubError as e:
     check(e.status == 401, "expired sign-in reported (401)")
+
+# ---- without an account: through the drop-off ----
+box, shelf, mood = [], {}, {"post": 200, "get": 200}
+
+
+class Drop(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def answer(self, code, body=b"{}"):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        n = self.path.split("/")[-1]
+        self.answer(mood["get"], b"") if mood["get"] != 200 else self.answer(200, shelf[n]) if n in shelf else self.answer(404)
+
+    def do_POST(self):
+        text = self.rfile.read(int(self.headers["Content-Length"]))
+        if mood["post"] == 200:
+            box.append((text.decode(), dict(self.headers)))
+        self.answer(mood["post"])
+
+
+drop = ThreadingHTTPServer(("127.0.0.1", 0), Drop)
+threading.Thread(target=drop.serve_forever, daemon=True).start()
+sc.LAP_INBOX = f"http://127.0.0.1:{drop.server_port}/inbox"
+sc.LIBRARY_URL = f"http://127.0.0.1:{drop.server_port}/references/"
+bytesC = open(os.path.join(best, nC), "rb").read()
+results, errors = sc.share_laps(best, [nC], "", log=lambda m: None)
+rec = results.get(nC) or {}
+check(not errors and rec.get("status") == "proposed" and rec.get("via") == "inbox" and rec.get("sent"), f"no account: the lap is sent ({errors})")
+check(sc.unpack_laps([t for t, _h in box]) == [(sc.git_blob_sha(bytesC), bytesC)], "and arrives whole, the same bytes")
+check(all(len(t.encode()) <= 4096 for t, _h in box), "in messages the drop-off takes")
+check(not any("authorization" in {k.lower() for k in h} for _t, h in box), "with no sign-in attached")
+check(sc.unpack_laps([t for t, _h in box][1:]) == [], "a lap with a missing message isn't used")
+wait = {nC: rec}
+check(sc.laps_to_send_again(best, wait) == [], "not sent again while the library still has time to answer")
+later = rec["sent"] + 14 * 3600
+check(sc.laps_to_send_again(best, wait, later) == [nC], "sent again when it never arrived")
+check(sc.laps_to_send_again(best, {nC: dict(rec, tries=3)}, later) == [] and sc.laps_to_send_again(best, {nC: dict(rec, sha="old")}, later) == []
+      and sc.laps_to_send_again(best, {nC: {"sha": rec["sha"], "status": "proposed", "url": "https://x/pull/1"}}, later) == [],
+      "but not for ever, not an old version, and not one sent with a GitHub sign-in")
+box.clear()
+shelf[nC] = bytesC
+results, _e = sc.share_laps(best, [nC], "", log=lambda m: None)
+check(results[nC]["status"] == "added" and not box, "already in the library: marked so, nothing sent")
+shelf[nC] = sc.share_payload(lap(C2, t=137.8))
+results, _e = sc.share_laps(best, [nC], "", log=lambda m: None)
+check(results[nC]["status"] == "refused" and "faster" in results[nC]["url"] and not box, "slower than the library's: says so, nothing sent")
+shelf.clear()
+mood["post"] = 429
+results, errors = sc.share_laps(best, [nC, nA], "", log=lambda m: None)
+check(not results and len(errors) == 1 and errors[0][2] == 429, "too many for now: stops, to be tried again later")
+mood.update(post=200, get=500)
+results, errors = sc.share_laps(best, [nC], "", log=lambda m: None)
+check(not results and errors and errors[0][2] == 0 and not box, "the library can't be read: nothing sent, tried again later")
 done()

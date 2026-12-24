@@ -25,29 +25,46 @@ fixed it.
 
 Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
-![The three quick-setup steps](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/screenshots/6.10/quick-setup.png)
+![The five quick-setup steps: your name, how much sim racing you've done, where you hear the coach, the wheel and pedal check, and the talk button](docs/media/quick-setup.png)
 
 ## See it in action
 
-Screens from the real app, running a simulated session at Spa. The full [100-second tour](docs/media/tour.mp4) runs
-through every tab.
+Screens from SimCoach 6.37, running a simulated session at Spa. The [100-second tour](docs/media/tour.mp4) and the clips
+show the same tabs in an earlier version (6.24).
 
 | | |
 |---|---|
-| ![Race setup sheet with the changes to apply in the sim](docs/media/setup-sheet.png) | ![Radio check: a typed question and the coach's answer](docs/media/radio-check.png) |
+| ![Race setup sheet open over the Live tab, with a box to tick for each change](docs/media/setup-sheet.png) | ![Radio check: typed questions and the coach's answers](docs/media/radio-check.png) |
 | **Race setup sheet**: the pre-race plan, each change ready to apply in the sim. [Clip](docs/media/setup-sheet.mp4) | **Radio check**: ask the coach anything, typed or spoken, and hear the answer. [Clip](docs/media/radio-check.mp4) |
-| ![Laps and corners for the session](docs/media/laps.png) | ![Settings: AI provider, voice and wheel buttons](docs/media/settings.png) |
+| ![Laps and corners for the session](docs/media/laps.png) | ![Settings: voice, wheel buttons, AI provider and coaching](docs/media/settings.png) |
 | **Laps & corners**: every lap, with the time lost and the speed for each corner. | **Settings**: choose your AI provider (OpenAI, Gemini, DeepSeek or Claude), voice, wheel buttons and more. |
 | ![Reference laps](docs/media/references.png) | ![Best laps](docs/media/best-laps.png) |
 | **References**: the reference laps the coach measures you against. | **Best laps**: your fastest laps, by track and car. |
-| ![Phone screen with live delta, lap, fuel and focus](docs/media/phone-screen.png) | ![Session report](docs/media/reports.png) |
+| ![Phone screen with live delta, lap, fuel and focus](docs/media/phone-screen.png) | ![The top of a Coach Report: best lap, pace against the target, consistency and the setup sheet](docs/media/reports.png) |
 | **Phone screen**: live delta, lap, fuel and focus on a phone or tablet on the same Wi-Fi. | **Reports**: a written report for each session. |
 
-![Three overlays on the race screen: pedals and telemetry, with delta, coach's tip, pedal trace with ABS in amber and traction control in violet, steering and pedal gauges; a see-through radar; and see-through tyre temperatures and pressures](docs/media/overlay.png)
+### On the race screen
 
-**On the race screen** (simulated data, drawn background): pedals and telemetry together (delta, the coach's tip, the
-pedal trace with ABS in amber and traction control in violet, steering and the pedal gauges); the radar; and the tyres.
-The radar and the tyres are see-through, and you place each of the three wherever you like.
+Three overlays, each placed wherever you like. The radar and the tyres are see-through. (Simulated data on a drawn
+background.)
+
+![Three overlays on the race screen: pedals and telemetry, a see-through radar, and see-through tyre temperatures and pressures](docs/media/overlay.png)
+
+**Pedals and telemetry:** your live delta, the coach's tip, and brake and throttle with the target band dashed. The trace
+under it turns amber where ABS cuts in and violet where traction control does. Below that is your steering.
+
+![Pedals and telemetry overlay while braking: the ABS lamp is lit and the brake trace is amber](docs/media/overlay-pedals.png)
+
+**Radar:** you're the white car in the middle, and the rings are 10 and 20 metres. Cars near you are yellow, and a car
+alongside turns red. **The tall red bar at the edge is the "car alongside" warning:** it lights up on the side the car is
+on, so you can see it without looking straight at the radar. The number is the distance to the nearest car.
+
+![Radar overlay twice: a car alongside on the left lights the left bar, and on the right lights the right bar](docs/media/overlay-radar.png)
+
+**Tyres:** the temperature and pressure of each tyre. Blue is cold, green is in the window, yellow and red are too hot. Where the
+sim shares it, you see the left, middle and right of the tread.
+
+![Tyre overlay twice: all four tyres in their window, and one cold, one hot](docs/media/overlay-tyres.png)
 
 ## SimHub dashboard
 
@@ -82,8 +99,26 @@ use every value in your own dashboards. The [SimHub guide](simhub/README.md) has
 3. **Drive.** Coaching starts on its own and waits for your sim. At nearly 200 circuits and layouts it
    coaches from lap one; anywhere else, your first clean lap maps the corners and coaching starts on the next.
 
-**New wheel?** Pick *I'm new to this* in Quick setup. The coach uses everyday words, gives one tip at a time, takes
-you through five short lessons and helps with your first races. Ask *"what does that mean?"* after anything it says.
+## Beginner mode: new to sim racing?
+
+Pick **I'm new to this** in Quick setup, tick it in **Settings > Coaching**, or just say *"I'm new to this"*. To turn it
+off, untick it or say *"turn off beginner mode"*.
+
+- **Plain words, one tip at a time.** No tenths, lap times or setup talk, and praise for clean laps.
+- **Five short lessons**, each unlocked by doing the last: a clean lap, braking in a straight line, finishing your
+  braking before you turn, squeezing the throttle on, and three laps within a second of each other.
+- **Help with your first three races:** what to aim for, how to get through turn one, and what each flag means.
+- **An easy place to start:** a car and a track to begin with in your sim.
+
+These work for everyone, in any mode:
+
+- **Wheel and pedal check:** a one-minute test that finds a pedal or wheel problem and says how to fix it.
+- **Ask anything:** *"what does that mean?"*, *"why did I spin?"*, *"is my force feedback OK?"*, *"can I turn the traction
+  control down?"*, *"what's my lesson?"*
+
+| | |
+|---|---|
+| ![Quick setup step 2 with "I'm new to this" chosen and a list of easy cars and tracks](docs/media/beginner-setup.png) | ![Live tab in beginner mode: lesson 1 done, lesson 2 explained in plain words](docs/media/beginner-live.png) |
 
 ## How it coaches you
 
@@ -96,7 +131,7 @@ you through five short lessons and helps with your first races. Ask *"what does 
 | **When you stop** | An HTML Coach Report: speed trace, turn-by-turn losses, pace against the target, consistency, and progress across sessions. Add an AI key and it also gets a written analysis and practice plan. |
 | **Next session** | Your worst corners come back as the goal, tracked lap by lap on the Live tab, with a *"Goal done"* call once you've fixed them. |
 
-![Report with pace against the target and the consistency score](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/screenshots/6.10/report.png)
+![Coach Report: the speed trace of the best and last lap, and what each turn cost](docs/media/report.png)
 
 Ask it things over the radio: *"what's my goal?"*, *"what's the target time?"*, *"how consistent am I?"*,
 *"work on turn 3 for five laps"*, *"be quiet"*. The full list is in [README.txt](README.txt).
@@ -127,7 +162,7 @@ with SimHub. iRacing has no tyre calls, and the rally games have no spotter (see
 - **Setup help:** a setup briefing and a click-to-apply setup sheet at the start of each session: click a change to apply it in the sim, and
   *Apply all* lists every change and asks you to confirm first.
 - **Shared reference library:** laps other drivers share are downloaded for your exact sim, track and car;
-  share your own best laps in one click (free GitHub sign-in).
+  share your own best laps in one click, no account needed.
 - **Real drivers' laps:** what real racing drivers have done at the same circuit, past and present: lap times by
   class from WEC, IMSA and Le Mans Series timing, Formula 1 pole laps since 1994, and real Formula 1 corner speeds.
 - **Overlay and phone screen:** a click-through overlay with your delta and live pedals: brake and throttle gauges
