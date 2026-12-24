@@ -19,7 +19,7 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.32)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.33)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -133,6 +133,33 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in 6.33
+
+- **TC, ABS and rear wing levels:** "Set TC to 4", "Put the ABS on 3" and "Rear wing | 6" now set that level instead
+  of being kept as a note; in Assetto Corsa the level goes onto the car. Changes in clicks ("TC up two", "Wing +2")
+  work as before, and the tick's badge tells the two apart ("Wing set to 3", "Wing +3").
+- **A bare number is your call:** a row that is only a number under a wing, TC or ABS heading ("Rear wing | 3") is
+  read as a level; a line under the row says so, and one click on it switches the row to that many clicks.
+- **More than one change in a row:** a setup sheet row can carry two changes: both ends ("Fronts +0.3 psi, rears
+  -0.2 psi", "Front +1, rear -1"), both aids ("TC 4, ABS 3"), a second part named with its own amount ("Bias +0.5 %
+  and ducts open one"), and the stops, start fuel and start tyre of a plan ("One stop, 62 litres, start on
+  mediums"). A reason is still not a change.
+- **Spoken setup calls:** a spoken medium or hard choice is applied; a plan corrected as it is said keeps the
+  correction ("We planned two stops but I've changed my mind, we're doing one"); a rival's fuel, stops and tyres,
+  tyres for a later stint, and TC or ABS advice for later in the race are no longer applied; "Lose two litres" takes
+  fuel off instead of setting a two-litre tank. Many more ways of saying pressure, fuel, anti-roll bar and stop
+  changes are understood, including "sway bar" and pounds.
+- **Stops and tyres:** "Single stop on lap 18" and "that's our only stop" are one stop; rows that name two tyres
+  ("Soft / Medium", "Softs. Mediums are the backup") pick the one you start on in far more cases.
+- **Changes from the current value:** "Current - 1" and "Baseline - 1 click" take one off; several of these used to
+  go the wrong way, and "Current - 3 litres" set the tank to 3 litres.
+- **Known limits:** setup advice is free text, and wordings SimCoach has not met can still be misread, so check each
+  tick's badge. A row marked "Unclear: level or clicks?" is not applied. A second change given as a condition ("then
+  soften the rear bar if needed") is not applied. Setting a TC, ABS or wing level in Assetto Corsa is new and has
+  not been tried on a real car yet.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
 ### What's new in 6.32
 
