@@ -69,6 +69,42 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Real racing drivers' laps, expert reference laps (6.36):
+    * Expert reference laps: six laps recorded in Assetto Corsa by quick human drivers are now in
+      the library: the BMW Z4 GT3 and the Dallara F317 at Barcelona, the Red Bull Ring and Monza.
+      They come from a published research dataset whose drivers include a professional esports
+      driver and four experts who race online. It doesn't say who drove which lap, so SimCoach
+      doesn't either. Drive one of those combinations and you're coached against that lap until you
+      beat it.
+    * What real drivers do here: ask "what's the real life lap time here?" and SimCoach gives the
+      quickest real lap it knows for your class at that circuit, with the driver, car and date, the
+      quickest race lap, and how your best compares. It has 31 circuits from the World Endurance
+      Championship, IMSA, the European and the Asian Le Mans Series (2021 to 2026), and Formula 1
+      pole laps at 45 circuit layouts from 1994 to 2026. It never compares your car with another
+      class.
+    * Drivers past and present: "How fast was Michael Schumacher here?" gives a Formula 1 driver's
+      best pole lap at the circuit.
+    * Real corner speeds: "How does a real driver take turn 4?" gives the slowest speed and braking
+      distance of a real Formula 1 qualifying lap, for 25 circuits, and at Laguna Seca an expert's
+      lap in a 1963 Corvette Grand Sport. In a different kind of car it tells you not to copy them.
+    * Your pedals against real drivers: "Compare my pedals with a real driver" times three moves on
+      your clean laps and sets them against expert drivers in a real race car: throttle to brake,
+      building brake pressure, and brake back to throttle. The figures are measured the same way for
+      both, from recordings of two expert drivers in a 1963 race car published by Stanford
+      University.
+    * How steady the professionals are: "How consistent am I?" now also tells you how much real
+      professionals' laps vary over a stint: about half a percent in GT3. There are figures for GT3,
+      GTE, LMP2 and the top prototype class. They come from thousands of real race stints, measured
+      the way SimCoach measures yours.
+    * In the report too: the Coach Report has a "Real life at this track" table, the Starter laps
+      table lists the real times, and the AI engineer is given them so it doesn't have to guess.
+    * Your best is your best: with somebody else's library lap loaded, SimCoach used to call its
+      time "your best". It now says "the reference lap", and your best is only ever a clean lap you
+      drove. Importing a lap file asks whether it's yours.
+    * Know what it is: real times are from real cars, tyres and weather, so they are a guide and
+      never your target or reference lap. There are no real corner speeds for GT cars or prototypes.
+      The Formula 1 telemetry is measured about four times a second, so its speeds and braking
+      distances are approximate.
   - New drivers: lessons, wheel and pedal check, plain words, why you spun, first race help (6.36):
     * I'm new to this: one question in Quick setup (or a tick in Settings > Coaching, or say "I'm
       new to this") switches the coach to everyday words, one tip at a time and praise for clean
@@ -357,6 +393,9 @@ On track: live coaching & voice commands
     * Goal: "what's my goal" (last session's goal corners and how they're going today).
     * Target and consistency: "what's the target time" (a quick lap for your sim and class, and how far off
       you are), "how consistent am I" (how much your clean laps vary, and what to work on first).
+    * Real life: "what's the real life lap time here", "how does a real driver take turn 4", "how fast was
+      Michael Schumacher here", "how consistent are real drivers",
+      "compare my pedals with a real driver".
     * Practice drills: "work on turn 3 for five laps" (or "practise turn 7"; default 5 laps). The coach talks
       only about that corner, scores it every lap against your best there, sums up before vs during at the
       end and adds a table to the report. "Stop the drill" ends it early. Practice and qualifying only.
@@ -414,6 +453,8 @@ In-game overlay (Overlay button, top right)
   - Displays live delta to your best lap, the latest coach/crew message, live BRAKE and THROTTLE pressure
     gauges with target bands from your reference lap (TOO MUCH / ENOUGH / TOO LITTLE, plus LOCK-UP and
     WHEELSPIN flash alerts), and a scrolling pedal trace of about four seconds against your best lap.
+  - SimCoach's built-in overlay solves your live pedal telemetry needs, so you do not need a separate input
+    trace app just to see your braking and throttle curves.
 
 
 Tabs & settings

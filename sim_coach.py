@@ -737,6 +737,7 @@ class Frame:
     ffb: Optional[float] = None            # force feedback the game asks of the wheel, 1.0 = the most it's told to give
     tc_level: Optional[int] = None         # traction control setting, 0 = off
     abs_level: Optional[int] = None        # ABS setting, 0 = off
+    f2: bool = False                         # F1 25: an F2 session
 
 
 class Reader:
@@ -3812,6 +3813,7 @@ class F1Reader(_UDPReader):
     name = "F1 25"
     port = 20777
     procs = ("f1_25", "f1_24", "f1_23")
+    f2 = False                       # an F2 session (from the session packet)
 
     def __init__(self, port=None, fallback=None):
         self.track, self.track_len = "F1 circuit", None
@@ -3912,6 +3914,7 @@ class F1Reader(_UDPReader):
             self.track_len = _U_H(d, 33)[0] or None
             self.track = F1_TRACKS.get(_U_b(d, 36)[0], "F1 circuit")
             st = d[35]
+            self.f2 = d[37] == 2
             if fmt == 2023:
                 self.session = "practice" if 1 <= st <= 4 else "qualifying" if 5 <= st <= 9 else \
                     "race" if 10 <= st <= 12 else None
@@ -4038,7 +4041,7 @@ class F1Reader(_UDPReader):
                    self.fuel, self.track_len, [t_fl, t_fr, t_rl, t_rr], self.max_rpm,
                    self.wheel_kmh if time.monotonic() - getattr(self, "_wk_t", -9.0) < 0.3 else None,  # fresh only
                    [p_fl, p_fr, p_rl, p_rr],
-                   lap_invalid=invalid != 0)
+                   lap_invalid=invalid != 0, f2=self.f2)
         b_rl, b_rr, b_fl, b_fr = _U_4H(d, o + 22)       # m_brakesTemperature[4], °C, rear left first like the tyres
         fr.brake_temps = _brake_c((b_fl, b_fr, b_rl, b_rr))
         fr.session, fr.race_laps, fr.time_left, fr.rain = self.session, self.race_laps, self.time_left, self.rain
@@ -7402,9 +7405,15 @@ def starter_table():
         what = car[0].title() if car else short.get(cls, cls)
         by_track.setdefault(tid, []).append(("Any sim" if sim == "*" else sim, what, float(secs)))
 
+    real = real_laps()
+
     def targets(tid):
-        return "  ·  ".join(f"{sim} {what} {clock(secs)}" for sim, what, secs in
-                            sorted(by_track.get(tid, []), key=lambda r: (r[0] == "Any sim", r[0], r[2])))
+        out = [f"{sim} {what} {clock(secs)}" for sim, what, secs in
+               sorted(by_track.get(tid, []), key=lambda r: (r[0] == "Any sim", r[0], r[2]))]
+        out += [f"Real {_REAL_CLASS[cls].replace('top-class prototype', 'prototype')} {clock(o['best'][0])}"
+                for cls, o in real["races.json"]["laps"].get(tid, {}).items()]
+        poles = [r[2] for r in real["f1.json"]["poles"].get(tid, []) if len(r) == 3]
+        return "  ·  ".join(out + ([f"Real F1 pole {clock(min(poles))}"] if poles else []))
     rows = []
     data = _starter_data()
     for tid, (spoken, _phrases) in starter_tracks().items():
@@ -7695,6 +7704,444 @@ def class_gap(game, my_car, their_car):
     if a is None or b is None:
         return None, theirs
     return (-1 if b < a else 1 if b > a else 0), theirs
+
+
+# --- real life: what racing drivers have done on the real circuit (references/real/, built by
+# tools/references/make_real_laps.py and downloaded with the library check). Times, speeds and names are as published; how
+# steady the drivers are and how long their pedal work takes is measured from their laps with the same functions as yours.
+# Never used as a reference lap, because it was driven in a real car.
+REAL_DIR = os.path.join(APP_DIR, "real")
+REAL_FILES = ("races.json", "f1.json", "pedals.json")
+_REAL = None
+_REAL_CLASS = {"gt3": "GT3", "gte": "GTE", "hyper": "top-class prototype", "lmp2": "LMP2", "lmp3": "LMP3"}
+_REAL_LAYOUT = {"Catalunya": "CatalunyaF1", "CatalunyaF1": "Catalunya", "YasMarina": "YasMarina2021", "YasMarina2021": "YasMarina",
+                "Melbourne": "MelbourneF1", "MelbourneF1": "Melbourne", "PaulRicard": "PaulRicardGP", "PaulRicardGP": "PaulRicard"}
+_REAL_BINS = 500
+
+
+def real_problem(name, d):
+    """None if d is a usable references/real/ file, else what's wrong."""
+    def num(x, lo, hi):
+        return type(x) in (int, float) and lo <= x <= hi
+
+    def word(x):
+        return isinstance(x, str) and 1 <= len(x) <= 60 and x.isprintable()
+    try:
+        if not isinstance(d, dict) or not isinstance(d.get("laps"), dict) or not word(str(d.get("source"))[:60]):
+            return "not a real-life laps file"
+        if name == "races.json":
+            for o in d["laps"].values():
+                for cls, kinds in o.items():
+                    if cls not in _REAL_CLASS or not kinds.get("best"):
+                        return "bad class"
+                    for r in kinds.values():
+                        if not (len(r) == 6 and num(r[0], 20, 1800) and all(word(x) for x in r[1:])
+                                and re.fullmatch(r"\d{4}-\d\d-\d\d", r[4])):
+                            return "bad lap"
+            for cls, o in d.get("steady", {}).items():
+                if cls not in _REAL_CLASS or not all(num(x["pct"], 0.05, 3) and num(x["stints"], 1, 1e6) for x in o.values()):
+                    return "bad consistency figures"
+        else:
+            if name == "pedals.json" and not (d["moves"] and all(
+                    word(g["car"]) and num(g["laps"], 1, 1e6) and all(num(g[k], 0, 5) for k, *_ in PEDAL_MOVES) for g in d["moves"])):
+                return "bad pedal figures"
+            for rows in d["poles"].values() if name == "f1.json" else ():
+                if not rows or not all(len(r) in (3, 4) and num(r[0], 1950, 2100) and word(r[1]) and num(r[2], 20, 1800) for r in rows):
+                    return "bad pole lap"
+            for o in d["laps"].values():
+                if not (word(o["driver"]) and num(o["year"], 1950, 2100) and num(o["time"], 20, 1800) and num(o["length"], 500, 30000)
+                        and len(o["speed"]) == len(o["brake"]) == _REAL_BINS
+                        and all(x is None or num(x, 0, 450) for x in o["speed"]) and all(x in (0, 1) for x in o["brake"])):
+                    return "bad speed trace"
+    except Exception as e:
+        return f"unreadable ({e})"
+    return None
+
+
+def real_laps():
+    """{"races.json": ..., "f1.json": ...} as downloaded; a file that isn't there or isn't right is an empty one."""
+    global _REAL
+    if _REAL is None:
+        out = {}
+        for name in REAL_FILES:
+            d = None
+            try:
+                with open(os.path.join(REAL_DIR, name), encoding="utf-8") as fh:
+                    d = json.load(fh)
+            except (OSError, ValueError):
+                pass
+            out[name] = d if d is not None and real_problem(name, d) is None else {"laps": {}, "poles": {}, "steady": {}, "moves": []}
+        _REAL = out
+    return _REAL
+
+
+def real_laps_changed():
+    global _REAL
+    _REAL = None
+
+
+def real_class(game, car):
+    """The real-life class this car belongs to ("gt3", "gte", "hyper", "lmp2", "lmp3", "f1"), or None when its name doesn't
+    say or there is nothing real to compare it with."""
+    if game == "F1 25":
+        return "f1"
+    cls = known_class(game, car)
+    if cls == "proto":
+        return {1: "hyper", 1.3: "lmp2", 1.6: "lmp3"}.get(_class_tier(cls, car))
+    return cls if cls in ("gt3", "gte", "f1") else None
+
+
+def _real_get(table, tid):
+    """(the track's entry in a table, True if it's for another layout of the circuit)"""
+    if tid in table:
+        return table[tid], False
+    other = _REAL_LAYOUT.get(tid)
+    return (table[other], True) if other in table else (None, False)
+
+
+PEDAL_MOVES = (            # key, what it's called, what a long one means
+    ("swap", "throttle to brake", "you coast before braking"),
+    ("build", "building brake pressure", "you press the brake slowly"),
+    ("wait", "brake to throttle", "you coast in the middle of the corner"),
+)
+
+
+def pedal_moves(lap, need=3):
+    """How long the pedal work of a lap takes, in seconds, as the middle value over its braking zones: {"swap": throttle
+    released to brake touched, "build": brake touched to 90 % of its peak, "wait": brake released to throttle touched,
+    "zones": n}. None with fewer than `need` proper braking zones. Real drivers and the driver of the sim are both measured
+    with this. How long full throttle takes isn't here: that is mostly the car and the corner, not the foot."""
+    thr, brk, t = lap["thr"], lap["brk"], lap["t"]
+    top = sorted(x for x in brk if x == x)[int(0.995 * BINS)] if all(x == x for x in brk) else 0.0
+    if top < 0.2:
+        return None
+    b = [x / top for x in brk]
+    out, k = {"swap": [], "build": [], "wait": []}, 1
+    zones = last = 0
+    while k < BINS:
+        if not (b[k] >= 0.1 > b[k - 1]):
+            k += 1
+            continue
+        on = k
+        while k < BINS and (b[k] >= 0.1 or max(b[k:k + 8]) >= 0.1):      # a dab lifted for a moment is the same braking
+            k += 1
+        off = k
+        peak = max(b[on:off])
+        if peak < 0.5 or t[min(off, BINS - 1)] - t[on] < 0.5 or off >= BINS:
+            continue
+        zones, before, last = zones + 1, last, off
+        j = on
+        while j > before and thr[j - 1] < 0.1 and t[on] - t[j - 1] < 3.0:
+            j -= 1
+        if j > before or not before:             # else no throttle since the last braking: nothing to change over from
+            out["swap"].append(t[on] - t[j])     # 0 when still on the throttle: left-foot braking, or both at once
+        out["build"].append(t[next(i for i in range(on, off) if b[i] >= 0.9 * peak)] - t[on])
+        g = next((i for i in range(off, BINS) if thr[i] >= 0.1 or b[i] >= 0.1), None)
+        if g is None or thr[g] < 0.1 or t[g] - t[off] > 4.0:
+            continue                             # braked again before any throttle
+        out["wait"].append(t[g] - t[off])
+    if zones < need or any(len(v) < 2 for v in out.values()):
+        return None
+    mid = {k: sorted(v) for k, v in out.items()}
+    return dict({k: round((v[(len(v) - 1) // 2] + v[len(v) // 2]) / 2.0, 2) for k, v in mid.items()}, zones=zones)
+
+
+class RealLife:
+    """The real-life laps for the coach's track, in words. Speaks only when asked."""
+
+    def __init__(self, coach):
+        self.c = coach
+
+    def tid(self):
+        key, tl = self.c.key, self.c.track_len
+        if not key:
+            return None
+        if re.search(r" (?:oval|no chicanes?|without chicanes?|chicaneless|curva grande|junior|historic|classic) ", _plain_name(key[1])):
+            return None                          # a version of the circuit these laps weren't driven on
+        tid = starter_track(key[0], key[1], tl)
+        if tid is None:
+            bt = benchmark_track(key[0], key[1], tl)
+            return bt[0] if bt else None
+        # stricter than a starter lap: Indianapolis's oval and road course are 2.5 % apart
+        return tid if abs(tl / _starter_data()[tid][0] - 1.0) <= 0.022 else None
+
+    def cls(self):
+        """The real-life class of the car being driven, or None."""
+        f = getattr(self.c, "last_frame", None)
+        return None if not self.c.key or getattr(f, "f2", False) else real_class(self.c.key[0], self.c.key[2])
+
+    @staticmethod
+    def _month(date):
+        import calendar
+        return f"{calendar.month_name[int(date[5:7])]} {date[:4]}"
+
+    def rows(self):
+        """Everything real for this track: [{cls, what, time, driver, car, where, date, same (this car's class), other_layout}]"""
+        tid = self.tid()
+        if not tid:
+            return []
+        mine, d, out = self.cls(), real_laps(), []
+        races, other = _real_get(d["races.json"]["laps"], tid)
+        for cls, kinds in (races or {}).items():
+            for kind, r in kinds.items():
+                if kind == "race" and r == kinds["best"]:
+                    continue
+                out.append({"cls": cls, "what": _REAL_CLASS[cls] + (" race lap" if kind == "race" or r[1] == "race" else ""),
+                            "kind": kind, "time": r[0], "driver": r[2], "car": r[3], "where": f"{r[5]}, {r[1]}", "date": r[4],
+                            "same": cls == mine, "other_layout": other})
+        poles, other = _real_get(d["f1.json"]["poles"], tid)
+        now = [r for r in poles or [] if len(r) == 3]
+        if now:
+            q = min(now, key=lambda r: r[2])
+            for kind, r in (("best", q), ("latest", now[-1]), ("first", now[0])):
+                if kind == "best" or r != q:
+                    out.append({"cls": "f1", "what": "Formula 1 pole", "kind": kind, "time": r[2], "driver": r[1], "car": "Formula 1 car",
+                                "where": "Formula 1, qualifying", "date": str(r[0]), "same": mine == "f1", "other_layout": other})
+        return out
+
+    def _versus(self, t):
+        best = self.c.own_best()
+        if not best:
+            return ""
+        pct = 100.0 * (best / t - 1.0)
+        return (f" Your best is {fmt_time(best)}, " + (f"{pct:.1f} percent slower." if pct >= 0.05 else
+                                                       f"{-pct:.1f} percent quicker." if pct <= -0.05 else "the same.")
+                + " Real tyres and weather aren't the sim's, so use it as a guide.")
+
+    def lap(self):
+        rows = self.rows()
+        if not rows:
+            return ("I don't have any real-life laps yet. They come with the library check, so it needs the internet once."
+                    if not any(d["laps"] for d in real_laps().values()) else "I don't have a real-life lap for this track.")
+        same = [r for r in rows if r["same"]]
+        layout = " That was on a different layout of this track, so the times don't compare."
+        if not same:                             # never compared with this car: only what the real circuit has seen
+            r = next((r for r in rows if r["cls"] == "gt3"), rows[0])
+            when = r["date"] if r["cls"] == "f1" else self._month(r["date"])
+            what = "Formula 1 pole" if r["cls"] == "f1" else f"{_REAL_CLASS[r['cls']]} lap"
+            return (f"I don't have a real-life lap for your car's class here. The quickest {what} I know of is "
+                    f"{fmt_time(r['time'])}, by {r['driver']} in {when}." + (layout if r["other_layout"] else ""))
+        r = same[0]
+        if r["cls"] == "f1":
+            old = next((x for x in same if x["kind"] == "first"), None)
+            return (f"In real life, the quickest pole lap I know of here is {fmt_time(r['time'])}, by {r['driver']} in {r['date']}."
+                    + (f" Back in {old['date']} it was {fmt_time(old['time'])}, by {old['driver']}." if old else "")
+                    + (layout if r["other_layout"] else self._versus(r["time"])))
+        race = next((x for x in same if x["kind"] == "race"), None)
+        return (f"In real life, the quickest {_REAL_CLASS[r['cls']]} lap I know of here is {fmt_time(r['time'])}, by {r['driver']} "
+                f"in a {r['car']}, {self._month(r['date'])}."
+                + (f" In a race, it's {fmt_time(race['time'])}, by {race['driver']}." if race else "")
+                + (layout if r["other_layout"] else self._versus(r["time"])))
+
+    def driver(self, t):
+        """The best real lap here by a driver named in the question, or None when it names nobody in the files."""
+        d, words = real_laps(), f" {_plain_name(t).strip()} "
+        found = {}
+        for table in (d["f1.json"]["poles"],):
+            for tid, rows in table.items():
+                for r in rows:
+                    found.setdefault(r[1], {}).setdefault(tid, []).append(r)
+        who = [n for n in found if f" {_plain_name(n).split()[-1]} " in words]
+        full = [n for n in who if f" {_plain_name(n).strip()} " in words]
+        firsts = [n for n in who if f" {_plain_name(n).split()[0]} " in words]
+        who = full or firsts or who
+        if not who:
+            return None
+        if self.c.key is None:
+            return "Get on track first, then ask me again."
+        tid = self.tid()
+        mine = [(n, r) for n in who for r in (_real_get(found[n], tid)[0] or [])]
+        if not mine:
+            return f"I don't have a pole lap by {' or '.join(sorted(who))} at this track. My Formula 1 pole laps start in 1994."
+        out = []
+        for n in sorted({n for n, _r in mine}):
+            r = min((r for m, r in mine if m == n), key=lambda r: (len(r), r[2]))
+            other = len(r) == 4 or _real_get(found[n], tid)[1]
+            out.append(f"{n}'s best pole lap here was {fmt_time(r[2])}, in {r[0]}"
+                       + (", on a different layout of the track" if other else "") + ".")
+        return " ".join(out)
+
+    def f1_trace(self):
+        """The real lap for this track lined up with the reference lap: (lap, how many of its points to shift by), or None
+        when there isn't one or the two don't have the same shape. A Formula 1 lap, or a 1960s race car's at Laguna Seca."""
+        c, tid = self.c, self.tid()
+        lap = (real_laps()["f1.json"]["laps"].get(tid) or real_laps()["pedals.json"]["laps"].get(tid)) if tid else None
+        if not lap or c.ref is None or len(c.corners) < 3:
+            return None
+        sig = (c.key, id(c.ref), lap["time"])
+        if getattr(c, "_real_fit", (None,))[0] != sig:
+            step = BINS // _REAL_BINS
+            mine = c.ref["speed"][::step]
+            best = (0.0, 0)
+            for sh in range(-41, 42):            # 8 % of a lap either way: where the sim (or a starter lap) starts its lap
+                xy = [(mine[i], lap["speed"][(i + sh) % _REAL_BINS]) for i in range(_REAL_BINS)]
+                xy = [(x, y) for x, y in xy if y is not None and x == x]
+                mx, my = sum(x for x, _ in xy) / len(xy), sum(y for _, y in xy) / len(xy)
+                sxy = sum((x - mx) * (y - my) for x, y in xy)
+                den = math.sqrt(sum((x - mx) ** 2 for x, _ in xy) * sum((y - my) ** 2 for _, y in xy))
+                best = max(best, (sxy / den if den else 0.0, sh), key=lambda r: r[0])
+            c._real_fit = (sig, best[1] if best[0] >= 0.75 and abs(best[1]) < 41 else None)
+        return None if c._real_fit[1] is None else (lap, c._real_fit[1])
+
+    def f1_corner(self, ci):
+        """What the real car does at the driver's corner ci: {"min": km/h, "brake_m": metres before its slowest point or
+        None, "how": "slowing", "flat" (it hardly slows) or "passing" (it's slowest somewhere else)}, or None when the
+        telemetry has a hole there."""
+        fit = self.f1_trace()
+        if fit is None or not 0 <= ci < len(self.c.corners):
+            return None
+        lap, sh = fit
+        at = lambda k: (k + sh) % _REAL_BINS      # noqa: E731
+        a = round(self.c.corners[ci][1] * _REAL_BINS / BINS)
+        near = range(a - 7, a + 8)               # 1.4 % of a lap either side
+        if any(lap["speed"][at(k)] is None for k in near):
+            return None
+        k0 = min(near, key=lambda k: (lap["speed"][at(k)], abs(k - a)))
+        v0 = lap["speed"][at(k0)]
+        if k0 in (near[0], near[-1]):            # it isn't slowest here: on its way out of one corner or into the next
+            return {"min": lap["speed"][at(a)], "brake_m": None, "how": "passing"}
+        top = k0                                 # back to where it started slowing for this corner
+        while top > k0 - 60:
+            v = lap["speed"][at(top - 1)]
+            if v is None or v < lap["speed"][at(top)] - 1:
+                break
+            top -= 1
+        if lap["speed"][at(top)] - v0 < 12:
+            return {"min": v0, "brake_m": None, "how": "flat"}
+        on = next((k for k in range(top, k0) if lap["brake"][at(k)]), None)
+        whole = on is not None and all(lap["speed"][at(k)] is not None for k in range(top - 2, k0))
+        return {"min": v0, "brake_m": round((k0 - on) * lap["length"] / _REAL_BINS / 10.0) * 10 if whole and k0 - on > 2 else None,
+                "how": "slowing"}
+
+    def corner(self, ci):
+        c, fit = self.c, self.f1_trace()
+        if not 0 <= ci < len(c.corners):
+            return f"I've mapped {len(c.corners)} corners here." if c.corners else "Give me a clean lap first, so I know the corners."
+        if fit is None:
+            return "I don't have real-life corner speeds for this track."
+        got, lap = self.f1_corner(ci), fit[0]
+        if got is None:
+            return f"The real-life telemetry isn't clear enough at {c.turn(ci)}."
+        old = lap.get("car")                     # not a Formula 1 car: what it was
+        who = (f"In real life, {lap['driver']} in a {old}, on track in {lap['year']}," if old else
+               f"In real life, {lap['driver']}'s Formula 1 car, qualifying in {lap['year']},")
+        if got["how"] == "flat":
+            line = f"{who} barely slowed at {c.turn(ci)}: about {got['min']} k p h."
+        elif got["how"] == "passing":
+            line = f"{who} was doing about {got['min']} k p h at the apex of {c.turn(ci)}, with its slowest point elsewhere."
+        else:
+            line = f"{who} slowed to about {got['min']} k p h at {c.turn(ci)}" + (
+                f", braking about {got['brake_m']} metres before its slowest point." if got["brake_m"] else ".")
+        b = c.best_corner.get(ci, {})
+        if ok(b.get("min_speed")):
+            whose = "The reference lap's" if c.ref_source == "library" else "The starter lap's" if c.ref_source == "starter" else "Your best"
+            line += f" {whose} slowest there is {b['min_speed']:.0f}."
+        if old:
+            line += " It's a very different car from most in the sim, so don't copy the speed or the braking point."
+        elif self.cls() != "f1":
+            line += " It has far more grip than your car, so don't copy the speed or the braking point."
+        return line
+
+    def steady(self):
+        """How much real drivers' laps vary over a stint, next to the driver's own. '' without figures for the class."""
+        cls = self.cls()
+        d = real_laps()["races.json"].get("steady", {}).get(cls, {})
+        if "platinum" not in d:
+            return ""
+        best = self.c.own_best()
+        pct = d["platinum"]["pct"]
+        line = (f"Real professionals in {_REAL_CLASS[cls]} races typically vary by {pct:.1f} percent over a stint, traffic included"
+                + (f": about {tenths(best * pct / 100.0)} here" if best else "") + ".")
+        return line
+
+    def moves(self):
+        """The driver's pedal work next to real expert drivers': [(name, own seconds or None, real low, real high, what a long
+        one means)], from the driver's clean laps of this session. [] without the real figures."""
+        real, own = real_laps()["pedals.json"]["moves"], self.c.pedal_laps
+        return [(name, sorted(m[k] for m in own)[len(own) // 2] if own else None, min(g[k] for g in real), max(g[k] for g in real), why)
+                for k, name, why in PEDAL_MOVES] if real else []
+
+    def pedals(self):
+        rows = self.moves()
+        if not rows:
+            return "I don't have the real drivers' pedal figures yet. They come with the library check, so it needs the internet once."
+        said = lambda lo, hi: f"{lo:.1f}" if round(lo, 1) == round(hi, 1) else f"{lo:.1f} to {hi:.1f}"      # noqa: E731
+        if rows[0][1] is None:
+            return ("Expert drivers in a real race car take about " + ", ".join(f"{said(lo, hi)} seconds for {name}" for name, _o, lo, hi, _w in rows)
+                    + ". Drive a clean lap with at least three proper braking zones and I'll compare yours.")
+        over = [(own - hi, name, own, lo, hi, why) for name, own, lo, hi, why in rows if own > hi + 0.1]
+        if not over:
+            return ("Your pedal work is as quick as the expert drivers' I have, in a real race car: "
+                    + ", ".join(f"{own:.1f} seconds for {name}, theirs {said(lo, hi)}" for name, own, lo, hi, _w in rows) + ".")
+        _gap, name, own, lo, hi, why = max(over)
+        return (f"The biggest difference is {name}: you take {own:.1f} seconds, expert drivers in a real race car {said(lo, hi)}. "
+                f"So {why}. Theirs was a 1963 Corvette Grand Sport, so take it as a guide.")
+
+    def facts(self):
+        """For the AI engineer: the same facts, with where they come from. None when there are none for this track."""
+        rows = self.rows()
+        if not rows:
+            return None
+        show = [r for r in rows if r["same"]] or [r for r in rows if r["cls"] in ("gt3", "f1")][:2]
+        out = {"note": "Published real-world laps in real cars. Not the sim: use as context only, and don't add to them.",
+               "laps": [{"what": r["what"], "time_s": r["time"], "driver": r["driver"], "car": r["car"], "event": r["where"],
+                         "date": r["date"], "same_class_as_driver": r["same"], "different_layout": r["other_layout"]} for r in show[:4]]}
+        s = self.steady()
+        if s:
+            out["consistency"] = s
+        if self.c.pedal_laps and self.moves():
+            out["pedal_work_s"] = {name: {"driver": round(own, 2), "real_experts_1963_race_car": [lo, hi]}
+                                   for name, own, lo, hi, _w in self.moves()}
+        return out
+
+    def html(self):
+        """The Coach Report's "Real life" section, or ''."""
+        from html import escape as esc
+        rows = self.rows()
+        if not rows:
+            return ""
+        best, clock = self.c.own_best(), lambda x: fmt_time(x).replace(" ", ":")
+        rows.sort(key=lambda r: (not r["same"], r["time"]))
+        body = ""
+        for r in rows:
+            gap = f"{100.0 * (best / r['time'] - 1.0):+.1f}%" if best and r["same"] and not r["other_layout"] else "—"
+            cells = (r["what"] + (" (your class)" if r["same"] else ""), clock(r["time"]), r["driver"], r["car"], r["where"], r["date"], gap)
+            body += "<tr>" + "".join(f"<td>{esc(x)}</td>" for x in cells) + "</tr>"
+        out = ("<h2>Real life at this track</h2><div class=\"wrap\"><table><tr><th>Lap</th><th>Time</th><th>Driver</th><th>Car</th>"
+               f"<th>Where</th><th>Date</th><th>Your best against it</th></tr>{body}</table></div>")
+        if any(r["other_layout"] for r in rows):
+            out += "<p class=\"sub\">Some of these were driven on a different layout of the circuit, so they aren't compared.</p>"
+        fit = self.f1_trace()
+        if fit is not None and self.cls() == "f1":
+            lap, cells = fit[0], ""
+            for ci in range(len(self.c.corners)):
+                g, b = self.f1_corner(ci), self.c.best_corner.get(ci, {})
+                if g:
+                    own = f"{b['min_speed']:.0f}" if ok(b.get("min_speed")) else "—"
+                    brake = f"about {g['brake_m']} m" if g["brake_m"] else "—"
+                    cells += f"<tr><td>Turn {ci + 1}</td><td>{g['min']}</td><td>{own}</td><td>{brake}</td></tr>"
+            whose = "the reference lap" if self.c.ref_source == "library" else "your best lap"
+            if cells:
+                out += (f"<p><strong>Corner speeds:</strong> {esc(lap['driver'])}'s real car, qualifying in {lap['year']} "
+                        f"({clock(lap['time'])}). Measured about four times a second, so they're approximate.</p><div class=\"wrap\"><table>"
+                        f"<tr><th>Corner</th><th>Real slowest (km/h)</th><th>Slowest on {whose} (km/h)</th>"
+                        f"<th>Real braking before the slowest point</th></tr>{cells}</table></div>")
+        s = self.steady()
+        return out + (f"<p>{esc(s)}</p>" if s else "") + (
+            "<p class=\"sub\">Race laps: official WEC, IMSA, ELMS and Asian Le Mans timing, 2021 to 2026. Formula 1: jolpi.ca and openf1.org, "
+            "CC BY-NC-SA 4.0. Real cars, tyres and weather, so a guide rather than a target.</p>")
+
+    def pedals_html(self):
+        """The Coach Report's pedal comparison, at any track, or '' without clean laps or the real figures."""
+        moves = self.moves() if self.c.pedal_laps else []
+        if not moves:
+            return ""
+        return ("<h2>Your pedal work against real drivers</h2><div class=\"wrap\"><table><tr><th>Move</th><th>You (s)</th>"
+                "<th>Real expert drivers (s)</th></tr>" + "".join(
+                    f"<tr><td>{name[0].upper() + name[1:]}</td><td>{own:.2f}</td><td>{lo:.2f} to {hi:.2f}</td></tr>"
+                    for name, own, lo, hi, _w in moves)
+                + "</table></div><p class=\"sub\">The middle value over your clean laps this session. The real figures are two expert "
+                  "drivers' laps of Laguna Seca in a 1963 race car, from Stanford's Revs Vehicle Dynamics Database, measured the same way.</p>")
 
 
 def _lap_sim(k, ds, car):
@@ -9822,6 +10269,10 @@ class Coach:
     def reset_session(self):
         self.rookie.reset()
         self._speak_analysis = False
+        self.real = RealLife(self)       # what real drivers have done here
+        self._past_best = None           # (key, best of the earlier sessions), for own_best()
+        self.pedal_laps = []             # pedal_moves() of the last clean laps
+        self.ref_imported = False        # a "library" lap that somebody gave the driver as a file
         self.ref_source = None           # "own", "library" (the shared library) or "starter" (from the track shape)
         self._starter = None
         self._since_pit = 0
@@ -9971,6 +10422,7 @@ class Coach:
             self.ref, self.best_time, self.corners, self.best_corner = d["ref"], d["best_time"], corners, best_corner
             self.ref_provisional = bool(d.get("provisional", False))
             self.ref_source = "library" if d.get("source") == "library" else "own"
+            self.ref_imported = bool(d.get("imported"))
             self._starter = None
             try:
                 self._ref_changed()
@@ -10018,6 +10470,8 @@ class Coach:
         data = {"key": list(self.key), "ref": self.ref, "best_time": self.best_time, "corners": list(self.corners),
                 "best_corner": dict(self.best_corner), "saved": time.strftime("%Y-%m-%d %H:%M"),
                 "provisional": bool(self.ref_provisional), "source": self.ref_source or "own"}
+        if self.ref_source == "library" and self.ref_imported:
+            data["imported"] = True
         path, store = os.path.abspath(self._path()), self.store_dir
         gen = self._ref_gen
         Coach._SAVE_N += 1
@@ -10200,11 +10654,11 @@ class Coach:
             else:
                 out.append("About the same average as before the drill.")
         if best < -0.02:
-            out.append(f"Best effort beat your old best through there by {tenths(best)}.")
+            out.append(f"Best effort beat {self.ref_words().replace("your best", "your old best")} through there by {tenths(best)}.")
         elif best < 0.03:
-            out.append("Best effort matched your best through there.")
+            out.append(f"Best effort matched {self.ref_words()} through there.")
         else:
-            out.append(f"Best effort was {tenths(best)} off your best there.")
+            out.append(f"Best effort was {tenths(best)} off {self.ref_words()} there.")
         return " ".join(out)
 
     def adopt_reference(self):
@@ -10356,7 +10810,7 @@ class Coach:
         cons = consistency_of(clean)
         pace = self.pace_pct(best_t) if clean else None
         t = self.target()
-        return {"date": self.session_start, "best": best_t, "laps": len(times), "theoretical": self.theoretical_best(),
+        return {"date": self.session_start, "best": best_t, "clean": bool(clean), "laps": len(times), "theoretical": self.theoretical_best(),
                 "consistency": stdev(ref_t), "consistency_pct": round(cons["pct"], 3) if cons else None,
                 "pace_pct": round(pace, 2) if pace else None, "target": t[0] if t else None,
                 "goals": session_goals(self)}
@@ -10833,10 +11287,40 @@ class Coach:
     def session_clean_times(self):
         return [h["time"] for h in self.history if not h.get("pit") and not h.get("invalid")]
 
+    def own_best(self):
+        """The driver's own best clean lap here, or None. While the reference is somebody else's lap (from the library)
+        or a calculated one, that is the best of this session and the ones before it, never the reference's time."""
+        if self.best_time and not self.ref_provisional and self.ref_source not in ("library", "starter"):
+            return self.best_time
+        mine = [h["time"] for h in self.history if not h.get("pit") and not h.get("invalid")]
+        if self.ref_source == "library" and self.key:
+            past = self._past_best               # read once: the other thread may clear it
+            if past is None or past[0] != self.key:
+                # sessions with no clean lap don't count; ones saved before 6.36 count when something in them shows a clean lap
+                past = self._past_best = (self.key, min((x["best"] for x in self.past_sessions() if x.get(
+                    "clean", x.get("pace_pct") is not None or x.get("consistency_pct") is not None)), default=None))
+            if past[1]:
+                mine.append(past[1])
+        return min(mine, default=None)
+
+    def ref_words(self):
+        """What the lap being coached against is called: the driver's best, or somebody else's lap."""
+        return "the reference lap" if self.ref_source == "library" else "your best"
+
     def theoretical_best(self):
         """Your best lap with every corner replaced by your best-ever run through that corner."""
         if not self.ref or self.best_time is None:
             return None
+        if self.ref_source == "library":         # the corners on file are the library driver's: use this session's laps
+            clean = [h for h in self.history if not h.get("pit") and not h.get("invalid") and h.get("corners")]
+            if len(clean) < 2:
+                return None
+            top = min(clean, key=lambda h: h["time"])
+            segs = {ci: [h["corners"][ci]["seg"] for h in clean if ok(h["corners"].get(ci, {}).get("seg"))]
+                    for ci in top["corners"]}
+            tb = top["time"] - sum(top["corners"][ci]["seg"] - min(v) for ci, v in segs.items()
+                                   if v and ok(top["corners"][ci].get("seg")))
+            return tb if tb <= (self.own_best() or tb) else None     # an earlier session was quicker: nothing to say yet
         saving = 0.0
         for ci, seg in self.ref_segs.items():
             b = self.best_corner.get(ci)
@@ -10971,11 +11455,16 @@ class Coach:
             if self.load():
                 past = self.past_sessions()
                 extra = f" Last session you did {fmt_time(past[-1]['best'])}." if past else ""
+                self._past_best, self.pedal_laps = None, []
+                mine = self.own_best()
+                here = (f"your best here is {fmt_time(mine)}" if self.ref_source != "library" else
+                        f"you're on a {fmt_time(self.best_time)} reference lap {'you imported' if self.ref_imported else 'from the library'}"
+                        + (f", and your own best here is {fmt_time(mine)}" if mine else ""))
                 self.goals = carry_goals(past, self.corners)
                 self._set_focus(self._goal_focus(self.starter_focus()))
                 self.overlay.post(goal=goal_text(self))
                 self.say(self.rookie.greeting("back", name, f) if self.rookie.on else
-                         f"Radio check, {name}. {f.track}, your best here is {fmt_time(self.best_time)}.{extra} "
+                         f"Radio check, {name}. {f.track}, {here}.{extra} "
                          f"{len(self.corners)} corners mapped, coaching is live.{self._goal_line()}", now, force=True)
             elif not self._try_starter(f, now, name):
                 target = ""
@@ -11190,7 +11679,8 @@ class Coach:
             else:
                 self._head_sig = sig
                 head = f"{f.game} · {f.track} · {f.car}" + (" · starter lap" if self.ref_source == "starter" else
-                                                             f" · best {fmt_time(self.best_time)}" if self.best_time else "")
+                                                             f" · {'reference' if self.ref_source == 'library' else 'best'} "
+                                                             f"{fmt_time(self.best_time)}" if self.best_time else "")
                 if f.session == "race" and f.position:
                     head += f" · {'Finished' if self.race_finished else 'Race'} P{f.position}" + (f"/{f.cars}" if f.cars else "")
                 elif self.race_finished:
@@ -11204,7 +11694,7 @@ class Coach:
                     not stage_splits_on(self.cfg, f.game):
                 for mark in (BINS // 3, 2 * BINS // 3):
                     if self.prev_i < mark <= i:
-                        self.say("Matching your best." if abs(delta) < 0.05 else
+                        self.say(f"Matching {self.ref_words()}." if abs(delta) < 0.05 else
                                  f"{'Up' if delta < 0 else 'Down'} {tenths(delta)}.", now)
             if self.corners and not f.in_pit:
                 if starter:
@@ -11489,7 +11979,7 @@ class Coach:
             late = m["tp"] - best["tp"]
             if late > 0 and self.metres(late) >= 15:
                 opts.append((late * 0.6, "Rotate early and get to full throttle sooner." if cue
-                             else f"Full throttle {self.metres(late)} metres later than your best."))
+                             else f"Full throttle {self.metres(late)} metres later than {self.ref_words()}."))
         coast = m.get("coast", 0) - best.get("coast", 0)
         if coast > 0 and self.metres(coast) >= 15:
             opts.append((coast * 0.7, "Blend brake release straight to throttle, no coasting." if cue
@@ -12035,6 +12525,10 @@ class Coach:
         self._balance_note_lap(lap, filled, cov)
         if lap.invalid or (cov > 0.80 and filled is not None):
             self.rookie.note_lap(not lap.invalid and not lap.pit, lap_time)
+            if not lap.invalid and not lap.pit and filled is not None:
+                moves = pedal_moves(filled)
+                if moves:
+                    self.pedal_laps = self.pedal_laps[-7:] + [moves]
         fuel_used = max(0.0, (lap.fuel_start or 0) - (lap.fuel_end or 0))
         if cov <= 0.80 or filled is None:
             if (in_race or self.ref is not None) and cov >= 0.25 and lap._samples >= 30 and not wall_timed:
@@ -12164,6 +12658,8 @@ class Coach:
                 self._state_rev += 1
                 changed = True
         pb = self.best_time is None or lap_time < self.best_time
+        vs, library = self.ref_words(), self.ref_source == "library"
+        own_pb = library and not pb and lap_time <= (self.own_best() or 0.0) and len(self.history) > 1
         delta = (lap_time - self.best_time) if self.best_time is not None else 0.0
         if pb:
             self.ref, self.best_time = filled, lap_time
@@ -12195,12 +12691,12 @@ class Coach:
                 if d["done"] >= d["laps"]:
                     drill_msg = self._end_drill()
                 else:
-                    how = (f"{tenths(loss)} quicker than your best" if loss < -0.02 else
-                           "right on your best" if loss < 0.03 else f"{tenths(loss)} off your best")
+                    how = (f"{tenths(loss)} quicker than {self.ref_words()}" if loss < -0.02 else
+                           f"right on {self.ref_words()}" if loss < 0.03 else f"{tenths(loss)} off {self.ref_words()}")
                     drill_msg = f"Drill lap {d['done']} of {d['laps']}, {self.turn(d['ci'])}: {how}. {d['tip']}"
                     if self.rookie.on:
-                        how = ("your best yet" if loss < -0.02 else "as good as your best" if loss < 0.1 else
-                               "a bit slower than your best")
+                        how = ("your best yet" if loss < -0.02 else f"as good as {self.ref_words()}" if loss < 0.1 else
+                               f"a bit slower than {self.ref_words()}")
                         drill_msg = f"Lap {d['done']} of {d['laps']} for {self.turn(d['ci'])}: {how}. {plain_tip(d['tip'])}"
             if self.drill:
                 self.focus = [(self.drill["ci"], self.drill["tip"])]
@@ -12230,17 +12726,20 @@ class Coach:
             return
         parts = [f"{fmt_time(lap_time)}."]
         if pb:
-            parts.append(f"Purple lap! New personal best, {tenths(delta)} quicker.")
+            parts.append(f"Purple lap! You've beaten {'the imported' if self.ref_imported else "the library's"} lap by {tenths(delta)}, so your own lap is the reference now."
+                         if library else f"Purple lap! New personal best, {tenths(delta)} quicker.")
             pace = self.pace_pct(lap_time)
             if pace is not None:
                 parts.append("That beats my target time for " + self.target_words() + "." if pace < 100.0 else
                              f"That's {pace:.1f} percent of {self.target_words()}.")
         elif excuse and delta >= 0.3:
-            parts.append(f"{tenths(delta)} off your best, but {excuse}, so don't read anything into that one.")
+            parts.append(f"{tenths(delta)} off {vs}, but {excuse}, so don't read anything into that one.")
         elif delta >= 1.2 and unhinged:
-            parts.append(f"{tenths(delta)} off your best — what on earth was that lap?! Breathe, reset your eyes, and stop overdriving.")
+            parts.append(f"{tenths(delta)} off {vs} — what on earth was that lap?! Breathe, reset your eyes, and stop overdriving.")
+        elif own_pb:
+            parts.append(f"Your best yet, {tenths(delta)} off {vs}.")
         else:
-            parts.append(f"{tenths(delta)} off your best.")
+            parts.append(f"{tenths(delta)} off {vs}.")
         if improved and (pb or delta <= 0.6) and not drill_msg and chatty:
             parts.append(f"Gained most in {self.turn(max(improved)[1])}.")
         goal_msg = self._goal_check(announce=not (will_finish_race or drill_msg or excuse))
@@ -12378,8 +12877,11 @@ class Coach:
                     f"Over {n_laps} {u_sg if n_laps == 1 else u_pl}, your fastest {u_sg} was {u_sg} {best_idx} with a {fmt_time(best_t)}, "
                     f"averaging {fmt_time(avg_t)}."
                 )
-                if self.best_time and best_t > self.best_time + 0.05:
-                    parts.append(f"Your all-time best here is still the {fmt_time(self.best_time)}.")
+                mine = self.own_best()
+                if mine and best_t > mine + 0.05:
+                    parts.append(f"Your all-time best here is still the {fmt_time(mine)}.")
+                if self.ref_source == "library" and self.best_time and best_t > self.best_time + 0.05:
+                    parts.append(f"The {'imported' if self.ref_imported else 'library'} lap you're chasing is {fmt_time(self.best_time)}, {tenths(best_t - self.best_time)} quicker.")
                 cons = consistency_of(self.session_clean_times())
                 if cons:
                     parts.append(f"You were {cons['label']}: your clean laps varied by about {tenths(cons['sd'])}"
@@ -12545,13 +13047,14 @@ class Coach:
                                 "last_lap_loss_s": loss,
                                 "last_issue": self.last_issue.get(ci, (None, None))[1]})
             tb = self.theoretical_best()
-            clean_b = (self.best_time if (self.best_time and not self.ref_provisional and self.ref_source != "starter") else
-                       min((h["time"] for h in self.history if not h.get("pit") and not h.get("invalid")), default=None))
+            clean_b = self.own_best()
             return {
                 "status": "in a session" if self.live() else "in the garage: no sim running right now",
                 "sim": f.game if f else None, "track": f.track if f else None, "car": f.car if f else None,
                 "driver": self.cfg.get("driver_name"),
-                "best_lap_s": round(clean_b, 3) if clean_b else None, "recent_laps_s": laps,
+                "best_lap_s": round(clean_b, 3) if clean_b else None,
+                "library_reference_lap_s": round(self.best_time, 3) if self.ref_source == "library" and self.best_time else None,
+                "recent_laps_s": laps,
                 "theoretical_best_s": round(tb, 3) if tb else None,
                 "target_lap_s": (self.target() or (None,))[0],
                 "pace_pct_of_target": round(self.pace_pct(clean_b), 1) if clean_b and self.target() else None,
@@ -12590,6 +13093,7 @@ class Coach:
                 "race_finished": self.race_finished,
                 "car_ahead": f.car_ahead if f else None,
                 "car_behind": f.car_behind if f else None,
+                "real_life_here": self.real.facts() if self.key else None,
                 "earlier_sessions_here": [{k: x.get(k) for k in ("date", "best", "laps", "pace_pct")}
                                           for x in (self.past_sessions() if self.key else [])[-5:]] or None,
             }
@@ -15500,7 +16004,7 @@ def compare_laps(key=None, compare_dir=None, ref_dir=None):
     if key is not None:
         path = ref_file_path(ref_dir or REF_DIR, key)
         d = _read_compare(path) if os.path.exists(path) else None
-        if d and d.get("source") == "library" and tuple(d["key"]) == key:
+        if d and d.get("source") == "library" and not d.get("imported") and tuple(d["key"]) == key:
             out.append({"name": LIBRARY_COMPARE_NAME, "time": float(d["best_time"]), "saved": str(d.get("saved") or ""),
                         "source": "library", "key": key, "path": path})
     out.sort(key=lambda it: (it["time"], it["name"].casefold()))
@@ -15778,7 +16282,7 @@ def write_report(coach, sessions, existing_path=None):
     times = [h["time"] for h in coach.history]
     clean_times = [h["time"] for h in coach.history if not h.get("pit") and not h.get("invalid")]
     ref_times = clean_times or [h["time"] for h in coach.history if not h.get("pit")] or times
-    best_t = coach.best_time or min(ref_times)
+    best_t = (coach.own_best() if coach.ref_source == "library" else coach.best_time) or min(ref_times)
     tb = coach.theoretical_best()
     rows = corner_rows(coach)
     rows_sorted = sorted(rows, key=lambda r: -(r[1] or 0))
@@ -15825,7 +16329,7 @@ def write_report(coach, sessions, existing_path=None):
                   + "".join(_goal_row(g) for g in goals) + "</table></div>") if goals else ""
     drills = getattr(coach, "drills_done", None) or []
     drills_html = ("<h2>Practice drills</h2><div class=\"wrap\"><table><tr><th>Corner</th><th>Clean laps</th>"
-                   "<th>Avg vs your best, before</th><th>Avg vs your best, during</th><th>Best effort</th></tr>"
+                   "<th>Avg vs " + coach.ref_words() + ", before</th><th>Avg vs " + coach.ref_words() + ", during</th><th>Best effort</th></tr>"
                    + "".join(f"<tr><td>Turn {d['turn']}</td><td>{d['laps']} of {d['planned']}</td><td>{_sgn(d['before'])}</td>"
                              f"<td>{_sgn(d['avg'])}</td><td>{_sgn(d['best'])}</td></tr>" for d in drills)
                    + "</table></div>") if drills else ""
@@ -15839,6 +16343,11 @@ def write_report(coach, sessions, existing_path=None):
                      + (f": at Turn {heat['top'] + 1}, {html.escape(why.replace(' there', '').replace(' into it', ' into the corner'))}"
                         if why else "") + f" (last {heat['laps']} clean laps).</p>")
     drills_html += balance_html(coach)
+    try:
+        real_html = coach.real.html() + coach.real.pedals_html()
+    except Exception as e:
+        file_log(f"Real-life laps left out of the report: {type(e).__name__}: {e}")
+        real_html = ""
     heat_html += brake_heat_html(coach)
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Coach Report · {html.escape(track)}</title><style>
@@ -15861,9 +16370,9 @@ svg{{width:100%;height:auto;border:1px solid var(--line);border-radius:10px}} .b
 <div class="k"><span>Laps</span><b>{len(times)}</b></div>
 {pace_kpi}<div class="k"><span>Consistency{cons_note}</span><b>{f"±{cons['sd']:.2f}s" if cons else f"{stdev(ref_times):.2f}s"}</b></div></div>{verdict}
 {goals_html}<p><strong>Next focus:</strong> {focus}.</p>{heat_html}{_AI_MARK[0]}{analysis_html(getattr(coach, "ai_analysis", None))}{_AI_MARK[1]}{setup_sheet_html(sheet_with_measured_fuel(getattr(coach, "last_setup_sheet", None), measured_fpl, game))}{f'<p><strong>Pre-race setup (Strategist &amp; Coach):</strong> {html.escape(coach.last_setup_briefing["strategist"].replace("k p h", "km/h"))} {html.escape(coach.last_setup_briefing["coach"].replace("k p h", "km/h"))}</p>' if getattr(coach, "last_setup_briefing", None) else ''}
-{drills_html}<h2>Speed trace</h2><div class="legend"><span><i style="background:var(--acc)"></i>Best lap</span><span><i style="background:var(--acc2)"></i>Last lap</span></div>{svg}
-<h2>Turn by turn</h2><div class="wrap"><table><tr><th>Corner</th><th>Avg loss vs your best</th><th>Variation</th><th>Best min speed (km/h)</th><th>Lock-ups</th><th>Wheelspin</th><th>Most common issue</th></tr>{trows}</table></div>
-{stage_html}<h2>Laps</h2><div class="wrap"><table><tr><th>Lap</th><th>Time</th><th>Gap to best</th></tr>{lrows}</table></div>
+{drills_html}<h2>Speed trace</h2><div class="legend"><span><i style="background:var(--acc)"></i>{"Reference lap" if coach.ref_source == "library" else "Best lap"}</span><span><i style="background:var(--acc2)"></i>Last lap</span></div>{svg}
+<h2>Turn by turn</h2><div class="wrap"><table><tr><th>Corner</th><th>Avg loss vs {coach.ref_words()}</th><th>Variation</th><th>Best min speed (km/h)</th><th>Lock-ups</th><th>Wheelspin</th><th>Most common issue</th></tr>{trows}</table></div>
+{stage_html}{real_html}<h2>Laps</h2><div class="wrap"><table><tr><th>Lap</th><th>Time</th><th>Gap to best</th></tr>{lrows}</table></div>
 <h2>Progress</h2><div class="wrap"><table><tr><th>Session</th><th>Best</th><th>Laps</th><th>Pace vs target</th><th>Consistency</th></tr>{prog}</table></div>
 </main></body></html>"""
     try:
@@ -19367,10 +19876,7 @@ class Conversation:
     def _clean_best(self):
         """The best lap that counts: the reference lap (unless it's a provisional off-track one), else this
         session's fastest clean lap; None if there's no clean lap yet."""
-        c = self.coach
-        if c.best_time and not getattr(c, "ref_provisional", False):
-            return c.best_time
-        return min((x["time"] for x in c.history if not x.get("pit") and not x.get("invalid")), default=None)
+        return self.coach.own_best()
 
     def _energy_answer(self, fr):
         if fr.energy is None:
@@ -19451,6 +19957,50 @@ class Conversation:
                                r"\b(?:how do i|how to) (?:survive|get through) (?:turn (?:one|1)|the (?:start|first corner))\b")
     _RE_PEDALS = re.compile(r"\b(?:check|test|calibrate) (?:my |the )?(?:wheel and pedals|pedals and wheel|wheel|pedals?)$|\b(?:pedal|pedals|wheel) (?:check|test)$")
 
+    # real life: laps, corners and consistency of racing drivers in real cars (RealLife). A technique question ("how do the
+    # pros trail brake") isn't one of these: it goes to the AI.
+    _RE_REAL = re.compile(r"\b(?:in )?real[- ]?(?:life|world)\b|\breal (?:lap|laps|lap times?|cars?|race cars?|drivers?|racing drivers?|racers?|pros?|record)\b|"
+                          r"\b(?:the )?(?:pros|professionals|pro drivers?|professional drivers?|racing drivers?)\b")
+    # about something these laps can't answer: for the other commands or the AI
+    _RE_REAL_NOT = re.compile(r"\bpros and cons\b|\b(?:tyres?|tires?|softs?|mediums?|hards?|wets?|pressures?|fuel|gears?|lines?|weather|rain|temps?|"
+                              r"temperatures?|setup|set up|downforce|wing|camber|toe|diff|traction|abs|pit|pits|pitted|pitting|gap|gaps|penalty|strategy|"
+                              r"stint|ai|bots?|cost|money|ahead|behind|position|last lap)\b")
+    _RE_REAL_PEDALS = re.compile(r"\b(?:pedal|pedals|pedal work|footwork)\b|\bhow (?:fast|quick|quickly|soon|long (?=.*\b(?:takes?|between|from)\b))\b.*\b(?:brakes?|throttle|gas)\b")
+    _RE_REAL_LAP = re.compile(r"\b(?:lap (?:time|record)s?|times?|fast|quick|quickest|quicker|fastest|faster|record|pole|pace|compare|compared)\b|\breal(?:[- ]?(?:life|world))? laps?\b")
+    _RE_REAL_CORNER = re.compile(r"\b(?:turn|corner) (?P<n>\w+)\b")
+    _RE_REAL_WHO = re.compile(r"\b(?:how (?:fast|quick) was|(?:what|when) (?:was|did)\b.*\b(?:pole|qualify)|(?:best|pole|quickest|fastest) (?:lap |time )?(?:by|of|from)|"
+                              r"\w+'?s (?:pole|best pole)(?: lap| time)?)\b")
+
+    def _real_cmd(self, t):
+        """Real racing drivers' laps at this track. None: not a question about them."""
+        c, real = self.coach, getattr(self.coach, "real", None)
+        if real is None:
+            return None
+        if self._RE_REAL_NOT.search(t):
+            return None
+        if self._RE_REAL_WHO.search(t) and re.search(r"\b(?:here|pole|real|this track)\b", t) and not re.search(r"\b(?:my|i|me)\b", t):
+            with c.lock:
+                said = real.driver(t)
+            if said:
+                return said
+        if self._RE_REAL_PEDALS.search(t) and (self._RE_REAL.search(t) or re.search(r"\bcompare my (?:pedal|footwork)", t)):
+            with c.lock:
+                return real.pedals()
+        if not self._RE_REAL.search(t) or re.search(r"\bhow (?:do|does|should|would|can) .*\b(?:brake|trail|steer|turn in|shift|warm|save|overtake|pass|defend)\b", t):
+            return None
+        if c.key is None:
+            return "Get on track first, then ask me again."
+        with c.lock:
+            m = self._RE_REAL_CORNER.search(t)
+            n = self._num(m.group("n")) if m else None
+            if n:
+                return real.corner(n - 1)
+            if self._RE_CONSISTENCY.search(t):
+                return real.steady() or "I don't have real-life consistency figures for this class."
+            if self._RE_REAL_LAP.search(t):
+                return real.lap()
+        return None
+
     def _new_driver_cmd(self, t):
         """Wheel check, meanings, spins, aids, force feedback, lessons and first-race help. None: not one of these."""
         c = self.coach
@@ -19525,6 +20075,9 @@ class Conversation:
         new = self._new_driver_cmd(t)
         if new is not None:
             return new
+        real = self._real_cmd(t)
+        if real is not None:
+            return real
         if self._RE_BRIEF_SKIP.search(t):
             b = c.last_setup_briefing or {}
             n = self.voice.cancel([b.get("strategist"), b.get("coach")] + list(getattr(c.crew, "_short_lines", ())))
@@ -19634,9 +20187,10 @@ class Conversation:
                 return "I need three clean laps to judge your consistency."
             best = self._clean_best()
             advice = pace_advice(c.pace_pct(best) if best else None, cons)
+            real = c.real.steady()
             return (f"You're {cons['label']}: your clean laps vary by about {tenths(cons['sd'])}"
                     + (f", not counting {cons['off']} slower lap{'s' if cons['off'] != 1 else ''}" if cons["off"] else "")
-                    + "." + (f" {advice}" if advice else ""))
+                    + "." + (f" {advice}" if advice else "") + (f" {real}" if real else ""))
         if self._RE_PACE.search(t):
             clean = [x["time"] for x in hist if not x.get("pit") and not x.get("invalid")][-5:]
             if not clean:
@@ -21116,6 +21670,40 @@ def sync_library_benchmarks(timeout=8.0, base=None, path=None, log=print):
     return True
 
 
+def sync_library_real(timeout=8.0, base=None, folder=None, log=print):
+    """Fetch the library's real-life laps (references/real/). True if any of them changed here. One file that can't be
+    fetched or used doesn't stop the others."""
+    import urllib.error
+    folder, changed = folder or REAL_DIR, False
+    for name in REAL_FILES:
+        try:
+            raw = _library_get((base or LIBRARY_URL) + "real/" + name, timeout, limit=1_000_000)
+            prob = real_problem(name, json.loads(raw.decode("utf-8")))
+            if prob:
+                log(f"Real-life laps not used ({name}): {prob}")
+                continue
+            path = os.path.join(folder, name)
+            try:
+                with open(path, "rb") as fh:
+                    if fh.read() == raw:
+                        continue
+            except OSError:
+                pass
+            os.makedirs(folder, exist_ok=True)
+            with open(path + ".tmp", "wb") as fh:
+                fh.write(raw)
+            os.replace(path + ".tmp", path)
+            changed = True
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                log(f"Real-life laps not downloaded, will try again ({name}): {e}")
+        except (OSError, ValueError) as e:
+            log(f"Real-life laps not downloaded, will try again ({name}): {e}")
+    if changed:
+        real_laps_changed()
+    return changed
+
+
 def sync_library_tracks(seen, track_dir=None, timeout=8.0, api=None, log=print):
     """Bring the library's starter-lap track shapes (references/tracks/) into TRACK_DIR: new and changed files
     are downloaded, files taken out of the library are removed. Returns the names of the tracks added or updated."""
@@ -21188,7 +21776,7 @@ def sync_library(coach, seen, store_dir=None, timeout=8.0, api=None, log=print):
         try:
             with open(dest, encoding="utf-8") as fh:
                 d = json.load(fh)
-            if d.get("source") == "library":
+            if d.get("source") == "library" and not d.get("imported"):
                 if coach is not None and coach.key == tuple(d.get("key") or ()):
                     continue                    # being driven: leave it for now, the next sync tries again
                 os.remove(dest)
@@ -21207,7 +21795,8 @@ def sync_library(coach, seen, store_dir=None, timeout=8.0, api=None, log=print):
         if os.path.exists(dest):
             try:
                 with open(dest, encoding="utf-8") as fh:
-                    local_src = json.load(fh).get("source") or "own"
+                    local = json.load(fh)
+                    local_src = "imported" if local.get("imported") else local.get("source") or "own"
             except Exception:
                 local_src = "own"           # unreadable: leave it alone
         if local_src not in (None, "library"):
@@ -22757,7 +23346,7 @@ class App:
         t = self.tab_laps
         ttk.Label(t, text="Laps this session", style="SecBg.TLabel").pack(anchor="w", pady=(14, 0))
         self.laps_tv = self._tree(t, [("n", "Lap"), ("time", "Time"), ("gap", "Gap to best")], (80, 160, 160))
-        ttk.Label(t, text="Turn by turn (last lap vs your best)", style="SecBg.TLabel").pack(anchor="w", pady=(4, 0))
+        ttk.Label(t, text="Turn by turn (last lap vs the reference lap)", style="SecBg.TLabel").pack(anchor="w", pady=(4, 0))
         self.turns_tv = self._tree(t, [("turn", "Corner"), ("loss", "Last lap loss"), ("vmin", "Best min speed"),
                                        ("issue", "Latest issue")], (90, 120, 130, 600))
 
@@ -23095,7 +23684,7 @@ class App:
 
     def load_starters(self):
         """Fill the Starter laps table (worked out in the background; redone when tracks or benchmarks change)."""
-        sig = (tuple(sorted(starter_tracks())), id(benchmarks()))
+        sig = (tuple(sorted(starter_tracks())), id(benchmarks()), id(real_laps()))
         if sig == self._starter_sig:
             return
         self._starter_sig = sig
@@ -23150,7 +23739,7 @@ class App:
                     hit = cache[f] = (sig, (key[0], key[1].replace("_", " "), key[2].replace("_", " "),
                                             fmt_time(d.get("best_time") or 0).replace(" ", ":"),
                                             len(d.get("corners", [])),
-                                            "Library" if d.get("source") == "library" else "Yours",
+                                            "Imported" if d.get("imported") else "Library" if d.get("source") == "library" else "Yours",
                                             d.get("saved", "")))
                 seen.add(f)
                 tv.insert("", "end", iid=f, values=hit[1])
@@ -23573,6 +24162,12 @@ class App:
         if os.path.exists(dest) and not messagebox.askyesno("SimCoach", "Replace your existing reference for this "
                                                                         "sim, track and car?"):
             return
+        d.pop("imported", None)
+        if messagebox.askyesno("SimCoach", "Did you drive this lap yourself?\n\nYes: it counts as your own best lap.\n"
+                                           "No: SimCoach coaches you against it, but never calls it yours."):
+            d["source"] = "own"
+        else:
+            d.update(source="library", imported=True)
         try:
             self.coach.import_reference(d, dest)
         except OSError as e:
@@ -23773,7 +24368,7 @@ class App:
         c, live = self.coach, dict(getattr(self, "_live", {}))
         with c.lock:                     # a consistent copy: the telemetry thread updates these
             f = c.last_frame if c.live() else None
-            best_t = c.best_time
+            best_t = c.own_best() if c.ref_source == "library" else c.best_time
             fpl = c.crew.fuel_per_lap() if (f is not None and c.crew) else None
 
         def text(x):  # spoken spellings back to written ones
@@ -23880,7 +24475,7 @@ class App:
             if cached is not None and cached[0] == rev:
                 return cached[1]
             hist = [(h["time"], bool(h.get("invalid")), bool(h.get("pit"))) for h in c.history]
-            best = None if c.ref_provisional else c.best_time
+            best = None if c.ref_provisional else c.own_best() if c.ref_source == "library" else c.best_time
             clean = [t_ for t_, inv, pit in hist if not inv and not pit]
             if best is None and hist:
                 best = min(clean or [t_ for t_, _, _ in hist])
@@ -24017,6 +24612,8 @@ class App:
                         self.log("Benchmark lap times updated from the library.")
                 except Exception as e:
                     file_log(f"Library track sync failed: {type(e).__name__}: {e}")
+                if sync_library_real(log=file_log):
+                    self.log("Real-life lap times updated from the library.")
                 save_config(self.cfg)
                 parts = []
                 if added or updated:
@@ -24769,7 +25366,7 @@ class App:
             return
         tx0, ty0, tx1, ty1 = 18, 150, 362, 232
         self._round_rect(cv, tx0, ty0, tx1, ty1, 10, fill=C["panel"], outline=C["line"])
-        cv.create_text(tx0 + 10, ty0 + 10, text="PEDAL TRACE  ·  dashed = best lap", anchor="w",
+        cv.create_text(tx0 + 10, ty0 + 10, text="PEDAL TRACE  ·  dashed = reference lap", anchor="w",
                        fill=C["mut"], font=self._font(7, True))
         self._ov_trace_box = (tx0 + 8, ty0 + 20, tx1 - 8, ty1 - 8)
         self.ov_lines = {
@@ -25198,7 +25795,7 @@ class App:
             else:
                 s = None
                 with c.lock:
-                    best = None if c.ref_provisional else c.best_time
+                    best = None if c.ref_provisional else c.own_best() if c.ref_source == "library" else c.best_time
                     tb = c.theoretical_best()
             with c.lock:
                 hist_snap = [(h["time"], bool(h.get("invalid")), bool(h.get("pit"))) for h in c.history]

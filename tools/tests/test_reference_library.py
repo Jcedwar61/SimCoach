@@ -80,7 +80,36 @@ check(any("SimCoach library" in m for m in said), "and says so")
 saved = json.load(open(coach._path(), encoding="utf-8"))
 check(saved.get("source") == "library" and not saved.get("provisional"), "kept locally, marked as a library lap")
 coach2, said2 = session()
-check(coach2.ref_source == "library" and any("your best here is" in m for m in said2), "next time it loads from disk")
+check(coach2.ref_source == "library" and any("reference lap from the library" in m for m in said2), "next time it loads from disk")
+check(not any("your best here is" in m or "own best" in m for m in said2), "and somebody else's lap is never called the driver's best")
+check(coach2.own_best() is None and coach2.theoretical_best() is None and coach2.summary()["best_lap_s"] is None
+      and coach2.summary()["library_reference_lap_s"] == 138.2, "no best of their own yet, and the AI is told whose lap it is")
+seg = {ci: dict(m) for ci, m in coach2.best_corner.items()}
+slow = {ci: dict(m, seg=m["seg"] + 0.2) for ci, m in seg.items()}
+coach2.history += [{"time": 141.0, "corners": seg, "fuel": 0, "pit": False, "invalid": False},
+                   {"time": 140.5, "corners": slow, "fuel": 0, "pit": False, "invalid": False}]
+check(coach2.own_best() == 140.5 and coach2.ref_words() == "the reference lap", "the best clean lap of the session is theirs")
+check(abs(coach2.theoretical_best() - (140.5 - 0.2 * len(seg))) < 1e-6, "their theoretical best comes from their own corners")
+# earlier sessions: only clean ones count, and theoretical never comes out slower than the best
+with open(coach2._sessions_path(), "w", encoding="utf-8") as fh:
+    json.dump([{"date": "a", "best": 130.0, "laps": 1, "clean": False}, {"date": "b", "best": 131.0, "laps": 1, "pace_pct": None},
+               {"date": "c", "best": 139.0, "laps": 5, "pace_pct": 101.0, "consistency_pct": 0.5}], fh)
+coach2._past_best = None
+check(coach2.own_best() == 139.0, "an off-track lap from an earlier session is never their best")
+coach2.history = [dict(h, time=h["time"] + 9) for h in coach2.history]
+check(coach2.theoretical_best() is None, "no theoretical best slower than their real one")
+os.remove(coach2._sessions_path())
+coach2.drill = None
+import inspect
+check("your best" not in inspect.getsource(sc.Coach._end_drill).replace('replace("your best"', ""), "the end of a drill names the right lap")
+# a lap a friend gave them as a file
+friend = dict(saved, source="library", imported=True)
+with open(coach._path(), "w", encoding="utf-8") as fh:
+    json.dump(friend, fh)
+coach4, said4 = session()
+check(coach4.own_best() is None and any("reference lap you imported" in m for m in said4), "an imported lap isn't theirs either")
+sc.sync_library(None, {}, STORE, log=lambda m: None)
+check(json.load(open(coach._path(), encoding="utf-8")).get("imported"), "and the library doesn't replace it")
 os.remove(coach._path())
 coach3, said3 = session({"shared_refs": False})
 check(coach3.ref_source == "starter", "library switched off: starter lap only")
