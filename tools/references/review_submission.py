@@ -182,7 +182,7 @@ def inbox_messages():
 
 def collect():
     """Add the good laps waiting in the drop-off. Returns the names added."""
-    best = {}
+    good = {}
     for lid, data in sc.unpack_laps(inbox_messages()):
         try:
             d = json.loads(data.decode("utf-8"))
@@ -194,27 +194,32 @@ def collect():
             name, prob = "?", f"{type(e).__name__}"
         if prob:
             print(f"drop-off {lid[:12]}: {prob}")
-        elif name not in best or d["best_time"] < best[name][1]["best_time"]:
-            best[name] = (lid, d)
-    if not best:
+        else:
+            good.setdefault(name, []).append((lid, d))
+    if not good:
         return []
     base = call("GET", f"/repos/{REPO}").get("default_branch") or "main"
     added = []
-    for name, (lid, d) in list(best.items())[:INBOX_LOOKUPS]:
+    for name, laps in list(good.items())[:INBOX_LOOKUPS]:
         if len(added) >= INBOX_ADDS:
             break
-        path, tag = f"references/{name}", f"drop-off {lid[:12]}"
+        path, before = f"references/{name}", None
         meta, current = library_lap(path, base)
-        prob = sc.inbox_lap_problem(d, name, current)
-        if prob:
-            print(f"{tag}: {name}: {prob}")
-            continue
-        if any(tag in c["commit"]["message"] for c in call("GET", f"/repos/{REPO}/commits?path={path}&per_page=30")):
-            print(f"{tag}: {name}: was in the library before and was taken out or replaced")
-            continue
-        write_lap(path, base, d, meta, f"Library lap: {name[:-5]} {clock(d)} (shared without an account, {tag})")
-        print(f"{tag}: {name}: added, {clock(d)}")
-        added.append(name)
+        for lid, d in sorted(laps, key=lambda x: x[1]["best_time"]):           # the quickest that may go in
+            tag = f"drop-off {lid[:12]}"
+            prob = sc.inbox_lap_problem(d, name, current)
+            if prob:
+                print(f"{tag}: {name}: {prob}")
+                break                                # so are the slower ones
+            if before is None:
+                before = [c["commit"]["message"] for c in call("GET", f"/repos/{REPO}/commits?path={path}&per_page=100")]
+            if any(tag in m for m in before):
+                print(f"{tag}: {name}: was in the library before and was taken out or replaced")
+                continue
+            write_lap(path, base, d, meta, f"Library lap: {name[:-5]} {clock(d)} (shared without an account, {tag})")
+            print(f"{tag}: {name}: added, {clock(d)}")
+            added.append(name)
+            break
     return added
 
 

@@ -2,6 +2,54 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.39
+
+**The race overlays, redrawn** (simulated data on a drawn background):
+
+![All three overlays on the race screen](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay.png)
+
+| ![Pedals and telemetry overlay](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-pedals.png) | ![Radar overlay, a car alongside on the left and then on the right](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-radar.png) | ![Tyre overlay](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-tyres.png) |
+|---|---|---|
+| **Pedals and telemetry** | **Radar** | **Tyres** |
+
+- **Pedals and telemetry:** smooth traces with a soft fill, larger numbers and cleaner panels. A new bar under the delta
+  grows to the right in green while you're gaining and to the left in red while you're losing. The bracket beside each
+  pedal gauge shows how much your reference lap uses at that point.
+- **Three sizes:** right-click the pedals overlay for small, medium or large, as the radar and the tyres already had.
+
+  ![The three overlays in small, medium and large](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-sizes.png)
+
+- **Radar:** smooth rings and cars you can recognise as cars. The warning for a car alongside is now a red arc on the ring,
+  on the side the car is on.
+- **Tyres:** one tile for each tyre, coloured by temperature, with the pressure underneath in white.
+
+**Bugs fixed after going through the whole app again:**
+
+- **Fuel and pit calls:** laps behind the safety car and the formation lap no longer spoil the fuel and pace figures. No
+  "box this lap" on the last lap, or when you're already in the pit lane. When energy runs out before fuel, the pit window
+  goes by the energy. With rain on the way, the crew tells you to wait instead of stopping you in the dry.
+- **Tyre pressures from the setup sheet:** a change for one tyre now goes to that tyre. "Drop the right front 0.3 psi" used to
+  change both fronts, and a list of four pressures could end up as one. SimCoach only changes a pressure when the row is
+  clear. A row with a condition ("if it overheats", "after 10 laps"), or one it can't place, is left as a note for you.
+- **iRacing:** ticking another row on the sheet no longer sends the pressure or fuel request a second time.
+- **Setup fuel:** "62 L (incl. 1.5 laps reserve)" now sets 62 litres.
+- **Corners:** a slow first lap could merge several corners into one. SimCoach maps them again from your first proper lap,
+  and repairs maps already saved that way.
+- **Tyre and brake heat:** warnings now come in a race that follows a long practice.
+- **rFactor 2 and Le Mans Ultimate:** your position on the lap is now updated between the game's own updates, so the BRAKE
+  tone and your braking points land where you brake.
+- **Spotter:** a car in the pit lane is no longer called as alongside.
+- **Voice:** when the internet drops, the Windows voice takes over within seconds, and at once after that. One failed line no
+  longer switches every line to it.
+- **Talking to it:** "don't apply the setup", "I can't load the setup" and "no more coaching" now do what you meant. So do
+  "is this the last lap?" and "how much fuel did I use last lap?".
+- **AI answers:** when an account is out of credit, or a free limit is used up, SimCoach says which it is, and tries your
+  other provider if you have one.
+- **Sharing:** automatic sharing without an account waits longer each time the drop-off says it's busy. Laps from flat-out
+  ovals are accepted.
+
+**Known limits:** the overlays and fixes were tested with simulated data and simulated races, not in the games themselves.
+
 ## What's new in 6.38
 
 - **Share best laps without a GitHub account:** *Share selected*, *Share all new* and automatic sharing now work

@@ -248,8 +248,9 @@ def run():
         app.toggle_overlays()
         check(all(app._ov_is_open(k) for k in ("main", "radar", "tyres")), "and puts all three on")
         rad, ty = app.radar, app.tyres
-        check(all(o.cv.cget("bg") == app.OV_KEY and not any(o.cv.itemcget(i, "fill") in (sc.C["bg"], sc.C["panel"]) for i in o.cv.find_all())
-                  for o in (rad, ty)), "radar and tyres are see-through: no panel behind them")
+        check(all(o.cv.cget("bg") == app.OV_KEY and not any(o.cv.type(i) == "rectangle" and "handle" not in o.cv.gettags(i)
+                                                                       for i in o.cv.find_all()) for o in (rad, ty))
+              and next(p for k, p in rad.pics.items() if k[0] == "rings").transparency_get(20, 40), "radar and tyres are see-through: no panel behind them")
         co = app.coach
 
         def show(n, game="ACC", **k):
@@ -272,15 +273,16 @@ def run():
         cv = app.ov_cv
         check(shown(rad.glow["right"], rad.cv) and not shown(rad.glow["left"], rad.cv)
               and sum(shown(i, rad.cv) for i in rad.cars) == 2, "radar: two cars, one on the right")
-        check(any(shown(i) for i in app.ov_aid["abs"]["segs"]) and not any(shown(i) for i in app.ov_aid["tc"]["segs"])
+        amber = sum(app.ov_trace.img.get(x, y) == (251, 191, 36) for x in range(app.ov_trace.w) for y in range(app.ov_trace.h))
+        check(app.ov_trace.drawn.get("abs", 0) > 10 and amber > 20 and "tc" not in app.ov_trace.drawn
               and app.ov_aid["abs"]["state"] == "on" and app.ov_aid["tc"]["state"] == "off", "ABS drawn on the brake line, TC off")
-        check(cv.itemcget(app.ov_steer["val"], "text") == "81°  L" and shown(app.ov_steer["line"]), "steering trace with degrees")
+        check(cv.itemcget(app.ov_steer["val"], "text") == "81°  L" and app.ov_steer["pic"].drawn["steer"] > 20, "steering trace with degrees")
         T = [(ty.cv.itemcget(q["temp"], "text"), ty.cv.itemcget(q["psi"], "text")) for q in ty.cells]
         check(T == [("90°", "27.0"), ("80°", "27.1"), ("40°", "26.0"), ("120°", "28.0")], f"tyre grid ({T})")
         time.sleep(0.3)
         show(8, "EA WRC")
         check(app.ov_aid["abs"]["state"] == "none", "ABS unknown for this sim")
-        check("EA WRC doesn't share" in ty.cv.itemcget("msg", "text") and not shown(ty.cells[0]["edge"], ty.cv)
+        check("EA WRC doesn't share" in ty.cv.itemcget("msg", "text") and not shown(ty.cells[0]["tile"], ty.cv)
               and "rally" in rad.cv.itemcget("msg", "text").lower(), "says what this sim doesn't share")
         for o in (rad, ty):
             o.said = (o.said[0], time.monotonic() - 11)
@@ -313,6 +315,20 @@ def run():
         app._ov_place()
         show(3, abs_on=True, steer_deg=90.0)
         check(app.ov_aid["abs"]["state"] == "on" and app.ov_cv.itemcget(app.ov_steer["val"], "text") == "90°  R", "ABS and steering live")
+        # the main overlay in every size: nothing sticks out, and no picture is missing
+        for size, wide in (("small", 515), ("large", 818), ("medium", 606)):
+            app._ov_resize(size)
+            show(3, abs_on=True, steer_deg=90.0)
+            box = app.ov_cv.bbox("all")
+            check(app.overlay_win.winfo_width() == wide == app.ov_size[0] and box[0] >= -1 and box[1] >= -1 and box[2] <= wide + 1
+                  and box[3] <= app.ov_size[1] + 1, f"pedals & telemetry, {size} ({box}, {app.ov_size})")
+        app._ov_set_text(delta="-0.50")
+        gain = app.ov_cv.coords(app.ov_bar["item"])
+        app._ov_set_text(delta="+3.00")
+        lose = app.ov_cv.coords(app.ov_bar["item"])
+        app._ov_set_text(delta="--.--")
+        check(gain[0] == lose[2] == 190 and gain[2] == 276 and lose[0] == 18 and not shown(app.ov_bar["item"], app.ov_cv)
+              and app.ov_cv.itemcget(app.ov_delta, "text") == "—", f"the delta bar: right when gaining, left when losing, never past its end ({gain}, {lose})")
         # the radar window: placed, sized and closed on its own
         ov_at = (o_.winfo_x(), o_.winfo_y())
         check(rad.win.winfo_width() == rad.size[0] and app.cfg.get("radar_pos") is None, "the radar opens in its own window")
@@ -375,6 +391,10 @@ def run():
         ty.resize("large")
         show(8, tyre_temps=[90, 80, 40, 120])
         check(ty.win.winfo_width() == ty.size[0] and ty.cv.itemcget(ty.cells[0]["temp"], "text") == "90°", "big tyres")
+        show(4, tyre_temps=[108] * 4, tyre_marks=[(60.0, 110.0)] * 4)
+        was = ty.cells[0]["sig"]
+        show(4, tyre_temps=[108] * 4, tyre_marks=[(80.0, 130.0)] * 4)
+        check(ty.cells[0]["sig"] != was, "another compound's own hot and cold marks: the tyres change colour at once")
         app.post(ov_cmd="radar")
         pump(0.2)
         check(rad.win is not None and [rad.win.winfo_x(), rad.win.winfo_y()] == app.cfg["radar_pos"], "and it comes back where it was")
@@ -495,6 +515,31 @@ def run():
         app.auto_share_best()
         pump(0.5)
         check(sent == [LAPNAME], "and doesn't send the same lap twice")
+        cfg["github_token"] = cfg["github_login"] = ""
+        dropped.clear()
+        cfg["shared_laps"] = {}
+        app._gh_label()
+        app.auto_share_best()
+        pump(0.5)
+        check(not cfg["auto_share"] and not app.auto_share_var.get() and not dropped,
+              "signed out: automatic sharing stops instead of going on another way")
+        app._sharing = True
+        app.share_best([LAPNAME])
+        check("Still sending" in app.best_lbl.cget("text"), "a share while another is running says so")
+        app._sharing = False
+        tried = []
+
+        def full(name, data, **k):
+            tried.append(name)
+            raise sc.GitHubError("too many laps sent for now: try again later", 429)
+        real_drop, sc.drop_off_lap = sc.drop_off_lap, full
+        cfg["auto_share"] = cfg["auto_share_open"] = True
+        app.auto_share_best()
+        wait_for(lambda: tried and not app._sharing, 5)
+        app.auto_share_best()
+        pump(0.5)
+        check(tried == [LAPNAME] and not app._sharing, "the drop-off is full for today: not tried again every ten minutes")
+        app._share_wait, sc.drop_off_lap = 0.0, real_drop
         cfg["auto_share"] = False
         # Phone screen button: the dialog shows the address and a QR code, and can switch it off and on
         app.phone_screen_dialog()

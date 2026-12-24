@@ -41,6 +41,6 @@ for said, want in (("Box this lap and put the fuel map on four please.", True),
                    ("Radio check, radio check, do you read me?", True),
                    ("Switch the coach to apex", True),
                    ("Where am I losing time in sector two?", False)):
-    hit = any(rx.search(said.lower()) for rx in (conv._RE_PIT, conv._RE_RADIO, conv._RE_PERSONA_SWITCH))
+    hit = any(rx.search(said.lower()) for rx in (conv._RE_PIT, conv._RE_RADIO, conv._RE_PERSONA_TO))
     check(hit is want, f"command regexes see {said!r} as {want}")
 done()
