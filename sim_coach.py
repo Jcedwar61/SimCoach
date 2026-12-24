@@ -71,7 +71,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.35"
+APP_VERSION = "6.36"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -149,6 +149,12 @@ DEFAULT_CONFIG = {
     "github_login": "",
     "github_client_id": "",
     "simple_view": True,
+    "new_driver": False,                  # plain words, one tip at a time, lessons, help with a first race (see Rookie)
+    "lesson": 0,                          # how many of the LESSONS are done
+    "races_finished": 0,
+    "hard_warned": [],                    # "sim|track|car" the new-driver warning was given for
+    "aid_last": "",
+    "spin_explainer": True,
 }
 RALLY_GAMES = {"EA WRC", "DiRT Rally 2.0", "AC Rally"}
 NO_REFUEL_GAMES = {"F1 25"}
@@ -407,6 +413,10 @@ def _sane_config(cfg):
     cfg["speech_rate"] = max(-50, min(100, int(round(float(cfg.get("speech_rate", 8))))))
     if cfg.get("talk_level") not in (0, 1, 2):
         cfg["talk_level"] = 1
+    for k in ("lesson", "races_finished"):
+        cfg[k] = max(0, min(100000, int(cfg.get(k) or 0)))
+    if isinstance(cfg.get("hard_warned"), list):
+        cfg["hard_warned"] = [x for x in cfg["hard_warned"] if isinstance(x, str)]
     if cfg.get("brake_callouts") not in ("focus", "all", "off"):
         cfg["brake_callouts"] = "focus"
     if cfg.get("crew_updates") not in ("every", "every2", "important"):
@@ -724,6 +734,9 @@ class Frame:
     pit_open: Optional[bool] = None        # is the pit lane open to this car? None: the sim doesn't say
     brake_temps: Optional[list] = None     # brake disc temperatures, °C (LF RF LR RR)
     brake_hot: Optional[list] = None       # the sim's own "too hot" mark for each brake, °C, when it gives one
+    ffb: Optional[float] = None            # force feedback the game asks of the wheel, 1.0 = the most it's told to give
+    tc_level: Optional[int] = None         # traction control setting, 0 = off
+    abs_level: Optional[int] = None        # ABS setting, 0 = off
 
 
 class Reader:
@@ -929,6 +942,12 @@ class ACReader(Reader):
                    in_pit, tyres_out > 2, fuel, spline if 500 < spline < 40000 else None,
                    temps if any(t > 1 for t in temps) else None, float(max_rpm),
                    wheel_kmh, press if any(x > 5 for x in press) else None)
+        if game in ("AC", "ACC"):
+            fr.ffb = _f(p, 308)                          # SPageFilePhysics.finalFF
+        if game == "ACC":                                # SPageFileGraphic TC and ABS (the settings, 0 = off)
+            tc, ab = _i(g, 1268), _i(g, 1280)
+            if 0 <= tc <= 12 and 0 <= ab <= 12:
+                fr.tc_level, fr.abs_level = tc, ab
         # SPageFilePhysics.brakeTemp[4] at 348, °C. AC Rally writes this page's temperatures in kelvin (its tyre
         # cores read about 315), so there the brakes are converted too, and only while the tyres show kelvin.
         if game != "AC Rally":
@@ -2888,14 +2907,14 @@ class RF2Reader(_RF2Family):
     CAP_BLOCKS = (("telemetry", "t", None), ("scoring", "s", None))
 
     def __init__(self):
-        self.t = self.s = None
+        self.t = self.s = self.ff = None
         self._cl_lap, self._cl_ok = None, False
 
     def close(self):
-        for blk in (self.t, self.s):
+        for blk in (self.t, self.s, self.ff):
             if blk:
                 blk.close()
-        self.t = self.s = None
+        self.t = self.s = self.ff = None
         self._cl_lap, self._cl_ok = None, False
 
     def connected(self):
@@ -2908,6 +2927,7 @@ class RF2Reader(_RF2Family):
             s = SharedMem.open("$rFactor2SMMP_Scoring$")
             if t and s:
                 self.t, self.s = t, s
+                self.ff = SharedMem.open("$rFactor2SMMP_ForceFeedback$")    # not there when the plugin has it off
             else:
                 if t:
                     t.close()
@@ -2931,6 +2951,10 @@ class RF2Reader(_RF2Family):
             self._torn = torn + 1
             return None
         fr = self._read(s, t)
+        if fr is not None and self.ff is not None:
+            ff = _d(self.ff[0:16], 8)                    # version numbers, then mForceValue (double)
+            if ff:                                       # exactly 0: the plugin isn't writing it
+                fr.ffb = ff
         if v0 is not None and self._versions(s, t) != v0 and torn < 3:
             self._torn = torn + 1
             return None
@@ -3293,7 +3317,7 @@ class IRacingReader(Reader):
             "FuelLevel", "PlayerCarPosition", "PlayerCarIdx", "SessionNum", "SessionState", "SessionFlags",
             "SessionTimeRemain", "WaterTemp", "OilTemp", "CarIdxPosition", "CarIdxF2Time", "IsOnTrack",
             "CarLeftRight", "dpLFTireColdPress", "dpRFTireColdPress", "dpLRTireColdPress", "dpRRTireColdPress",
-            "PitsOpen")
+            "PitsOpen", "SteeringWheelPctTorque")
     SIDES = {0: (False, False), 1: (False, False), 2: (True, False), 3: (False, True), 4: (True, True),
              5: (True, False), 6: (False, True)}     # CarLeftRight: off, clear, left, right, both, two left, two right
 
@@ -3402,6 +3426,8 @@ class IRacingReader(Reader):
             if b is not None and fr.gap_behind:
                 fr.car_behind = {"name": names.get(b, {}).get("name", ""), "position": fr.position + 1,
                                  "car": names.get(b, {}).get("car", ""), "gap_s": fr.gap_behind}
+        ff = g("SteeringWheelPctTorque")
+        fr.ffb = float(ff) if isinstance(ff, float) else None
         lr = g("CarLeftRight")
         if isinstance(lr, int) and not isinstance(lr, bool):
             fr.side_cars = self.SIDES.get(lr)          # iRacing's own spotter: no car positions needed
@@ -5265,6 +5291,7 @@ class Controls:
         self.devices = []
         self.ok = False
         self._capture = None
+        self._watch_axes, self._axes = False, {}
         self._lock = threading.Lock()
         threading.Thread(target=self._run, daemon=True, name="wheel-buttons").start()
 
@@ -5284,6 +5311,14 @@ class Controls:
         """Call cb(binding_dict or None) with the next button pressed on any device."""
         with self._lock:
             self._capture = (cb, time.monotonic() + timeout)
+
+    def watch_axes(self, on):
+        """Keep axes() up to date while the wheel and pedal check runs."""
+        self._axes, self._watch_axes = {}, bool(on)
+
+    def axes(self):
+        """{(device, axis number): -1..1} for every wheel, pedal set and controller; {} when there are none."""
+        return self._axes
 
     def bind(self, action, binding):
         with _CFG_LOCK:
@@ -5346,6 +5381,9 @@ class Controls:
                     if pygame.joystick.get_count() != len(self.devices):
                         self._scan(pygame)
                         prev, base = {}, None
+                if self._watch_axes:
+                    self._axes = {(f"{name}#{n}", k): float(j.get_axis(k)) for n, (j, name, _g, _i) in enumerate(self.devices)
+                                  for k in range(j.get_numaxes())}
                 with self._lock:
                     cap = self._capture
                 if cap is not None:
@@ -8152,6 +8190,10 @@ def _sane_frame(f, laps=0):
         v = getattr(f, name, None)
         if v is not None and not 1.0 < v < 250.0:
             setattr(f, name, None)
+    for name, hi in (("ffb", 1e3), ("tc_level", 100), ("abs_level", 100)):
+        v = getattr(f, name, None)
+        if v is not None and not (_sane_num(v) and (-hi if name == "ffb" else 0) <= v < hi):
+            setattr(f, name, None)
     for name in ("energy", "energy_lap"):
         v = getattr(f, name, None)
         if v is not None and not 0.0 <= v <= 1.1:
@@ -8482,6 +8524,1258 @@ def brake_heat_html(coach):
     return out + f" (last {fd['laps']} clean laps)</p>"
 
 
+# --- for new drivers: the wheel and pedal check, plain words, lessons, spins, aids, force feedback, first race -------
+# Everything here works offline.
+class PedalCheck:
+    """The guided wheel and pedal test, on the wheel's own axis values (-1..1) before any game touches them.
+
+    feed(t, axes, talking) is called many times a second with {axis id: value}; `prompt` is what the driver should
+    do now, and once `done` is set `results` holds [(what, good, text)]. It finds out by itself which axis is which:
+    the one that moves when it asks for the brake is the brake. A pedal's rest is read after it has been let go,
+    because some drivers report 0 for a pedal nobody has touched yet."""
+
+    STEPS = (("rest", "Take your feet off the pedals, and your hands off the wheel."),
+             ("brake", "Now press the brake as hard as you would in an emergency, and hold it."),
+             ("brake_off", "Let go of the brake."),
+             ("throttle", "Press the throttle all the way down, and hold it."),
+             ("throttle_off", "Let go of the throttle."),
+             ("left", "Turn the wheel a quarter turn to the left, and hold it there."),
+             ("center", "Now straighten the wheel."))
+    FULL, REST, OVERLAP, JITTER, WAIT_S = 0.95, 0.03, 0.05, 0.02, 12.0
+
+    def __init__(self):
+        self.i, self.done, self.results = 0, False, []
+        self.data = {}                   # step -> {axis: [lowest, highest, settled value, settled spread]}
+        self.axis = {}                   # "brake" / "throttle" / "wheel" -> axis id
+        self.game_max = {"brake": None, "throttle": None}    # what the game made of each pedal, when one is running
+        self.game = None
+        self.base = {}                   # axis -> where it was with nobody touching it
+        self.nag = None                  # a request to say again, or say differently, within a step
+        self._begin()
+
+    @property
+    def step(self):
+        return self.STEPS[self.i][0]
+
+    @property
+    def prompt(self):
+        return self.STEPS[self.i][1]
+
+    def _begin(self):
+        self.t0 = self.t_moved = self.t_off = self.t_push = None
+        self.recent = deque()
+        self.lo, self.hi = {}, {}
+
+    def _settled(self, ax):
+        """(median, spread) of an axis over the last 0.8 s."""
+        v = sorted(a[ax] for _t, a in self.recent if ax in a)
+        return (v[len(v) // 2], v[-1] - v[0]) if v else (0.0, 0.0)
+
+    def _drifting(self, ax):
+        """Is the axis still on its way somewhere (a pedal coming up slowly), rather than jumping about?"""
+        v = [a[ax] for _t, a in self.recent if ax in a]
+        n = len(v) // 3
+        return n > 0 and abs(sorted(v[-n:])[n // 2] - sorted(v[:n])[n // 2]) > 0.02
+
+    def feed(self, t, axes, talking=False, game=None):
+        if self.done or not axes:
+            return
+        self.recent.append((t, dict(axes)))
+        while t - self.recent[0][0] > 0.8:
+            self.recent.popleft()
+        awake = {ax[0] for ax, v in axes.items() if v != 0.0 or ax in self.base}
+        for ax, v in axes.items():
+            if ax not in self.base:      # a device with every axis at exactly 0 hasn't sent anything yet
+                if ax[0] not in awake:
+                    continue
+                self.base[ax] = v
+            self.lo[ax] = min(self.lo.get(ax, v), v)
+            self.hi[ax] = max(self.hi.get(ax, v), v)
+        if self.t0 is None:
+            if talking:                  # the clock starts when the request has been spoken
+                if self.step == "rest":
+                    return
+            else:
+                self.t0 = t
+        s = self.step
+        if game is not None and s in ("brake", "throttle"):
+            self.game = game[2]
+            self.game_max[s] = max(self.game_max[s] or 0.0, game[0] if s == "brake" else game[1])
+        waited = t - self.t0 if self.t0 is not None else 0.0
+        if s == "rest":
+            if waited >= 2.0:
+                self.base.update({ax: self._settled(ax)[0] for ax in self.base})
+                self._next()
+        elif s in ("brake", "throttle", "left"):
+            ax, far = self._moved(s)
+            need = 0.06 if s == "left" else 0.3
+            if ax is None or far < need:
+                if waited >= self.WAIT_S:
+                    self._next(skip=True)
+                return
+            if self.t_moved is None:
+                self.t_moved = t
+            held = t - self.t_moved
+            steady = self._settled(ax)[1] < 0.04
+            if (held >= 1.5 and steady and waited >= 0.5) or held >= 5.0:
+                span = 1.0 if abs(self.base[ax]) < 0.1 else 2.0
+                if s != "left" and far < self.FULL * span:       # not all the way: ask once more before judging it
+                    if self.t_push is None:
+                        self.t_push = t
+                        self.nag = "Harder, if you can. All the way down."
+                    if t - self.t_push < 4.0:
+                        return
+                self.axis["wheel" if s == "left" else s] = ax
+                self._next()
+        else:                            # let go: until it stops moving
+            what = {"brake_off": "brake", "throttle_off": "throttle", "center": "wheel"}[s]
+            ax = self.axis.get(what)
+            if ax is None:
+                return self._next()
+            still = self._settled(ax)[1] < 0.03
+            base = self.base.get(ax, 0.0)
+            pressed = self.data[{"brake_off": "brake", "throttle_off": "throttle", "center": "left"}[s]][ax]
+            far = max(abs(pressed[0] - base), abs(pressed[1] - base), 1e-6)
+            at = self._settled(ax)[0]            # back near where it started, or well away from where it was held
+            left_go = abs(at - base) < 0.5 * far or abs(at - pressed[2]) >= 0.5 * far
+            if not left_go:
+                self.t_off = None
+                if waited >= 6.0 and self.nag is None:
+                    self.nag = self.prompt
+            elif self.t_off is None or self._drifting(ax):
+                self.t_off = t
+            if ((waited >= 1.5 and still and left_go) or waited >= 18.0
+                    or (self.t_off is not None and t - self.t_off >= 3.0 and waited >= 4.0)):
+                self._next()
+
+    def _moved(self, s):
+        """The axis that has moved furthest from its rest, and how far. The wheel can't be one of the pedals, and the
+        brake being let go late isn't the throttle being pressed (with combined pedals the throttle goes the other way)."""
+        brake = self.axis.get("brake")
+        pedals = {brake, self.axis.get("throttle")} if s == "left" else ()
+        best, far = None, 0.0
+        for ax in self.lo:
+            if ax in pedals:
+                continue
+            b = self.base[ax]
+            down, up = b - self.lo[ax], self.hi[ax] - b
+            if s == "throttle" and ax == brake:
+                was = self.data["brake"][ax]
+                d = down if was[1] - b > b - was[0] else up
+            else:
+                d = max(down, up)
+            if d > far + 1e-9:
+                best, far = ax, d
+        return best, far
+
+    def _next(self, skip=False):
+        self.data[self.step] = {ax: (self.lo[ax], self.hi[ax]) + self._settled(ax) for ax in self.lo}
+        s = self.step
+        self.i += 1
+        if skip and s in ("brake", "throttle"):
+            self.i += 1                  # nothing moved, so there is nothing to let go of
+        self.nag = None
+        if self.i >= len(self.STEPS) or (skip and s == "left"):
+            self.i = len(self.STEPS) - 1
+            self.done = True
+            self.results = self._judge()
+        self._begin()
+
+    def _travel(self, pedal):
+        """How a pedal maps onto its axis: (value at rest, value fully pressed, how far it was pressed 0..1,
+        how far it still is pressed once let go 0..1). None when the pedal never moved."""
+        ax = self.axis.get(pedal)
+        off = self.data.get(pedal + "_off", {}).get(ax)
+        if ax is None or off is None:
+            return None
+        lo, hi = self.data[pedal][ax][:2]
+        base, rest = self.base[ax], off[2]
+        far = lo if abs(lo - base) > abs(hi - base) else hi
+        way = 1.0 if far > base else -1.0
+        # a pedal uses the whole axis (-1 to 1) or, on some wheels, half of it (0 to 1)
+        zero = 0.0 if abs(rest) < 0.1 or (abs(base) < 0.02 and rest * way > 0) else -way
+        span = way - zero
+        return zero, way, (far - zero) / span, (rest - zero) / span
+
+    def _judge(self):
+        out = []
+        tr = {p: self._travel(p) for p in ("brake", "throttle")}
+        shared = self.axis.get("brake") is not None and self.axis.get("brake") == self.axis.get("throttle")
+        for p in ("brake", "throttle"):
+            if tr[p] is None:
+                out.append((p, False, f"I never saw the {p} move. Check that the pedals are plugged in, then run this again."))
+                continue
+            _z, _w, got, left = tr[p]
+            pc = max(0, min(100, int(round(got * 100))))
+            if got < self.FULL:
+                out.append((p, False, f"Your {p} only reached {pc} percent. If that was as hard as you can press, recalibrate "
+                                      f"it in your wheel's software" + (", or lower its brake force setting," if p == "brake" else "")
+                                      + " so that your hardest press gives 100."))
+            elif self.game_max[p] is not None and 0.2 < self.game_max[p] < 0.9:
+                out.append((p, False, f"Your {p} is fine, but {self.game or 'the game'} only sees {int(round(self.game_max[p] * 100))} "
+                                      f"percent of it. Recalibrate the pedals in the game's own controls menu."))
+            else:
+                out.append((p, True, f"The {p} reaches {pc} percent."))
+            if left > self.REST and not shared:
+                out.append((p, False, f"Your {p} doesn't go back to zero: it still reads {max(1, int(round(left * 100)))} percent "
+                                      "with your foot off. Recalibrate with your feet off the pedals, or add a small dead "
+                                      "zone at the start of the pedal."))
+            noise = self.data[p + "_off"][self.axis[p]][3] / 2.0
+            if noise > self.JITTER and not shared:
+                out.append((p, False, f"The {p} signal is jumping about while nothing touches it. Unplug it and plug it "
+                                      "straight into the PC, not through a hub. If it still jumps, the sensor needs cleaning."))
+        if shared:
+            out.append(("overlap", False, "Your brake and throttle are sharing one signal, so the game can't see both at once. "
+                                          "Turn off combined pedals in your wheel's software."))
+        elif tr["brake"] and tr["throttle"]:
+            for p, o in (("brake", "throttle"), ("throttle", "brake")):
+                zero, way, _g, left = tr[o]
+                got = self.data[p].get(self.axis[o])
+                # exactly 0 on a pedal that rests elsewhere: no word from it yet
+                far = max(((v - zero) / (way - zero) for v in (got or ())[:2] if v != 0.0), default=0.0)
+                if far - max(0.0, left) > self.OVERLAP:
+                    out.append(("overlap", False, f"The {o} moved while you pressed the {p}. Check your foot isn't touching both. If "
+                                                  "it isn't, the pedals need recalibrating."))
+                    break
+        ax = self.axis.get("wheel")
+        if ax is None:
+            out.append(("wheel", False, "I never saw the wheel turn. Check that it's switched on and plugged in."))
+        else:
+            base = self.base[ax]
+            lo, hi = self.data["left"][ax][:2]
+            if abs(hi - base) > abs(lo - base):
+                out.append(("wheel", False, "Turning left reads as right. If the car also turns the wrong way in the game, switch on "
+                                            "invert for the steering in the game's controls."))
+            else:
+                mid = self.data.get("center", {}).get(ax, (0, 0, base, 0))[2]
+                if abs(mid) > 0.1:
+                    out.append(("wheel", False, "The wheel isn't centred. Hold it straight and recalibrate it in the wheel's software."))
+                else:
+                    out.append(("wheel", True, "The wheel turns the right way."))
+        return out
+
+    def faults(self):
+        return [t for _w, good, t in self.results if not good]
+
+    def summary(self, everything=False):
+        """The outcome as it's spoken; everything: all the faults, when there's no window to read the rest in."""
+        bad = self.faults()
+        if not bad:
+            return "All good. Your brake and throttle reach full and go back to zero, and the wheel turns the right way."
+        told = bad if everything else bad[:2]
+        left = len(bad) - len(told)
+        more = f" There {'is' if left == 1 else 'are'} {left} more on your screen." if left else ""
+        return f"I found {len(bad)} thing{'s' if len(bad) != 1 else ''} to fix. " + " ".join(told) + more
+
+
+class PedalCheckRun:
+    """Runs a PedalCheck in the background: speaks each request, samples the wheel, and speaks the outcome.
+    The window and the radio command both use it; only one runs at a time."""
+    _LOCK = threading.Lock()
+    _NOW = None
+
+    def __init__(self, controls, voice, coach=None, log=print, by_radio=False):
+        self.controls, self.voice, self.coach, self.log, self.by_radio = controls, voice, coach, log, by_radio
+        self.check = PedalCheck()
+        self.stop = threading.Event()
+        self.text, self.finished, self.found = "Looking for your wheel…", False, True
+
+    @classmethod
+    def start(cls, controls, voice, coach=None, log=print, by_radio=False):
+        """The run (a new one, or the one already going)."""
+        with cls._LOCK:
+            if cls._NOW is not None and not cls._NOW.finished and not cls._NOW.stop.is_set():
+                return cls._NOW
+            run = cls._NOW = cls(controls, voice, coach, log, by_radio)
+        threading.Thread(target=run._work, daemon=True, name="pedal-check").start()
+        return run
+
+    def _say(self, text):
+        self.text = text
+        self.voice.say(text, time.monotonic(), "answer")
+
+    def _game(self):
+        c = self.coach
+        f = c.last_frame if c is not None and c.live() else None
+        return (f.brake, f.throttle, f.game) if f is not None else None
+
+    def _work(self):
+        try:
+            self.controls.watch_axes(True)
+            end = time.monotonic() + 4.0
+            while not self.controls.axes() and time.monotonic() < end and not self.stop.is_set():
+                time.sleep(0.05)
+            if not self.controls.axes():
+                self.found = False
+                if not self.stop.is_set():
+                    self._say("I can't find a wheel. Plug it in, switch it on, then run the check again.")
+                return
+            chk, said, lost, spoken_by = self.check, None, None, 0.0
+            while not chk.done and not self.stop.is_set():
+                if chk.step != said:
+                    said = chk.step
+                    self._say(chk.prompt)
+                    spoken_by = time.monotonic() + Voice.duration(chk.prompt) + 5.0     # or no sound at all
+                    nagged = None
+                elif chk.nag and chk.nag != nagged:
+                    nagged = chk.nag
+                    self._say(nagged)
+                now = time.monotonic()
+                axes = self.controls.axes()
+                if axes:
+                    lost = None
+                elif lost is None:
+                    lost = now
+                elif now - lost > 5.0:           # unplugged half way through
+                    self.found = False
+                    self._say("I lost the wheel. Check its cable, then run the check again.")
+                    return
+                chk.feed(now, axes, talking=now < spoken_by and not self.voice.idle(now), game=self._game())
+                time.sleep(0.01)
+            if chk.done and not self.stop.is_set():
+                self._say(chk.summary(everything=self.by_radio))
+        except Exception as e:
+            self.found = False
+            self.text = "The check stopped because of an error. See the log."
+            self.log(f"Wheel and pedal check: {type(e).__name__}: {e}")
+        finally:
+            with self._LOCK:
+                if PedalCheckRun._NOW is self:   # not when a new check has already taken over
+                    self.controls.watch_axes(False)
+                self.finished = True
+
+
+# What a term on the radio means, in one sentence: (what it's called, how it's said, meaning). The first ones are
+# looked for first when the driver asks "what does that mean?" about a call with several of them in it.
+GLOSSARY = [(name, re.compile(rf"\b(?:{pat})\b", re.IGNORECASE), text) for name, pat, text in (
+    ("trail braking", r"trail(?:ed|ing)?[- ]brak(?:e|es|ing)|trail (?:it |the brakes? )?in|trail the brakes?|trail(?:ing)?",
+     "Trail braking means letting the brake off slowly while you start to turn, instead of all at once."),
+    ("threshold braking", r"threshold brak(?:e|ing)", "Threshold braking means braking as hard as you can without the wheels locking."),
+    ("peak brake pressure", r"(?:peak|initial) (?:brake )?pressure|brake pressure",
+     "Brake pressure is how hard you press the brake; the peak is the hardest moment, which should come right at the start."),
+    ("brake bias", r"brake (?:bias|balance)", "Brake bias is how the braking is shared between the front and rear wheels."),
+    ("bleeding off the brake", r"bleed(?:ing)? (?:it |the brakes? |pressure )?off(?: the brakes?)?", "Bleeding off means letting the brake up gradually."),
+    ("braking point", r"brak(?:e|ing) (?:points?|markers?|zones?)|markers?",
+     "Your braking point is the place where you press the brake for a corner; pick something you can see, like a board, and use it every lap."),
+    ("lock-up", r"lock(?:ed|ing|s)?[- ]?ups?|locked|locking", "A lock-up is when you brake so hard that a wheel stops turning and slides, so the car won't steer or slow down well."),
+    ("understeer", r"understeer(?:ing|s)?", "Understeer means the front tyres are sliding, so the car goes wider than you steer; slow down a little more before the corner."),
+    ("oversteer", r"oversteer(?:ing|s)?", "Oversteer means the rear tyres are sliding, so the back of the car tries to come round."),
+    ("opposite lock", r"opposite lock|counter[- ]?steer(?:ing)?", "Opposite lock means steering into a slide: if the back goes right, you steer right."),
+    ("rotation", r"rotat(?:e|es|ion|ing)", "Rotation is how willingly the car turns in; to rotate the car is to get its nose pointing into the corner."),
+    ("the apex", r"(?:late |early )?apex(?:es)?", "The apex is the point where you're closest to the inside of the corner."),
+    ("the racing line", r"racing line", "The racing line is the quickest path round the track: start wide, touch the inside, and let the car run out wide again."),
+    ("turn-in", r"turn[- ]in", "Turn-in is the moment you start turning the wheel for a corner."),
+    ("lift and coast", r"lift and coast", "Lift and coast means coming off the throttle early before you brake, to save fuel."),
+    ("coasting", r"coast(?:ed|ing|s)?", "Coasting means you're on neither pedal, which wastes time; go from the brake to the throttle."),
+    ("lifting off", r"lift(?:ed|ing)?(?: off)?", "Lifting off means taking your foot off the throttle."),
+    ("wheelspin", r"wheel ?spins?", "Wheelspin is when you give so much throttle that the driven wheels spin instead of pushing the car."),
+    ("pedal overlap", r"(?:pedal )?overlap(?:ped|ping)?|pedal separation", "Overlap means you were pressing the brake and the throttle at the same time."),
+    ("short shifting", r"short[- ]shift(?:ing|ed)?", "Short shifting means changing up before the engine reaches its best revs."),
+    ("the limiter", r"(?:rev )?limiter", "The limiter stops the engine revving any higher; if you hit it, change up sooner."),
+    ("unwinding the wheel", r"unwind(?:ing)?(?: the wheel)?", "Unwinding the wheel means straightening it as you come out of the corner."),
+    ("carrying speed", r"carry(?:ing)? (?:more |the )?(?:speed|\d+)", "Carrying speed means going through the corner faster instead of slowing down so much."),
+    ("weight transfer", r"weight transfer", "Weight transfer is the car's weight moving forward when you brake, back when you accelerate, and sideways when you turn."),
+    ("the traction circle", r"traction circle", "The traction circle is the idea that a tyre has one lot of grip to share between turning, braking and accelerating."),
+    ("traction control", r"traction control|t\.? ?c\.?", "Traction control cuts the engine's power when the driven wheels start to spin."),
+    ("ABS", r"a\.? ?b\.? ?s\.?|anti[- ]?lock(?: brakes?)?", "ABS stops the wheels locking when you brake hard, so you can press the pedal fully and still steer."),
+    ("force feedback", r"force feedback|f\.? ?f\.? ?b\.?", "Force feedback is the push you feel through the wheel, which tells you how much grip the front tyres have."),
+    ("clipping", r"clip(?:ping|s|ped)", "Clipping means the wheel is already pushing as hard as it can, so you stop feeling the details."),
+    ("dead zone", r"dead ?zones?", "A dead zone is a bit of movement at the start of a pedal that the game ignores."),
+    ("the virtual safety car", r"virtual safety car|v\.?s\.?c\.?", "Virtual safety car means everyone slows to a set speed and nobody may overtake."),
+    ("the safety car", r"safety car", "The safety car comes out after an accident; line up behind it and don't overtake."),
+    ("full course yellow", r"full[- ]course yellow|f\.?c\.?y\.?", "Full course yellow means the whole track is under caution: slow down, and don't overtake."),
+    ("the delta", r"(?:split )?deltas?", "The delta is how far ahead or behind your best lap you are right now."),
+    ("tenths", r"tenths?", "A tenth is a tenth of a second; racing drivers count lap time in tenths."),
+    ("a sector", r"sectors?|splits?", "A sector is one part of the lap; most tracks are timed in three of them."),
+    ("theoretical best", r"(?:theoretical|optimal) (?:best|lap)", "Your theoretical best is the lap you'd do if you put all your best corners into one lap."),
+    ("a purple lap", r"purple(?: lap| sector)?", "Purple means the best so far."),
+    ("a personal best", r"personal best|p\.? ?b\.?", "A personal best is the quickest lap you've done here."),
+    ("a baseline lap", r"baseline(?: lap)?|reference(?: lap)?|starter lap", "The reference is the lap I compare you with, normally your own best one."),
+    ("the undercut", r"undercut", "An undercut is stopping for tyres before the car ahead, so your fresh tyres get you past while it's still on old ones."),
+    ("the overcut", r"overcut", "An overcut is staying out longer than the car ahead, to gain time while it's in the pits."),
+    ("boxing", r"box(?:ing|ed)?(?: this lap)?", "Box means come into the pits."),
+    ("the pit window", r"pit window", "The pit window is the group of laps when it makes sense to stop."),
+    ("a stint", r"stints?", "A stint is the laps you drive between two pit stops."),
+    ("an out lap", r"out[- ]?laps?", "An out lap is the lap you leave the pits on; the tyres are still cold, so take it easy."),
+    ("an in lap", r"in[- ]laps?", "An in lap is the lap you finish by driving into the pits."),
+    ("a drive-through", r"drive[- ]?through", "A drive-through is a penalty: you drive through the pit lane at the speed limit, without stopping."),
+    ("a stop-go", r"stop[- ](?:and[- ])?go", "A stop-go is a penalty: you stop in your pit box for a set time, then go again."),
+    ("track limits", r"track limits?", "Track limits are the edges of the track; go over them with all four wheels and the lap usually doesn't count."),
+    ("an invalid lap", r"invalid(?:ated)?(?: lap)?", "An invalid lap doesn't count, normally because the car left the track."),
+    ("a setup", r"(?:race |car )?set[- ]?ups?", "A setup is all the adjustments on the car, like tyre pressures and wings; leave it alone until your laps are alike."),
+    ("the kerb", r"kerbs?|curbs?", "The kerbs are the painted strips at the edge of the track; the flat ones are fine to use, the tall ones can throw the car."),
+    ("dirty air", r"dirty air", "Dirty air is the rough air behind another car, which takes away some of your grip."),
+    ("the slipstream", r"slip ?stream(?:ing)?|draft(?:ing)?|the tow", "The slipstream is the hole in the air behind another car, which makes you faster on a straight."),
+    ("tyre degradation", r"(?:tyre |tire )?(?:degradation|deg)|tyre wear|tire wear", "Tyre wear means the tyres slowly lose grip as you use them."),
+    ("tyre pressure", r"(?:tyre |tire |cold |hot )?pressures?|p\.? ?s\.? ?i\.?", "Tyre pressure is how much air is in the tyre; it goes up as the tyre warms, and there's a best range for grip."),
+    ("downforce", r"down ?force|rear wing|front wing|aero", "Downforce is air pushing the car onto the track, which gives more grip in fast corners but makes the car slower on straights."),
+    ("the anti-roll bar", r"anti[- ]?roll bars?|roll bars?", "An anti-roll bar limits how much the car leans in corners."),
+    ("ride height", r"ride height", "Ride height is how far the car sits off the ground."),
+    ("camber", r"camber", "Camber is how much the wheels lean in at the top, which helps grip in corners."),
+    ("the differential", r"diff(?:erential)?", "The differential shares the engine's power between the two driven wheels."),
+    ("DRS", r"d\.? ?r\.? ?s\.?", "DRS opens a flap in the rear wing to make the car faster on a straight, when you're close to the car ahead."),
+    ("ERS", r"e\.? ?r\.? ?s\.?", "ERS is a battery that saves energy when you brake and gives extra power when you want it."),
+    ("virtual energy", r"virtual energy", "Virtual energy is a limit on how much energy the car may use between stops, so it works like a second fuel tank."),
+    ("multi-class", r"multi[- ]?class", "Multi-class means faster and slower kinds of car race on the track together."),
+    ("consistency", r"consisten(?:cy|t)", "Consistency means doing nearly the same lap time every lap, which matters more than one fast lap."),
+    ("the formation lap", r"formation lap", "The formation lap is a slow lap behind the leader before the race starts, to warm the tyres."),
+    ("a rolling start", r"rolling start", "In a rolling start the cars are already moving when the race begins."),
+    ("the grid", r"(?:starting )?grid", "The grid is where the cars line up for the start."),
+    ("a yellow flag", r"yellow(?: flags?)?", "A yellow flag means there's trouble just ahead: slow down, be ready to avoid something, and don't overtake."),
+    ("a blue flag", r"blue(?: flags?)?", "A blue flag means a faster car is about to lap you: keep to your normal line and let it past."),
+    ("a green flag", r"green(?: flags?)?", "A green flag means the track is clear and you can race."),
+    ("a red flag", r"red flags?", "A red flag means the session has been stopped: slow right down and go back to the pits."),
+    ("a white flag", r"white flags?", "A white flag means a slow car ahead in most racing, and the last lap in American racing."),
+    ("a black flag", r"black flags?", "A black flag means you've been called into the pits, usually for a penalty, or thrown out."),
+    ("the chequered flag", r"che(?:quer|cker)ed(?: flags?)?", "The chequered flag means the race is over once you cross the line."),
+)]
+# Terms with a value of their own: "what's the brake bias" asks for this car's, "what's brake bias" what it means.
+_LIVE_TERMS = {"brake bias", "a personal best", "the delta", "a baseline lap", "a setup", "ride height", "the differential",
+               "traction control", "ABS", "tyre pressure", "tyre degradation", "the pit window", "consistency", "a sector",
+               "theoretical best", "a purple lap", "a stint", "camber", "the anti-roll bar", "downforce", "virtual energy", "ERS",
+               "DRS", "force feedback", "braking point", "tenths", "the grid", "track limits", "peak brake pressure",
+               "a yellow flag", "a blue flag", "a green flag", "a red flag", "a white flag", "a black flag", "the safety car"}
+FLAGS_EXPLAINED = ("Yellow: trouble ahead, slow down and don't overtake. Blue: a faster car is lapping you, keep your line and let "
+                   "it past. Green: all clear. Chequered: the race is over.")
+
+
+def explain_term(said, live=False):
+    """The meaning of a term the driver names ("trail braking", "a blue flag"), or None if it isn't just a term.
+    live: also None when it's a question about this car or lap ("the brake bias", "my personal best")."""
+    if live and re.match(r"(?:the|my|our|this|that|these|those)\b", (said or "").strip().lower()):
+        s = re.sub(r"^\w+\s+", "", said.strip().lower().rstrip(".!?"))
+        if re.search(r"\bflags?$", s) or any(n in _LIVE_TERMS and (p.fullmatch(s) or p.fullmatch(re.sub(r"s$", "", s)))
+                                             for n, p, _t in GLOSSARY):
+            return None
+    s = re.sub(r"^(?:a|an|the|by|when you say|you mean by)\s+", "", (said or "").strip().lower().rstrip(".!?"))
+    if not s:
+        return None
+    if re.fullmatch(r"(?:all )?(?:the )?(?:different )?flags?(?: colou?rs)?", s):
+        return FLAGS_EXPLAINED
+    for _name, pat, text in GLOSSARY:
+        if pat.fullmatch(s) or pat.fullmatch(re.sub(r"s$", "", s)):
+            return text
+    return None
+
+
+def explain_line(line, skip=()):
+    """(name, meaning) of the first term in something the coach said, leaving out the names in `skip`; or None."""
+    for name, pat, text in GLOSSARY:
+        if name not in skip and pat.search(line or ""):
+            return name, text
+    return None
+
+
+# The coach's tips in everyday words, for new-driver mode. Matched on the start of the tip.
+_PLAIN_TIPS = tuple((re.compile(p, re.IGNORECASE), t) for p, t in (
+    (r"build brake pressure|you locked the", "Squeeze the brake instead of stamping on it. The wheels stopped turning there."),
+    (r"unwind the wheel as|wheelspin on exit", "Press the throttle gently as you straighten the wheel."),
+    (r"clean pedal separation|you overlapped", "Take your foot right off the brake before you touch the throttle."),
+    (r"hit the brake harder|initial brake pressure", "Press the brake hard straight away, then ease it off."),
+    (r"trail the brake to|you released the brake too early", "Let the brake up slowly as you turn, not all at once."),
+    (r"light hands|car was unsettled", "Hold the wheel steady on the way out, and be gentle with the throttle."),
+    (r"push the braking point|you braked \d+ metres early", "You can brake a little later here."),
+    (r"brake \d+ metres earlier|you went in too deep", "Brake a little earlier, so you're slow enough before you turn."),
+    (r"carry \d+ more|apex speed \d+", "You can go through here a little faster. Let the brake off sooner."),
+    (r"rotate early|full throttle \d+", "Get back on the throttle a little sooner, but gently."),
+    (r"blend brake release|you coasted", "Don't wait between the pedals. When you come off the brake, start to press the throttle."),
+    (r"brake on the last beep", "Brake on the last beep: hard, and in a straight line."),
+    (r"hit your braking marker", "Brake hard and in a straight line, at the same place every lap."),
+    (r"one thing at a time", "Brake in the same place every lap, then aim for the inside of the corner."),
+))
+
+
+def plain_tip(tip):
+    """A coaching tip in everyday words (unchanged when there's no plainer version)."""
+    for pat, text in _PLAIN_TIPS:
+        if pat.match(tip or ""):
+            return text
+    return tip
+
+
+# A gentle car and track to start with in each sim. The names are ones the sims come with; when a driver hasn't got
+# one, anything slow with a roof does the same job.
+FIRST_DRIVES = {
+    "AC": ("the Abarth 500", "Magione"),
+    "ACC": ("the BMW M4 GT3", "Misano"),
+    "AC EVO": ("the Mazda MX-5", "Laguna Seca"),
+    "iRacing": ("the Mazda MX-5 Cup", "Lime Rock Park"),
+    "LMU": ("the Mercedes-AMG LMGT3", "Bahrain"),
+    "AMS2": ("the Ginetta G40", "Interlagos"),
+    "RaceRoom": ("the Aquila CR1", "Portimão"),
+}
+_FIRST_DRIVE_OTHER = {
+    "F1 25": "Formula 1 cars are hard to start with, so turn traction control to full, leave A B S on, and use a short, "
+             "simple track like Austria.",
+    "rFactor 2": "Pick a slow car with a roof, not a single-seater, and a short, wide track.",
+    "DiRT Rally 2.0": "Start with the Lancia Fulvia on a short, dry stage. It's slow and front-wheel drive, so it's hard to spin.",
+    "EA WRC": "Start with the slowest front-wheel-drive class on a short, dry stage. Front-wheel drive is hard to spin.",
+    "AC Rally": "Start with the slowest front-wheel-drive car you have, on a short, dry stage.",
+}
+
+
+def first_drive(game):
+    """Where a new driver should start in this sim, in a sentence or two."""
+    if game in FIRST_DRIVES:
+        car, track = FIRST_DRIVES[game]
+        aids = " Leave traction control and A B S switched on." if game in ("ACC", "LMU", "AMS2") else ""
+        return (f"Start with {car} at {track}. If you haven't got those, pick a slow car with a roof and a short track.{aids}")
+    return _FIRST_DRIVE_OTHER.get(game) or \
+        "Start with a slow car with a roof, not a single-seater, on a short, wide track."
+
+
+def hard_start(game, track, car):
+    """Why this is a hard car or track to learn in, or None."""
+    if game in RALLY_GAMES:
+        return None
+    why = []
+    n = _plain_name(track)
+    if "nordschleife" in n or re.search(r"nurburgring.*(24 ?h|long|combined)", n):
+        why.append("the Nordschleife is more than twenty kilometres of narrow, blind corners")
+    if game != "F1 25":                          # nothing slower to choose from there
+        cls, c = car_class(game, car), _plain_name(car)
+        single = (cls == "formula" and not re.search(r" (?:f4|skip)|formula ?(?:4|ford|vee|trainer|abarth|inter|1600|rookie)|vee|"
+                                                     r"trainer|junior", " " + c)) or re.search(
+            r"exos|lotus (?:25|49|72|79|98)|formula hybrid|ferrari (?:312t|f2004|f138|sf\d)|formula (?:v10|v12|ultimate|retro)", c)
+        if cls == "f1":
+            why.append("a Formula 1 car reacts faster than anyone can on their first day")
+        elif single:
+            why.append("a fast single-seater reacts quicker than most people can on their first day")
+        elif cls == "proto":
+            why.append("a prototype is very fast and only grips well at high speed")
+    return " and ".join(why) or None
+
+
+LESSONS = (
+    ("a clean lap", "Drive one whole lap without leaving the track. Go as slowly as you like.", ""),
+    ("braking in a straight line", "Do your hard braking before you turn the wheel, while the car is still going straight.",
+     "Brake in a straight line."),
+    ("finishing your braking before you turn", "Have your foot off the brake by the time the wheel is properly turned.",
+     "Finish braking before you turn."),
+    ("squeezing the throttle", "When you leave a corner, press the throttle down smoothly, over about a second, and don't lift again.",
+     "Squeeze the throttle on gently."),
+    ("three laps alike", "Drive three clean laps in a row within one second of each other.", ""),
+)
+LESSON_MIN_CORNERS = 2
+
+
+def _steer_scale(steer, speed):
+    """How far the wheel gets turned on this lap (its 97th percentile), so any sim's steering units can be used."""
+    v = sorted(abs(s) for s, k in zip(steer, speed) if s == s and k > 30)
+    return v[int(0.97 * (len(v) - 1))] if len(v) > 50 else 0.0
+
+
+def _brake_zones(lap):
+    """[(first bin, last bin, hardest press)] of the real braking in a lap: over 70 km/h, and at least 15 km/h lost."""
+    brk, spd, out, k = lap["brk"], lap["speed"], [], 0
+    while k < BINS:
+        if brk[k] >= 0.15 and spd[k] >= 70:
+            a = b = k
+            while b + 1 < BINS and any(brk[j] >= 0.10 for j in range(b + 1, min(BINS, b + 4))):
+                b += 1
+            peak = max(brk[a:b + 1])
+            if peak >= 0.3 and spd[a] - min(spd[a:b + 1]) >= 15:
+                out.append((a, b, peak))
+            k = b + 1
+        else:
+            k += 1
+    return out
+
+
+def lesson_check(step, lap):
+    """One lap against lesson 1, 2 or 3 of LESSONS (counted from 0): (corners done right, corners judged, the bin of
+    the worst one). None when the lap doesn't show it (no steering from the sim, too few corners)."""
+    steer, spd = lap.get("steer"), lap["speed"]
+    if step in (1, 2):
+        scale = _steer_scale(steer, spd) if steer else 0.0
+        if scale < 1e-3:
+            return None
+        good, worst, n = 0, None, 0
+        for a, b, peak in _brake_zones(lap):
+            if step == 1:
+                hard = [k for k in range(a, b + 1) if lap["brk"][k] >= 0.7 * peak]
+                turned = sorted(abs(steer[k]) for k in hard)[len(hard) // 2] / scale
+                ok_, bad = turned <= 0.35, turned
+            else:
+                end = min(BINS - 1, b + int(0.03 * BINS))
+                at = next((k for k in range(a, end + 1) if abs(steer[k]) >= 0.6 * scale), None)
+                if at is None:
+                    continue                     # not a corner that needs much steering: nothing to judge
+                bad = lap["brk"][at]
+                ok_ = bad <= 0.15
+            n += 1
+            good += ok_
+            if not ok_ and (worst is None or bad > worst[0]):
+                worst = (bad, a)
+        return (good, n, worst[1] if worst else None) if n >= LESSON_MIN_CORNERS else None
+    if step == 3:
+        thr, t, spin = lap["thr"], lap["t"], lap.get("spin") or [0] * BINS
+        good, worst, n, k = 0, None, 0, 0
+        scale = _steer_scale(steer, spd) if steer else 0.0
+        while k < BINS:
+            if thr[k] >= 0.2:
+                k += 1
+                continue
+            off = k
+            while k < BINS and thr[k] < 0.2:     # off the throttle: find where it comes back on
+                k += 1
+            a = k
+            if a < BINS and (t[a] - t[off] < 0.6 or not any(lap["brk"][j] > 0.1 or (scale and abs(steer[j]) > 0.25 * scale)
+                                                            for j in range(off, a))):
+                continue                         # a gear change, or a lift on a straight: not a corner's exit
+            while k < BINS and thr[k] < 0.85 and t[k] - t[a] < 8.0:
+                k += 1
+            if k >= BINS or a == 0:
+                break
+            if thr[k] < 0.85 or min(spd[max(0, a - int(0.05 * BINS)):a + 1]) < 5:
+                continue
+            up = max(thr[a:k + 1])
+            took = t[k] - t[a - 1]
+            lifted = False
+            hi = 0.0
+            for j in range(a, BINS):
+                if t[j] - t[k] > 1.0 or lap["brk"][j] > 0.1:
+                    break
+                hi = max(hi, thr[j])
+                if hi - thr[j] > 0.3:            # a gear change comes straight back
+                    e = next((x for x in range(j, BINS) if t[x] - t[j] >= 0.6), BINS - 1)
+                    if max(lap["brk"][j:e + 1]) > 0.1 or max(thr[j:e + 1]) < hi - 0.2:
+                        lifted = True
+                        break
+            n += 1
+            bad = (1.0 if any(spin[a:min(BINS, k + 5)]) else 0.0) + (0.7 if lifted else 0.0) + max(0.0, 0.35 - took)
+            ok_ = up >= 0.85 and took >= 0.35 and not lifted and not any(spin[a:min(BINS, k + 5)])
+            good += ok_
+            if not ok_ and (worst is None or bad > worst[0]):
+                worst = (bad, a)
+        return (good, n, worst[1] if worst else None) if n >= LESSON_MIN_CORNERS else None
+    return None
+
+
+class FfbMeter:
+    """Is the force feedback too strong (the wheel sits at its limit, so detail is lost) or too weak? Reads the share
+    of the wheel's strength the game asks for (Frame.ffb, 1.0 = the most the wheel is told to give)."""
+    MIN_N = 30 * LOOP_HZ                 # half a minute of driving
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.n = 0
+        self.h = [0] * 81                # 0..4 in steps of 0.05
+
+    def add(self, f):
+        v = f.ffb
+        if v is None or v != v or f.in_pit or f.speed < 40:
+            return
+        self.h[min(80, int(abs(v) * 20 + 1e-6))] += 1
+        self.n += 1
+        if self.n >= 8 * self.MIN_N:             # what you changed a few minutes ago matters more than what was before it
+            self.h = [x // 2 for x in self.h]
+            self.n = sum(self.h)
+
+    def _pct(self, q):
+        c = 0
+        for k, x in enumerate(self.h):
+            c += x
+            if c >= q * self.n:
+                return (k + 1) / 20
+        return 4.0
+
+    def reading(self):
+        """None without enough driving, else (verdict, share of the time at the limit, how much lower to set it in %)."""
+        if self.n < self.MIN_N:
+            return None
+        clip, p98 = sum(self.h[20:]) / self.n, self._pct(0.98)
+        if p98 >= 3.0:
+            return "unknown", clip, 0            # not a share of the wheel's strength after all
+        if self._pct(0.999) <= 0.05:
+            return "none", 0.0, 0
+        if clip > 0.05:
+            return "strong", clip, max(10, min(50, int(round((1 - 1 / max(1.0, p98)) * 20)) * 5))
+        if p98 < 0.35:
+            return "weak", clip, 0
+        return "good", clip, 0
+
+
+_FFB_BY_FEEL = ("Check it by feel instead: in a long, fast corner the wheel should get heavier as you turn more. If it goes "
+                "heavy and then feels the same however much you turn, turn the strength down ten percent.")
+
+
+class Rookie:
+    """What the coach does for a driver who's new to this (cfg "new_driver"): plain calls, one tip at a time, the five
+    lessons, and help with a first race. Also the things every driver can ask for or gets: why the car spun, the
+    force feedback check and when to turn the driving aids down. Owned by the Coach and called under its lock."""
+    RACES = 3                            # the first-race help is given for this many races
+
+    def __init__(self, coach):
+        self.c, self.cfg = coach, coach.cfg
+        self.flags_taught = set()
+        self.reset()
+
+    @property
+    def on(self):
+        return bool(self.cfg.get("new_driver"))
+
+    def reset(self):
+        """A new car or track."""
+        self.buf, self.pend, self.quiet_until, self.armed = deque(), None, -1.0, True
+        self.smax, self.driven = 0.0, 0.0        # the most the wheel's been turned at speed / metres driven at speed
+        self.prev = None                         # (time, pct, lap clock, speed) of the last frame
+        self._lap = None
+        self.last_spin = None
+        self.spins = 0
+        self.ffb = FfbMeter()
+        self.ffb_told = False
+        self.streak = []                 # clean lap times in a row
+        self.aid = None                  # the aid last suggested: {"aid", "from", "laps", "spins", "ok"}
+        self.next_aid_at = 5
+        self.race_told = self.hard_told = False
+        self.praise = 0
+        self.spun = self.lap_spun = False        # on the lap being driven / on the one that just ended
+
+    def _save(self, asked=False):
+        f = self.c.last_frame                    # the demo changes nothing by itself
+        if asked or f is None or f.game != "TEST":
+            save_config_async(self.cfg)
+
+    # --- every frame ---------------------------------------------------------------------------------------------
+    def frame(self, f, now):
+        if self.c.lap is not self._lap:          # a new lap: a spin belongs to the one it happened on
+            self._lap, self.spun = self.c.lap, False
+        self.ffb.add(f)
+        if f.game not in RALLY_GAMES:
+            self._watch(f, now)
+        a = self.aid
+        if a and not a["ok"] and a["from"] is not None:
+            lvl = f.tc_level if a["aid"] == "tc" else f.abs_level
+            if lvl is not None and lvl < a["from"]:
+                a["ok"], a["laps"], a["spins"] = True, 0, 0
+        if not self.on:
+            return
+        if not self.hard_told:
+            self.hard_told = True
+            self._warn_hard(f, now)
+        if f.session == "race" and f.game not in RALLY_GAMES:
+            if not self.race_told and f.laps_done == 0 and not f.race_over and f.speed < 100:
+                self.race_told = True
+                if self.cfg.get("races_finished", 0) < self.RACES:
+                    self.c.say(self.race_tips(), now, force=True)
+        else:
+            self.race_told = False
+
+    def _warn_hard(self, f, now):
+        why = hard_start(f.game, f.track, f.car) if f.game != "TEST" else None
+        if not why:
+            return
+        key = f"{f.game}|{f.track}|{f.car}"
+        seen = self.cfg.get("hard_warned") or []
+        if key in seen:
+            return
+        self.cfg["hard_warned"] = (seen + [key])[-60:]
+        self._save()
+        self.c.say(f"Just so you know, this is a hard place to start: {why}. For something easier: {first_drive(f.game)}",
+                   now, force=True)
+
+    @staticmethod
+    def race_tips():
+        return ("Your aim in a first race is to finish. Start from the back if you can, there's less to hit you there. "
+                "At turn one brake earlier than in practice, leave room beside you, and don't try to pass anyone. "
+                "If someone faster comes up behind, keep to your normal line and let them go round you.")
+
+    def flag_meaning(self, flag):
+        """The meaning of a flag, the first time it's shown to a new driver; else ''."""
+        if not self.on or flag in self.flags_taught:
+            return ""
+        self.flags_taught.add(flag)
+        return {"yellow": " It means something has happened just ahead, so slow down and look for it.",
+                "fcy": " It means the whole track is under caution.",
+                "vsc": " It means everyone has to slow down by the same amount.",
+                "sc": " Line up behind the car ahead and stay there until it's green.",
+                "blue": " It means you're about to be lapped. Keep to your normal line, don't swerve out of the way."}.get(flag, "")
+
+    # --- spins and crashes ---------------------------------------------------------------------------------------
+    def _watch(self, f, now):
+        """Keep the last seconds of driving; a car that comes to a stop on the track, or loses a lot of speed in an
+        instant, has spun or hit something."""
+        B = self.buf
+        if self.prev is not None:
+            t0, p0, c0, v0 = self.prev
+            dt, L = now - t0, f.track_len or 4000.0
+            moved = ((f.pct - p0 + 0.5) % 1.0 - 0.5) * L
+            if not 0 <= dt <= 1.0 or f.restart or moved < -8.0 or moved > 15.0 + 2.5 * max(v0, f.speed) / 3.6 * dt or (
+                    f.cur_time < c0 - 0.05 and not (p0 > 0.9 and f.pct < 0.1)):
+                B.clear()                        # paused, rewound, reset or put back in the pits: not a spin
+                self.pend = None
+            elif f.speed > 40:
+                self.driven += f.speed / 3.6 * dt
+        self.prev = (now, f.pct, f.cur_time, f.speed)
+        if f.in_pit or f.race_over or self.c.race_finished:
+            B.clear()
+            self.pend = None
+            return
+        if f.speed > 40 and abs(f.steer) > self.smax:
+            self.smax = abs(f.steer)
+        near = bool(f.side_cars and any(f.side_cars))
+        if not near and f.others and f.pos is not None:
+            near = any(math.hypot(o[0] - f.pos[0], o[2] - f.pos[2]) < 6.0 for o in f.others)
+        B.append((now, f.speed, f.throttle, f.brake, f.steer, f.wheel_kmh, bool(f.off_track), f.pct, near))
+        while now - B[0][0] > 7.0:
+            B.popleft()
+        if self.pend is not None:
+            if now - self.pend[0] >= 1.0:
+                _t, kind, snap, clock = self.pend
+                self.pend = None
+                if f.cur_time != clock or not clock:     # the lap clock stood still: the game is paused
+                    self._explain(kind, snap, f, now)
+                else:
+                    self.armed = True
+            return
+        if not self.armed:
+            if f.speed > 60:                     # going again
+                self.armed = True
+            return
+        if now < self.quiet_until:
+            return
+        hit = False
+        for x in reversed(B):
+            if now - x[0] > 0.2:
+                break
+            if x[1] - f.speed > 55:
+                hit = True
+                break
+        if hit or (f.speed < 12 and max(x[1] for x in B) > 60):
+            self.pend, self.armed = (now, "hit" if hit else "stop", list(B), f.cur_time), False
+            self.quiet_until = now + 10.0
+
+    def _explain(self, kind, B, f, now):
+        pre = max(x[1] for x in B if B[-1][0] - x[0] <= 0.3)
+        going = f.speed > (0.6 * pre if kind == "hit" else 25.0)         # one bad frame, or a queue at a corner
+        # how far the wheel turns is only known once a few corners have been driven
+        got = None if going else self.spin_cause(kind, B, self.smax if self.driven > 1500 else 0.0)
+        if got is None:                          # just stopped, or parked
+            self.quiet_until, self.armed = -1.0, going or self.armed
+            return
+        (what, text), at = got
+        ci = self._corner_at(at)
+        self.last_spin = {"what": what, "text": text, "ci": ci, "lap": self.c.lap_no + 1}
+        self.spins += 1
+        self.spun = True
+        self.streak = []
+        if self.aid:
+            self.aid["spins"] += 1
+        if not self.cfg.get("spin_explainer", True):
+            return
+        hold = "Hold the brake until the track is clear. " if self.on and (f.cars or 0) > 1 and f.speed < 5 else ""
+        self.c.say(hold + text, now, force=True)
+
+    def _corner_at(self, pct):
+        b = int(pct * BINS)
+        for ci, c in enumerate(self.c.corners):
+            if _corner_window(c)[0] <= b <= _corner_window(c)[1]:
+                return ci
+        return None
+
+    @staticmethod
+    def _slid(B, t0, t1, turned):
+        """Did the car really slide between two times? Its rear wheels turned at another speed than the car moved,
+        or, without wheel speeds, it lost speed fast with nobody braking. Steering alone could be a chicane."""
+        X = [x for x in B if t0 <= x[0] <= t1]
+        out = 0.0
+        for a, x in zip(X, X[1:]):
+            w, v = x[5], x[1]
+            if w and v > 25 and min(abs(w[2] - v), abs(w[3] - v)) > 0.15 * v and (x[3] < 0.3 or abs(x[4]) > 0.5 * turned):
+                out += x[0] - a[0]
+        if out >= 0.12:
+            return True
+        if any(x[5] for x in X):
+            return False
+        for k, a in enumerate(X):
+            b = next((k2 for k2 in range(k, len(X)) if X[k2][0] - a[0] >= 0.4), None)
+            if b is None:
+                break
+            if a[1] < 150 and X[b][1] > 15 and a[1] - X[b][1] > 15 * (X[b][0] - a[0]) and max(x[3] for x in X[max(0, k - 3):b + 1]) < 0.1:
+                return True
+        return False
+
+    @staticmethod
+    def spin_cause(kind, B, smax):
+        """((cause, what to say), where on the lap) from the seconds before a stop or an impact, or None when nothing says
+        the car was out of control. Only causes the pedals, wheel and wheel speeds really show are named."""
+        if len(B) < 10:
+            return None
+        turned = 0.25 * smax if smax > 0 else math.inf
+        end = B[-1][0]
+        # the first time the wheel was thrown from one side to the other, at speed: catching a slide
+        catch = None
+        for k, x in enumerate(B):
+            if x[1] < 40 or abs(x[4]) < turned or end - x[0] > 5.5:      # longer ago: a chicane, then a normal stop
+                continue
+            for y in B[k + 1:]:
+                if y[0] - x[0] > 0.6:
+                    break
+                if y[4] * x[4] < 0 and abs(y[4]) >= turned:
+                    if Rookie._slid(B, x[0] - 1.0, x[0] + 1.5, turned):
+                        catch = x[0]
+                    break
+            if catch is not None:
+                break
+        fast = max(range(len(B)), key=lambda k: (B[k][1] > 60, k))      # the last moment at speed
+        off = next((x[0] for x in B if x[6] and x[0] >= B[fast][0] - 4.0), None)
+        if kind == "stop" and off is not None:   # pulled over onto the grass and parked: slow, and gently
+            at_off = next(x for x in B if x[0] == off)
+            if at_off[1] < 60 or at_off[1] - B[-1][1] < 25 * (end - off):
+                off = None
+        if kind == "stop" and catch is None and off is None:
+            return None
+        t0 = min(t for t in (catch, off, end if kind == "hit" else None) if t is not None)
+        W = [x for x in B if t0 - 1.5 <= x[0] <= t0 + 0.1]
+        at = min(W, key=lambda x: abs(x[0] - t0))[7]
+        last = [x for x in W if x[0] >= t0 - 0.5]
+        turning = max(abs(x[4]) for x in W) > turned
+        thr_end, thr_max = min(x[2] for x in last), max(x[2] for x in W)
+        brk_turn = sum(1 for x in last if x[3] > 0.3 and abs(x[4]) > turned)
+        fronts = [x for x in W if x[5] and x[1] > 40 and x[3] > 0.3 and min(x[5][0], x[5][1]) < 0.75 * x[1]]
+        rears = [x for x in W if x[5] and x[1] > 20 and x[2] > 0.4 and max(x[5][2], x[5][3]) > 1.12 * x[1] + 4]
+        if kind == "hit" and any(x[8] for x in B if x[0] >= end - 0.6):
+            return ("contact", "That was contact with another car. Leave more room beside you, and brake a little earlier when "
+                               "there's a car close ahead."), at
+        if off is not None and (catch is None or off < catch):          # it left the track first
+            if len(fronts) >= 3:
+                return ("lock", "You locked the front wheels, so the car went straight on. Next time, press the brake a little less "
+                                "hard, or a little earlier."), at
+            if sum(1 for x in last if x[3] > 0.3) >= len(last) // 2:
+                return ("late", "You got there too fast and ran out of road while you were still braking. Next time, brake earlier."), at
+            if thr_max > 0.5 and thr_end > 0.3 and turning:
+                return ("wide", "You ran wide on the way out of the corner. Next time, wait a moment longer before you press the "
+                                "throttle."), at
+            return ("off", "You went off the edge of the track and lost it there. If two wheels go off, hold the wheel steady, slow "
+                           "down gently, and come back on slowly."), at
+        if catch is None:
+            return ("hit", "You hit something, but I can't see what led up to it."), at
+        if brk_turn >= max(2, len(last) // 3):
+            return ("brake", "You lost the rear because you were braking hard with the wheel turned. Next time, brake in a straight "
+                             "line, and let the brake off as you turn."), at
+        if len(rears) >= 3 and turning:
+            return ("power", "You lost the rear because the rear wheels spun. Next time, squeeze the throttle on as you straighten "
+                             "the wheel."), at
+        if thr_max > 0.5 and thr_end < 0.15 and turning:
+            return ("lift", "You lost the rear because you lifted off mid-corner. Next time, keep a little throttle."), at
+        rise = min((x[2] for x in W), default=1.0)
+        if thr_end > 0.5 and rise < 0.3 and turning:
+            return ("power", "You lost the rear because you pressed the throttle too soon. Next time, squeeze it on as you straighten "
+                             "the wheel."), at
+        return ("slide", "You lost the rear there, but I can't see a clear cause. Cold tyres or a bump can do it. Take that corner "
+                         "a little slower next time."), at
+
+    def off_answer(self):
+        """"Why did I go off?" when there was no spin."""
+        H = self.c.history
+        if self.c.lap.invalid or (H and H[-1].get("invalid")):
+            return ("I saw you leave the track, but not why. It's usually too much speed into the corner, so brake a little earlier "
+                    "there next time.")
+        return "I haven't seen you go off here."
+
+    def spin_answer(self):
+        s = self.last_spin
+        if not s:
+            return "I haven't seen a spin or crash here that I can explain."
+        where = f"In {self.c.turn(s['ci'])[0].lower()}{self.c.turn(s['ci'])[1:]}: " if s["ci"] is not None else ""
+        return where + s["text"]
+
+    # --- driving aids ---------------------------------------------------------------------------------------------
+    def steady(self):
+        """Five clean laps in a row, close enough together to call the driver consistent."""
+        x = self.streak[-5:]
+        return len(x) == 5 and max(x) - min(x) <= max(1.0, 0.012 * min(x))
+
+    def _pick_aid(self, f):
+        """(aid, its level or None) to lower next, or None when both are known to be off. Traction control first, then
+        they take turns."""
+        lv = {"tc": f.tc_level if f else None, "abs": f.abs_level if f else None}
+        order = ("abs", "tc") if self.cfg.get("aid_last") == "tc" else ("tc", "abs")
+        for a in order:
+            if lv[a] is None or lv[a] > 0:
+                return a, lv[a]
+        return None
+
+    _AID = {"tc": "traction control", "abs": "A B S"}
+
+    def _suggest_aid(self, f):
+        got = self._pick_aid(f)
+        if got is None:
+            return None
+        aid, lvl = got
+        self.aid = {"aid": aid, "from": lvl, "laps": 0, "spins": 0, "ok": lvl is None}
+        self.cfg["aid_last"] = aid
+        self._save()
+        name = self._AID[aid]
+        step = f"from {lvl} to {lvl - 1}" if lvl is not None else "one step"
+        cond = "" if lvl is not None else f"If you're using {name}, "
+        line = f"turn {'it' if cond else name} down {step}, and leave everything else alone."
+        care = ("Be gentler with the throttle for a few laps." if aid == "tc" else "Press the brake a little less hard for a few laps.")
+        return f"Your last five laps were clean and close together. {cond}{line if cond else line[0].upper() + line[1:]} {care}"
+
+    def aids_answer(self):
+        f = self.c.last_frame
+        if f is not None and f.game in RALLY_GAMES:
+            return "In rally I'd leave the aids alone until you can finish a stage without a crash. Then turn them down one step at a time."
+        if f is not None and f.session == "race":
+            return "Not in a race. Try it in practice, one step at a time."
+        if self.steady():
+            return self._suggest_aid(f) or "You're already driving without traction control and A B S."
+        n = len(self.streak)
+        if n < 5:
+            left = 5 - n
+            return (f"Not yet. First give me five clean laps in a row. {'You have ' + str(n) + ', so ' if n else 'That is '}"
+                    f"{left} more to go.")
+        return "Not yet. Your laps are clean, but still more than a second apart. Get them closer together first."
+
+    def _aid_lap(self, f):
+        """After a clean lap: what to say about the aids, or None."""
+        a = self.aid
+        if a:
+            a["laps"] += 1
+            if a["ok"] and a["spins"] >= (1 if a["from"] is not None else 2) and a["laps"] <= 6:
+                name = self._AID[a["aid"]]
+                self.aid, self.next_aid_at = None, len(self.streak) + 10
+                return (f"You've spun since you turned the {name} down, so put it back up one step. There's no hurry." if a["from"] is not None
+                        else f"If you turned the {name} down, put it back up one step. There's no hurry.")
+            if a["laps"] > 6:
+                self.aid, self.next_aid_at = None, len(self.streak) + 3
+        elif len(self.streak) >= self.next_aid_at and self.steady():
+            return self._suggest_aid(f)
+        return None
+
+    # --- force feedback --------------------------------------------------------------------------------------------
+    def ffb_answer(self):
+        f = self.c.last_frame
+        if f is None:
+            return "Drive for a minute first, then ask me again."
+        r = self.ffb.reading()
+        if r is None:
+            if f.ffb is None:
+                return f"{f.game} doesn't tell me how strong the force feedback is. {_FFB_BY_FEEL}"
+            return "I need about half a minute of driving first. Then ask me again."
+        kind, clip, cut = r
+        if kind == "unknown":
+            return f"I can't read the force feedback from {f.game} properly. {_FFB_BY_FEEL}"
+        if kind == "none":
+            return "The game is sending almost nothing to the wheel. Check that force feedback is switched on in its settings."
+        if kind == "strong":
+            return (f"It's too strong. {max(1, round(clip * 100))} percent of the time the wheel is already at its limit, so you lose the detail. "
+                    f"Turn the force feedback strength in the game down by about {cut} percent, drive a couple of laps, then ask again.")
+        if kind == "weak":
+            return ("It's quite weak: even in the hardest corners it uses about a third of the wheel's strength or less. If you want to feel "
+                    "more, turn the strength in the game up a little.")
+        return "Your force feedback is set well. It's strong, and it almost never hits its limit."
+
+    # --- lessons ---------------------------------------------------------------------------------------------------
+    def step(self):
+        return max(0, min(len(LESSONS), int(self.cfg.get("lesson", 0) or 0)))
+
+    def lessons_on(self):
+        f = self.c.last_frame
+        return self.on and self.step() < len(LESSONS) and not (
+            f is not None and (f.game in RALLY_GAMES or f.game == "TEST" or f.session == "race"))
+
+    def lesson_text(self):
+        """The lesson for the Live tab."""
+        k = self.step()
+        return f"Lesson {k + 1} of {len(LESSONS)}  ·  {LESSONS[k][1]}" if self.lessons_on() else ""
+
+    def lesson_line(self):
+        k = self.step()
+        if k >= len(LESSONS):
+            return "You've done all five lessons. Ask me to work on a corner, or say start the lessons again."
+        return f"Lesson {k + 1}, {LESSONS[k][0]}. {LESSONS[k][1]}"
+
+    def show(self):
+        self.c.overlay.post(goal=self.lesson_text() or goal_text(self.c))
+
+    def switch(self, on):
+        """New-driver mode on or off, in the middle of anything. Returns what to say."""
+        with self.c.lock:
+            self.cfg["new_driver"] = bool(on)
+            self._save(asked=True)
+            self.show()
+            if self.c.key is not None:
+                self.c._set_focus(self.c.focus)
+        if not on:
+            return "New-driver mode is off. You'll get the full coaching from now on."
+        more = f" {self.lesson_line()}" if self.lessons_on() else ""
+        return f"New-driver mode is on. I'll keep it simple, one thing at a time.{more}"
+
+    def set_lesson(self, k):
+        self.cfg["lesson"] = max(0, min(len(LESSONS), k))
+        self.streak = []
+        self._save(asked=True)
+        self.show()
+        return self.lesson_line()
+
+    def _lesson_lap(self, filled):
+        """After a clean lap: (what to say, did they pass, the corner to work on or None). None: no lesson running."""
+        if not self.lessons_on():
+            return None
+        k = self.step()
+        name = LESSONS[k][0]
+        if k == 0:
+            passed, how, worst = True, "that's a whole lap on the track", None
+        elif k == 4:
+            x = self.streak[-3:]
+            if len(x) < 3:
+                left = 3 - len(x)
+                return f"Lesson 5: {left} more clean {'lap' if left == 1 else 'laps'} like that.", False, None
+            gap = max(x) - min(x)
+            passed, worst = gap <= 1.0, None
+            how = "three laps within a second of each other"
+            if not passed:
+                return (f"Your last three laps were {gap:.1f} seconds apart, and I want them within one. Don't go faster, "
+                        "just brake in the same places."), False, None
+        else:
+            r = lesson_check(k, filled) if filled else None
+            if k in (1, 2) and filled and (not filled.get("steer") or _steer_scale(filled["steer"], filled["speed"]) < 1e-3):
+                self.cfg["lesson"] = 3
+                self._save()
+                return ("This game doesn't tell me how far you turn the wheel, so I'll leave out the braking lessons. "
+                        + self.lesson_line()), False, None
+            if r is None:
+                return (f"I couldn't judge lesson {k + 1} on that lap: there isn't enough hard braking and turning here. Try another "
+                        "track, or say skip the lesson."), False, None
+            good, n, worst = r
+            passed = good * 3 >= n * 2
+            how = f"{good} of {n} corners were right"
+            if not passed:
+                ci = self._corner_near(worst)
+                where = f" {self.c.turn(ci)} was the worst." if ci is not None else ""
+                return f"Lesson {k + 1}, {name}: {how}.{where} {LESSONS[k][1]}", False, ci
+        self.cfg["lesson"] = k + 1
+        self._save()
+        nxt = ("Those were all five lessons. You're ready for a race, or say work on turn 1 to practise a corner."
+               if k + 1 >= len(LESSONS) else f"Next, {self.lesson_line()[0].lower()}{self.lesson_line()[1:]}")
+        return f"Lesson {k + 1} done: {how}. {nxt}", True, None
+
+    def _corner_near(self, b):
+        """The corner a place on the lap belongs to: the one it's in, else the next one."""
+        if b is None or not self.c.corners:
+            return None
+        for ci, c in enumerate(self.c.corners):
+            if b <= c[2]:
+                return ci
+        return 0
+
+    # --- the end of a lap -----------------------------------------------------------------------------------------
+    _PRAISE = ("Clean lap. Well done.", "Nice, another clean lap.", "Good. Clean again.", "That's it. Nice and tidy.")
+
+    def note_lap(self, clean, lap_time):
+        """Every finished lap, before anything is said about it."""
+        self.lap_spun, self.spun = self.spun, False
+        if clean and not self.lap_spun:
+            self.streak.append(lap_time)
+        else:
+            self.streak = []
+
+    def lap_line(self, kind, filled, lap_time, now, tip=None, drill=None, best=False):
+        """What a new driver hears at the end of a lap. kind: "invalid", "messy" (the first lap, off the track), "first"
+        or "clean"; tip: (corner, tip) to work on; drill: the drill's own line. Returns the text."""
+        f = self.c.last_frame
+        work = f" Next lap, think about one thing. {self.c.turn(tip[0])}: {plain_tip(tip[1])}" if tip else ""
+        racing = f is not None and f.session == "race"
+        if self.lessons_on() and (kind in ("invalid", "messy") or self.lap_spun):
+            self.c.focus = [x for x in self.c.focus if x[1] == LESSONS[self.step()][2]]      # the lesson, no other tips
+        if kind == "invalid":
+            if racing:
+                return "You went off there. It happens to everyone. Take the next lap a little slower and find your rhythm again."
+            return ("You went off the track, so that lap doesn't count. That's normal. Slow down a little earlier and try to keep it "
+                    "on the road.")
+        if kind == "messy":
+            return "You went off the track, but I've learned the corners from that lap. Next time, just try to keep it on the road."
+        if self.lap_spun:
+            return ("You got going again after that one, which is what matters. Take that corner a little slower next time."
+                    + (" I know the corners now." if kind == "first" else ""))
+        if best and kind == "clean":
+            line = "Clean lap, and your quickest so far. Well done."
+        else:
+            line = self._PRAISE[min(self.praise, 1) if self.praise < 2 else self.praise % len(self._PRAISE)]
+        self.praise += 1
+        if kind == "first":
+            line += " I know the corners now."
+        if drill:
+            return f"{line} {drill}"
+        les = self._lesson_lap(filled)
+        self.show()
+        if les:
+            text, _passed, ci = les
+            if ci is not None:
+                self.c.focus = [(ci, LESSONS[self.step()][2])]
+            else:
+                self.c.focus = []                # one thing at a time: the lesson
+            return f"{line} {text}"
+        if not racing:
+            r = self.ffb.reading() if not self.ffb_told else None
+            if r and r[0] == "strong" and r[1] > 0.08:
+                self.ffb_told = True
+                return f"{line} One thing about your wheel. {self.ffb_answer()}"
+            aid = self._aid_lap(f) if not (f is not None and f.game in RALLY_GAMES) else None
+            if aid:
+                return f"{line} {aid}"
+        return line + work
+
+    # --- the start and the end of a session -----------------------------------------------------------------------
+    def greeting(self, kind, name, f):
+        """The opening call. kind: "back" (they've driven here), "starter" (a lap built from the track layout) or "new"."""
+        track = nice_name(f.track) or "the track"
+        beeps = self.cfg.get("brake_callouts", "focus") != "off"
+        if f.session == "race":
+            return f"Hello {name}. This is {track}."
+        if kind == "back":
+            line = f"Hello {name}. Welcome back to {track}."
+            if beeps:
+                line += " Listen for three beeps before the corners I pick, and brake on the last one."
+        elif kind == "starter":
+            line = f"Hello {name}. This is {track}. Drive the first part of the lap gently while I work out where you are."
+            if beeps:
+                line += " After that you'll hear three beeps before the big corners. Brake on the last one."
+        else:
+            line = f"Hello {name}. This is {track}. Drive one lap slowly and I'll learn the corners."
+        if self.lessons_on():
+            line += " " + self.lesson_line()
+        return line
+
+    def race_done(self, f):
+        """Counts a finished race. What to say after a new driver's first ones, or ''."""
+        if f.game in RALLY_GAMES or f.game == "TEST" or f.session != "race":
+            return ""
+        n = int(self.cfg.get("races_finished", 0) or 0) + 1
+        self.cfg["races_finished"] = n
+        self._save()
+        return " That's your first race finished. Well done." if n == 1 and self.on else ""
+
+    def debrief(self, f):
+        """A new driver's after-race talk: how it went and one thing to work on, without the numbers."""
+        H = [h for h in self.c.history if not h.get("pit")]
+        clean = sum(1 for h in H if not h.get("invalid"))
+        name = self.cfg.get("driver_name") or "driver"
+        out = [f"Well done, {name}."]
+        if f is not None and f.position:
+            out.append(f"You finished {f.position}{_ordinal(f.position)}" + (f" out of {f.cars}." if f.cars else "."))
+        if H:
+            out.append(f"{clean} of your {len(H)} laps were clean." if clean < len(H) else "Every lap you drove was clean, which is the hard part."
+                       if len(H) > 1 else "")
+        worst = max(self.c.issue_counts.items(), key=lambda kv: sum(kv[1].values()), default=None)
+        if worst and worst[1]:
+            tip = plain_tip(max(worst[1].items(), key=lambda kv: kv[1])[0])
+            out.append(f"One thing for next time. {self.c.turn(worst[0])}: {tip}")
+        elif clean < len(H):
+            out.append("For next time: a little slower into the corners, so you stay on the track.")
+        out.append("The full report is in the Reports tab when you want the details.")
+        return " ".join(x for x in out if x)
+
+
+def _ordinal(n):
+    return "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+
+
 class Coach:
     def __init__(self, cfg, voice: Voice, overlay, store_dir, log=print):
         self.cfg, self.voice, self.overlay, self.store_dir, self.log = cfg, voice, overlay, store_dir, log
@@ -8490,9 +9784,11 @@ class Coach:
         self.key = None
         self.closed_after_finish = False
         self.straight_since = None
+        self.rookie = Rookie(self)
         self.reset_session()
 
     def reset_session(self):
+        self.rookie.reset()
         self._speak_analysis = False
         self.ref_source = None           # "own", "library" (the shared library) or "starter" (from the track shape)
         self._starter = None
@@ -8778,6 +10074,8 @@ class Coach:
         return focus
 
     def _set_focus(self, focus):
+        if self.rookie.on:                       # one thing at a time, in everyday words
+            focus = [(ci, plain_tip(tip)) for ci, tip in focus[:1]]
         self.focus = focus
         self._focus_cis = tuple(ci for ci, _ in focus)
         cues = []
@@ -8795,7 +10093,7 @@ class Coach:
             self.overlay.post(focus=f"Drill  ·  {self.turn(d['ci'])}  ·  lap {d['done'] + 1} of {d['laps']}  ·  {focus[0][1]}")
             return
         self.overlay.post(focus="Focus  ·  " + "   ·   ".join(f"{self.turn(ci)}: {t}" for ci, t in focus)
-                          if focus else "Focus  ·  consistency")
+                          if focus else "Focus  ·  a clean lap" if self.rookie.on else "Focus  ·  consistency")
 
     # --- practice drills: one corner, a set number of laps, before/after comparison ---------------------------
     def _corner_losses(self, ci, ref_seg, n=3):
@@ -8832,6 +10130,9 @@ class Coach:
                           "base": (sum(base) / len(base)) if base else None}
             self._set_focus([(ci, tip)])
             self._state_rev += 1
+            if self.rookie.on:
+                return (f"OK, {self.turn(ci)} for the next {_say_laps(laps)}. I'll only talk about that corner. "
+                        f"{plain_tip(tip)}")
             return f"Drill on. {self.turn(ci)} for the next {_say_laps(laps)}, I'll only talk about that corner. {tip}"
 
     def stop_drill(self):
@@ -8852,6 +10153,11 @@ class Coach:
         self.drills_done.append({"turn": d["ci"] + 1, "laps": len(res), "planned": d["laps"], "before": d["base"],
                                  "avg": avg, "best": best})
         self._state_rev += 1
+        if self.rookie.on:
+            how = ("" if d["base"] is None else " You're quicker through there than before." if d["base"] - avg > 0.03 else
+                   " About the same as before, and that's fine." if d["base"] - avg > -0.03 else
+                   " A little slower than before, so have another go later.")
+            return f"That's the practice done for {turn}.{how}"
         out = [f"Drill done, {turn}, {_say_laps(len(res))}."]
         if d["base"] is not None:
             diff = d["base"] - avg
@@ -9245,6 +10551,8 @@ class Coach:
                 if rs["phase"] == "grid":
                     rs["grid_pos"] = f.position or rs["grid_pos"]
                     if not rs.get("told") and self.say(
+                            "When the lights go out, press the throttle smoothly. Brake early for turn one, and leave "
+                            "everyone room." if self.rookie.on else
                             "On the grid. Revs up, eyes on the lights, then smooth on the throttle as it hooks up. "
                             "Be sensible into turn one.", now):
                         rs["told"] = True
@@ -9291,6 +10599,10 @@ class Coach:
             bits.append(f"P{p} after turn one, " + (f"up {d}." if d > 0 else f"down {-d}." if d < 0 else "held your place."))
         self.last_start = {"grid": g, "after_t1": p, "launch": launch, "zero_to_100_s": rs["t100"],
                            "wheelspin_s": round(rs["spin"], 2)}
+        if self.rookie.on:
+            self.say("You're through the start." + (f" You're {p}{_ordinal(p)}." if p else "") + " Now settle in and drive your "
+                     "own race.", now, force=True)
+            return
         self.say("Start review. " + " ".join(bits), now, force=True)
 
     def _note_lap_context(self, f, now):
@@ -9343,7 +10655,8 @@ class Coach:
         self._set_focus(self.starter_focus())
         spoken = starter_tracks()[tid][0]
         target = self._target_line(bench, cls, "here")
-        self.say(f"Radio check, {name}. No lap of yours here yet, so I've built a starter lap for {spoken} from the "
+        self.say(self.rookie.greeting("starter", name, f) if self.rookie.on else
+                 f"Radio check, {name}. No lap of yours here yet, so I've built a starter lap for {spoken} from the "
                  f"track layout, set up for a {self._CLASS_SPOKEN.get(cls, 'GT3 car')}.{target} Braking points are "
                  f"approximate. I'll line it up over the first part of the lap, then call them. Your first lap "
                  f"replaces it.", now, force=True)
@@ -9408,7 +10721,9 @@ class Coach:
                 # the speed trace never fits: a different layout or version of the track
                 self.clear_reference()
                 self.ref_source, self._starter = None, None
-                self.say("This track doesn't match my starter lap, so I'll map the corners from your first clean lap.",
+                self.say("I don't know this version of the track yet. Finish the lap and I'll learn the corners."
+                         if self.rookie.on else
+                         "This track doesn't match my starter lap, so I'll map the corners from your first clean lap.",
                          now, force=True)
             return
         if abs(best_s) > 3:
@@ -9417,7 +10732,9 @@ class Coach:
                 self._install_ref(moved, True, "starter")
                 self._set_focus(self.starter_focus())
         st["aligned"], st["shift"] = True, best_s
-        self.say("Starter lap lined up. Braking calls are on.", now, force=True)
+        self.say("Right, I know where you are now. Listen for the beeps." if self.rookie.on and
+                 self.cfg.get("brake_callouts", "focus") != "off" else
+                 "Starter lap lined up. Braking calls are on.", now, force=True)
 
     def _library_lookup(self, key, now):
         """Ask the shared SimCoach library for a reference for this exact sim, track and car (in the background)."""
@@ -9505,6 +10822,7 @@ class Coach:
         wt, ot, en, el, tlim = f.water_temp, f.oil_temp, f.energy, f.energy_lap, f.track_limits
         r10, r30, rl, pr, rt = f.rain_in_10, f.rain_in_30, f.rain_later, f.precip, f.right
         ps, pst = f.penalty_s, f.penalty_stops
+        fb, tcl, absl = f.ffb, f.tc_level, f.abs_level
         try:
             bad = (not 0.0 <= p < 1.0 or not -1e6 < f.cur_time < 1e6 or not -1e6 < f.last_time < 1e6
                    or not -1e4 < f.speed < 1e4 or not -10.0 < f.throttle < 10.0 or not -10.0 < f.brake < 10.0
@@ -9512,7 +10830,8 @@ class Coach:
                    or not -1e6 < f.rpm < 1e7 or not 0.0 <= f.max_rpm < 1e7 or not 0 <= f.laps_done < 100000
                    or not 0 <= f.position < 100000 or not 0 <= f.cars < 100000 or not 0 <= f.race_laps < 100000
                    or not -10 <= f.gear < 100000 or (tlim is not None and not 0 <= tlim < 10000)
-                   or (ps is not None and not 0 <= ps < 3600)
+                   or (ps is not None and not 0 <= ps < 3600) or (fb is not None and not -1e3 <= fb < 1e3)
+                   or (tcl is not None and not 0 <= tcl < 100) or (absl is not None and not 0 <= absl < 100)
                    or (pst is not None and (len(pst) != 2 or not 0 <= sum(pst) < 200))
                    or (tl is not None and not 0.0 <= tl < 1e7) or (L is not None and not 0.0 <= L < 1e6)
                    or (ga is not None and not 0.0 < ga < 1e5) or (gb is not None and not 0.0 < gb < 1e5)
@@ -9623,7 +10942,8 @@ class Coach:
                 self.goals = carry_goals(past, self.corners)
                 self._set_focus(self._goal_focus(self.starter_focus()))
                 self.overlay.post(goal=goal_text(self))
-                self.say(f"Radio check, {name}. {f.track}, your best here is {fmt_time(self.best_time)}.{extra} "
+                self.say(self.rookie.greeting("back", name, f) if self.rookie.on else
+                         f"Radio check, {name}. {f.track}, your best here is {fmt_time(self.best_time)}.{extra} "
                          f"{len(self.corners)} corners mapped, coaching is live.{self._goal_line()}", now, force=True)
             elif not self._try_starter(f, now, name):
                 target = ""
@@ -9631,7 +10951,10 @@ class Coach:
                 if bt:
                     cls = car_class(f.game, f.car)
                     target = self._target_line(benchmark_lap(f.game, f.car, cls, bt[0]), cls, f"at {bt[1]}")
-                self.say(f"Radio check, {name}.{target} Give me a clean lap and I'll map the corners.", now, force=True)
+                self.say(self.rookie.greeting("new", name, f) if self.rookie.on else
+                         f"Radio check, {name}.{target} Give me a clean lap and I'll map the corners.", now, force=True)
+            if self.rookie.on:
+                self.rookie.show()
             if self.ref_source in (None, "starter"):
                 self._library_lookup(key, now)
         self.track_len = f.track_len or self.track_len
@@ -9671,6 +10994,15 @@ class Coach:
                 self.drill = None
                 self._set_focus(self.focus)
             self.session = f.session
+            if self.rookie.on:
+                self.rookie.show()
+        try:
+            self.rookie.frame(f, now)
+        except Exception as e:
+            if not getattr(self, "_rookie_err", False):      # once, not sixty times a second
+                self._rookie_err = True
+                file_log("New-driver help: " + traceback.format_exc())
+                self.log(f"New-driver help: {type(e).__name__}: {e}")
 
         straight = abs(f.steer) < 0.06 and f.brake < 0.05 and f.speed > 80
         if straight or self.race_finished:
@@ -9836,7 +11168,7 @@ class Coach:
                 self.overlay.post(head=head)
         if not self.race_finished:
             if delta is not None and self.prev_i is not None and not f.in_pit and \
-                    (self.cfg.get("split_callouts") or self.cfg.get("talk_level", 1) >= 2) and \
+                    not self.rookie.on and (self.cfg.get("split_callouts") or self.cfg.get("talk_level", 1) >= 2) and \
                     not stage_splits_on(self.cfg, f.game):
                 for mark in (BINS // 3, 2 * BINS // 3):
                     if self.prev_i < mark <= i:
@@ -9923,14 +11255,15 @@ class Coach:
                          "items": [], "strategist": "", "coach": rep.get("line", ""), "source": "From your laps",
                          "made": time.strftime("%d %b %H:%M"), "key": (self.key, self.session_id)}
             sheet["items"] = items
-        self._publish_setup_sheet(sheet, popup="auto" if self.cfg.get("sheet_autopop", True) else "never")
+        self._publish_setup_sheet(sheet, popup="auto" if self.cfg.get("sheet_autopop", True) and not self.rookie.on else "never")
         return added
 
     def _balance_pit_call(self, f, now):
         """Stopped in the pits after enough clean laps: one line on what the laps showed, rows onto the sheet."""
         self._bal_told = True
         try:
-            if self.race_finished or f.session == "race" or f.game in RALLY_GAMES or len(self._bal_laps) < BAL_MIN_LAPS:
+            if (self.race_finished or f.session == "race" or f.game in RALLY_GAMES or len(self._bal_laps) < BAL_MIN_LAPS
+                    or self.rookie.on):              # the setup isn't what holds a new driver back
                 return
             rep = self.balance_report()
             if not rep["enough"] or not rep["line"]:
@@ -10040,13 +11373,19 @@ class Coach:
                     cnt = self.issue_counts[ci].get(reason, 0) + 1
                     self.issue_counts[ci][reason] = cnt
                     self._state_rev += 1
+                    if self.rookie.on:            # the one corner being worked on, in plain words
+                        said = any(c_ == ci and plain_tip(tip) == plain_tip(reason) for c_, tip in self.focus)     # on the way in
+                        if ci in self._focus_cis and not said and not self.rookie.lessons_on():
+                            self.say(f"{self.turn(ci)}. {plain_tip(reason)}", now)
+                        continue
                     minor = (self.cfg.get("talk_level", 1) < 2 and ci not in self._focus_cis and loss < 0.3
                              and not (self.drill and ci == self.drill["ci"]))
                     if not minor:                 # normal talk level: focus corners, or a big loss anywhere
                         spoken_reason = self._unhinged_flair(ci, m, best, reason, loss, cnt)
                         self.say(f"{self.turn(ci)}, {tenths(loss)} lost. {spoken_reason}", now)
             elif loss < -0.05 and (self.cfg.get("talk_level", 1) >= 2 or ci in self._focus_cis):
-                self.say(f"Mega through {self.turn(ci)}, fastest yet.", now)
+                self.say(f"That was better. Your best yet through {self.turn(ci)}." if self.rookie.on else
+                         f"Mega through {self.turn(ci)}, fastest yet.", now)
 
     def _unhinged_flair(self, ci, m, best, reason, loss, cnt):
         """Inject a bit of unhinged coach energy on mistakes while keeping the technical diagnosis crystal clear."""
@@ -10360,7 +11699,7 @@ class Coach:
 
         # The session-start sheet: forced open (even on the move) before the first lap is done, unless the
         # driver switched the automatic pop-up off, in which case it's only kept for the overlay's SETUP button.
-        autopop = bool(self.cfg.get("sheet_autopop", True))
+        autopop = bool(self.cfg.get("sheet_autopop", True)) and not self.rookie.on
         lf_s = f or self.last_frame
         if session_start and autopop and (lf_s is None or lf_s.laps_done == 0):
             show = True
@@ -10662,6 +12001,8 @@ class Coach:
         cov = lap.coverage()
         filled = lap.filled() if cov >= 0.25 else None
         self._balance_note_lap(lap, filled, cov)
+        if lap.invalid or (cov > 0.80 and filled is not None):
+            self.rookie.note_lap(not lap.invalid and not lap.pit, lap_time)
         fuel_used = max(0.0, (lap.fuel_start or 0) - (lap.fuel_end or 0))
         if cov <= 0.80 or filled is None:
             if (in_race or self.ref is not None) and cov >= 0.25 and lap._samples >= 30 and not wall_timed:
@@ -10711,7 +12052,7 @@ class Coach:
                         tip = self.diagnose(per[ci], self.best_corner[ci], cue=True)
                         if tip:
                             focus_inv.append((loss_c, ci, tip))
-            if focus_inv:
+            if focus_inv and not self.rookie.lessons_on():
                 self._set_focus([(ci, tip) for _, ci, tip in sorted(focus_inv, reverse=True)[:2]])
             self._state_rev += 1
             if corner_pb:
@@ -10720,6 +12061,8 @@ class Coach:
             unhinged_inv = self.cfg.get("coach_personality", DEFAULT_CONFIG["coach_personality"]) in ("apex", "almeida")
             inv_msg = ("Lap invalid — we're circuit racing, not mowing the lawn! Keep it between the white lines."
                        if unhinged_inv else "Lap invalid, not counted for your best.") + nxt
+            if self.rookie.on:
+                inv_msg = self.rookie.lap_line("invalid", filled, lap_time, now)
             self.say(inv_msg, now, force=True)
             return
         if self.ref is None or self.ref_source == "starter" or (self.ref_provisional and not lap.invalid):
@@ -10763,6 +12106,10 @@ class Coach:
             else:
                 msg = (f"Copy. {fmt_time(lap_time)}, baseline set. {len(self.corners)} corners mapped. "
                        f"Live coaching starts now.{first}")
+            if self.rookie.on:
+                msg = self.rookie.lap_line("messy" if self.ref_provisional else "first", filled, lap_time, now,
+                                           tip=self.focus[0] if self.focus else None)
+                self._set_focus(self.focus)
             self.say(msg, now, force=True)
             return
 
@@ -10819,6 +12166,10 @@ class Coach:
                     how = (f"{tenths(loss)} quicker than your best" if loss < -0.02 else
                            "right on your best" if loss < 0.03 else f"{tenths(loss)} off your best")
                     drill_msg = f"Drill lap {d['done']} of {d['laps']}, {self.turn(d['ci'])}: {how}. {d['tip']}"
+                    if self.rookie.on:
+                        how = ("your best yet" if loss < -0.02 else "as good as your best" if loss < 0.1 else
+                               "a bit slower than your best")
+                        drill_msg = f"Lap {d['done']} of {d['laps']} for {self.turn(d['ci'])}: {how}. {plain_tip(d['tip'])}"
             if self.drill:
                 self.focus = [(self.drill["ci"], self.drill["tip"])]
         if changed or pb:
@@ -10834,6 +12185,17 @@ class Coach:
         excuse = ("there was a yellow flag" if lap.ctx_yellow else
                   "you were held up in traffic" if lap.ctx_traffic_s >= 2.0 else
                   "the tyres were still coming in" if since_pit == 0 else None)
+        if self.rookie.on:
+            self._goal_check(announce=False)
+            if not will_finish_race:
+                msg = self.rookie.lap_line("clean", filled, lap_time, now, drill=drill_msg, best=pb,
+                                           tip=self.focus[0] if self.focus and not excuse else None)
+                if f and f.game not in RALLY_GAMES and fuel_used > 0.2 and f.fuel / fuel_used < 2.5 and not (
+                        self.crew is not None and self.crew.on("engineer")):
+                    msg += " You're nearly out of fuel, so go to the pits soon."
+                self.say(msg, now, force=True)
+            self._set_focus(self.focus)
+            return
         parts = [f"{fmt_time(lap_time)}."]
         if pb:
             parts.append(f"Purple lap! New personal best, {tenths(delta)} quicker.")
@@ -10906,6 +12268,9 @@ class Coach:
             parts += extras
         elif extras and not excuse and self.lap_no % 2 == 0:
             parts.append(extras[0])
+        aid_line = self.rookie._aid_lap(f) if self.rookie.aid else None      # only after they've asked about the aids
+        if aid_line:
+            parts.append(aid_line)
         if f and f.game not in RALLY_GAMES and fuel_used > 0.2 and f.fuel / fuel_used < 2.5 and not crew_eng:
             n_fl = max(1, int(f.fuel / fuel_used))
             parts.append(f"Fuel for about {'one more lap' if n_fl == 1 else f'{n_fl} more laps'}.")
@@ -10924,12 +12289,18 @@ class Coach:
         best_str = f", best {'run' if rally else 'lap'} {fmt_time(race_best)}" if race_best else ""
         runs = (f"{n_laps} runs" if n_laps != 1 else "one run") if rally else _say_laps(n_laps)
         laps_str = f" with {runs} recorded{best_str}" if n_laps else ""
+        first = self.rookie.race_done(f)
         if not f.in_pit:
             done = (f"Chequered flag! You finished {pos_str}" if f.position else
                     "That's the stage done" if f.game in RALLY_GAMES else "Chequered flag! That's the finish")
             where = ("Stop the car for your full debrief." if f.game in RALLY_GAMES else
                      "Bring the car into the pits for your full after-race debrief.")
-            self.say(f"{done}{laps_str}. {where}", now, kind="urgent", force=True)
+            if self.rookie.on:
+                laps_str = ""
+                if f.position:
+                    done = f"Chequered flag! You finished {f.position}{_ordinal(f.position)}" + (f" out of {f.cars}" if f.cars else "")
+                where = "Slow down and stop somewhere safe, and I'll tell you how it went."
+            self.say(f"{done}{laps_str}.{first} {where}", now, kind="urgent", force=True)
         path = self.end_session()
         done_lbl = "Stage" if rally else "Race"
         status_txt = f"{done_lbl} finished · {pos_str}" if f.position else f"{done_lbl} finished"
@@ -11063,13 +12434,15 @@ class Coach:
                 parts.append(f"You boxed with {f.fuel:.1f} {fuel_unit(f.game)} of fuel remaining.")
             path = self.end_session(ai_speak=speak)
             parts.append("Your full written report is saved and ready in the Reports tab. Great drive out there.")
-            report_speech = " ".join(parts)
+            report_speech = self.rookie.debrief(f) if self.rookie.on and not rally else " ".join(parts)
             self._debrief_parts = (f, list(parts))
             have = self.ai_analysis if (self.ai_analysis or {}).get("laps") == len(self.history) else None
             self.last_debrief_txt = self._save_debrief_text(path, f, parts + (analysis_text(have) if have else []))
             if speak:
                 self.say(report_speech, now, kind="urgent", force=True)
-                if have:
+                if self.rookie.on:
+                    pass                            # the analysis is in the report; one thing at a time on the radio
+                elif have:
                     self._say_analysis(have)
                 elif self._ai_analysis_busy:
                     self._speak_analysis = True     # still being written: said as soon as it arrives
@@ -11308,7 +12681,7 @@ def stage_sections(track_len):
 
 
 def stage_splits_on(cfg, game):
-    return game in RALLY_GAMES and bool(cfg.get("stage_splits", True))
+    return game in RALLY_GAMES and bool(cfg.get("stage_splits", True)) and not cfg.get("new_driver")
 
 
 def stage_gap_words(d):
@@ -11883,9 +13256,56 @@ class Crew:
                      "still": False, "start": None}
         self.flg = {"cur": None, "since": 0.0, "said": None, "said_t": {}, "caution": None}
 
-    def say(self, role, text, now, urgent=False, chat=False):
+    # What a new driver hears from the engineer and strategist: only what they have to act on, in everyday words.
+    # Anything that isn't here (gaps, undercuts, stints, fuel saving) is left out.
+    _FOR_ROOKIE = tuple((re.compile(p), t) for p, t in (
+        (r"^(Yellow flag|Full course yellow|Safety car|Green flag|Blue flag|Virtual safety car)", None),
+        (r"^Fuel's critical", "You're nearly out of fuel. Lift off the throttle early before each corner to save some."),
+        (r"^Box this lap or you'll run out of energy", "You're nearly out of energy. Go to the pits at the end of this lap."),
+        (r"^Box this lap", "You're nearly out of fuel. Go to the pits at the end of this lap."),
+        (r"^Two laps of (fuel|energy) left", r"You have two laps of \1 left. Go to the pits soon."),
+        (r"pit stop this lap for wets", "It's properly wet now. Go to the pits at the end of this lap for wet tyres."),
+        (r"^Rain's starting", "It's starting to rain. Brake earlier and be gentle with the throttle."),
+        (r"^Rain's stopped", "It's stopped raining. If you're on wet tyres, go to the pits and change them."),
+        (r"^Rain expected in the next ten", "Rain is on its way."),
+        (r"^Last lap", "This is the last lap. Keep it tidy."),
+        (r"^Clock's about to run out", "This should be your last lap. Keep it tidy."),
+        (r"^Car behind is", "There's a car close behind you. Keep to your normal line."),
+        (r"^(\d+) second time penalty", r"You've been given a \1 second penalty. Keep driving, there's nothing you need to do now."),
+        (r"^Drive-through penalty", "You have a penalty to serve. In the next few laps, drive through the pit lane without stopping."),
+        (r"^Stop-go penalty", "You have a penalty to serve. In the next few laps, drive to your pit box and stop there until it's done."),
+        (r"^Track limits strike", "You went over the edge of the track. Keep two wheels inside the white lines, or you could get a penalty."),
+        (r"is nearly gone.*Think about a stop", "One of your tyres is nearly worn out. Go to the pits soon for new ones."),
+        (r"is nearly gone", "One of your tyres is nearly worn out. Take it gently to the finish."),
+        (r"percent wear.*Good time", "Your tyres are getting worn. Go to the pits soon for new ones."),
+        (r"^Heavy damage\. Nurse", "The car is badly damaged. Drive it gently to the finish."),
+        (r"^Heavy damage|^Damage is costing|^That damage will", "The car is badly damaged. Drive slowly to the pits and get it repaired."),
+        (r"some damage|ore damage", "The car is damaged, so it may not drive like it did. Take it easy."),
+        (r"'s critical, \d+ degrees", "The engine is overheating. Drop back from the car ahead, and change up a gear earlier."),
+        (r"^Faster class behind", "A faster kind of car is coming up behind you. Keep to your normal line and let it go round you."),
+    ))
+
+    def _for_rookie(self, text):
+        """A crew call in everyday words, or None when a new driver doesn't need it."""
+        m = re.match(r"P(\d+)(\. Up |, lost )", text)
+        if m:
+            n = int(m.group(1))
+            return (f"You're up to {n}{_ordinal(n)}." if "Up" in m.group(2) else
+                    f"You're {n}{_ordinal(n)} now. Don't worry about it, just drive your own race.")
+        for pat, plain in self._FOR_ROOKIE:
+            m = pat.search(text)
+            if m:
+                return text.replace("Keep to the delta, no overtaking.", "Slow down, and no overtaking.") if plain is None else m.expand(plain)
+        return None
+
+    def say(self, role, text, now, urgent=False, chat=False, asked=False):
+        """asked: the driver asked for it, so it's never left out."""
         if not text or not self.on(role):
             return
+        if not asked and role in ("engineer", "strategist") and self._rookie():
+            text = self._for_rookie(text) if not chat else None
+            if not text:
+                return
         if urgent:
             self.voice.say(text, now, "urgent", voice=self.voice_for(role), who=role.upper())
             self.overlay.post(tip=f"{role.title()}: {text}")
@@ -11918,7 +13338,14 @@ class Crew:
         self.overlay.post(tip=f"{role.title()}: {text}")
         self.last_spoken = now
 
+    def _rookie(self):
+        """The coach's Rookie while new-driver mode is on, else None."""
+        rk = getattr(self.coach, "rookie", None)
+        return rk if rk is not None and rk.on else None
+
     def chatter_level(self):
+        if self._rookie():
+            return "off"                         # one voice to listen to at a time
         return self.cfg.get("crew_chatter", "normal")
 
     def chatter(self, role, event, facts, now, force=False, reaction=False):
@@ -12525,6 +13952,11 @@ class Crew:
         mode = self.cfg.get("briefing_mode", "daily")
         full = self._first_session_today(f) or mode == "always"
         self._short_lines = ()
+        if self._rookie():                       # the coach has said hello; no setup talk
+            self.coach.collaborate_race_setup(f, now, speak=False, use_openai=False, session_start=True)
+            if full and f.session == "race" and f.game not in RALLY_GAMES and (f.others is not None or f.side_cars is not None):
+                self.say("spotter", "I'm your spotter. I'll tell you when there's a car beside you, so you can leave it room.", now)
+            return
         if full:   # short, and goes first so the briefing that follows has some context
             self.say("engineer", f"Engineer on the radio. The {car} is ready to go. I'll keep you posted on fuel, tyres and damage.",
                      now, urgent=True)
@@ -12563,7 +13995,7 @@ class Crew:
     def reports(self, f, now):
         n = self.every()
         lap_no = f.laps_done
-        if not n or lap_no < 1 or lap_no % n:
+        if not n or lap_no < 1 or lap_no % n or self._rookie():
             return
         if self.on("engineer"):
             self.say("engineer", self.engineer_report(f), now)
@@ -13639,7 +15071,8 @@ class Crew:
         F["said_t"][fl] = now
         if caution:
             F["caution"] = fl
-        self.say(role, self.FLAG_CALLS[fl], now, urgent=True)
+        rk = self._rookie()
+        self.say(role, self.FLAG_CALLS[fl] + (rk.flag_meaning(fl) if rk else ""), now, urgent=True)
 
     def _side_frame(self, f):
         """A sim that says itself who is alongside (iRacing: Frame.side_cars) and gives no car positions: the same
@@ -14500,7 +15933,11 @@ def build_system_prompt(cfg):
     name = cfg.get("driver_name") or "the driver"
     p_key = cfg.get("coach_personality", DEFAULT_CONFIG["coach_personality"])
     persona = COACH_PERSONA_PROMPTS.get(p_key, COACH_PERSONA_PROMPTS["apex"]).format(name=name)
-    return SYSTEM_PROMPT.format(persona=persona, name=name)
+    out = SYSTEM_PROMPT.format(persona=persona, name=name)
+    if cfg.get("new_driver"):
+        out += ("\n- The driver is brand new to sim racing. Use everyday words, explain any racing term in the same sentence, "
+                "leave out tenths of a second and setup changes, and give one small, encouraging tip.")
+    return out
 
 
 
@@ -17793,6 +19230,8 @@ class Conversation:
         self.cfg, self.coach, self.voice, self.overlay, self.log = cfg, coach, voice, overlay, log
         self.history = []
         self._lock = threading.Lock()
+        self.pedal_check = None          # starts the wheel and pedal check (set by the app, which has the wheel)
+        self._meant = None               # (the call being explained, terms already explained, the last explanation)
 
     def handle(self, text):
         self.overlay.post(heard=f"You: {text}")
@@ -17949,6 +19388,97 @@ class Conversation:
             save_config_async(self.cfg)
         return reply
 
+    _RE_MEAN_THAT = re.compile(r"^(?:(?:ok|okay|coach|sorry|wait|and|but),? )*(?:what (?:does|did|do) (?:that|this|it|you) mean(?: by that)?|"
+                               r"what do you mean(?: by that)?|what'?s that mean|explain that|"
+                               r"i (?:don'?t|do not|didn'?t) (?:understand|get)(?: (?:that|it|you))?)$")
+    _RE_MEAN_TERM = re.compile(r"\bwhat (?:does|do|did|is|are) (?P<a>.+?) means?$|\bwhat do you mean by (?P<b>.+)$|"
+                               r"\bmeaning of (?P<c>.+)$")
+    _RE_WHAT_IS = re.compile(r"^(?:(?:ok|okay|coach|so|and|please|can you),? )*(?:what'?s|what is|what are|explain) (?P<a>.+)$")
+    _RE_WHY_SPIN = re.compile(r"\bwhy (?:did|do|does) (?:i|we|the car|it) (?:just |keep |always )?(?:spin\w*|crash\w*|go off|slide|"
+                              r"los(?:e|ing) (?:it|control|the (?:car|rear|back|rear end|back end)))\b|"
+                              r"^what happened(?: there| then)?$|\bwhy did (?:that|it) happen\b")
+    _RE_FFB = re.compile(r"\b(?:force feedback|f\.?f\.?b)\b.*\b(?:ok|okay|good|right|fine|strong|weak|high|low|clip\w*|check|set)\b|"
+                         r"\b(?:check|test|how(?:'s| is)) (?:my |the )?(?:force feedback|f\.?f\.?b)\b|\bis (?:my |the )?wheel clipping\b")
+    _RE_AIDS = re.compile(r"\b(?:turn|take|lower|reduce|drop|switch)\b.*\b(?:traction control|t\.? ?c|a\.? ?b\.? ?s|aids|assists)\b")
+    _RE_AIDS_ASK = re.compile(r"\b(?:can|could|should|shall) i\b|\bwhen (?:can|should|do) i\b|\bam i ready\b")
+    _RE_WHERE_START = re.compile(r"\bwhere (?:should|do|can|shall) i (?:start|begin)$|"
+                                 r"\bwhat (?:car|track|cars|tracks)(?: (?:and|or) (?:car|track))?(?: (?:should|do|can) i (?:start|begin|learn)(?: with| on| in)?| is (?:good|best|easy|easiest) for (?:a )?(?:beginners?|new drivers?))$|"
+                                 r"^(?!is (?:this|it|that)\b).*\b(?:easy|easiest|beginner|good first|best first) (?:car|track)\b")
+    _RE_NEWBIE_OFF = re.compile(r"\b(?:disable|cancel) (?:the )?(?:beginner|new driver|new-driver) mode\b|\b(?:turn|switch) off (?:the )?(?:beginner|new driver|new-driver) mode\b|\b(?:stop|leave|end) (?:the )?(?:beginner|new driver|new-driver) mode\b|"
+                                r"\b(?:beginner|new driver|new-driver) mode off\b|\bi'?m not (?:new|a beginner)\b")
+    _RE_NEWBIE = re.compile(r"\b(?:i'?m|i am) (?:brand |completely |totally |really )?(?:new(?: to (?:this|it|sim ?racing|racing|driving))?|a (?:complete |total )?(?:beginner|newbie|rookie|new driver))$|"
+                            r"^(?:(?:coach|please),? )*(?:(?:turn|switch)(?: on)? (?:the )?)?(?:beginner|new driver|new-driver) mode(?: on)?(?: please)?$")
+    _RE_LESSON_SKIP = re.compile(r"\bskip (?:the |this |that |my )?lesson\b")
+    _RE_LESSON_RESTART = re.compile(r"\b(?:start|restart|begin|reset|redo) (?:the |my )?lessons?(?: again| over| from the (?:start|beginning))?$|\bteach me(?: to drive| how to drive)?$")
+    _RE_LESSON = re.compile(r"^(?:(?:coach|please),? )*(?:what'?s|what is|repeat|tell me|give me|which is)? ?(?:the |my |that |this )?(?:next |current )?lesson(?: again)?$|"
+                            r"^what (?:lesson am i on|should i learn next)$")
+    _RE_RACE_TIPS = re.compile(r"\b(?:first race|race|race start) (?:tips|help)\b|\b(?:tips|help|advice) (?:for|with) (?:my |the |a )?(?:first )?race(?: start)?$|"
+                               r"\b(?:how do i|how to) (?:survive|get through) (?:turn (?:one|1)|the (?:start|first corner))\b")
+    _RE_PEDALS = re.compile(r"\b(?:check|test|calibrate) (?:my |the )?(?:wheel and pedals|pedals and wheel|wheel|pedals?)$|\b(?:pedal|pedals|wheel) (?:check|test)$")
+
+    def _new_driver_cmd(self, t):
+        """Wheel check, meanings, spins, aids, force feedback, lessons and first-race help. None: not one of these."""
+        c = self.coach
+        rk, f = getattr(c, "rookie", None), getattr(c, "last_frame", None)
+        if self._RE_MEAN_THAT.search(t):
+            line, done = self.voice.last_text, ()
+            if self._meant and line == self._meant[2]:
+                line, done = self._meant[0], self._meant[1]          # asked again: the next term in the same call
+            if not line:
+                return "I haven't said anything yet."
+            got = explain_line(line, done)
+            if got is None:
+                return ("That's all the racing words in that one. Ask me what a word means, and I'll explain it." if done else
+                        "There's no racing word in that one. If you missed it, say repeat.")
+            self._meant = (line, tuple(done) + (got[0],), got[1])
+            return got[1]
+        m = self._RE_MEAN_TERM.search(t)
+        if m:
+            text = explain_term(next(x for x in m.groups() if x))
+            if text:
+                return text
+        if self._RE_WHY_SPIN.search(t):
+            if rk.last_spin or re.search(r"spin|crash|los(?:e|ing)|slide", t):
+                return rk.spin_answer()
+            if "go off" in t:
+                return rk.off_answer()           # "what happened" with no spin to explain is a question for the AI
+        if self._RE_AIDS.search(t) and self._RE_AIDS_ASK.search(t) and not re.search(
+                r"\b(?:up|on|map|wet|rain)\b|\d", t):
+            with c.lock:
+                return rk.aids_answer()
+        if self._RE_FFB.search(t):
+            with c.lock:
+                return rk.ffb_answer()
+        if self._RE_WHERE_START.search(t) and not (f is not None and f.session == "race" and c.live()):
+            return first_drive(f.game if f is not None else None)
+        if self._RE_NEWBIE_OFF.search(t):
+            self.overlay.post(new_driver=False)
+            return rk.switch(False)
+        if self._RE_NEWBIE.search(t):
+            self.overlay.post(new_driver=True)
+            return rk.switch(True)
+        if self._RE_LESSON_SKIP.search(t) or self._RE_LESSON_RESTART.search(t) or self._RE_LESSON.search(t):
+            if f is not None and f.game in RALLY_GAMES and c.live():
+                return "The lessons are for circuits, not rally stages."
+            skip, again = bool(self._RE_LESSON_SKIP.search(t)), bool(self._RE_LESSON_RESTART.search(t))
+            was = rk.on
+            if not was:
+                self.overlay.post(new_driver=True)
+                rk.switch(True)
+            with c.lock:
+                line = rk.set_lesson(0) if again else rk.set_lesson(rk.step() + 1) if skip and was else rk.lesson_line()
+            return line if was else f"New-driver mode is on. {line}"
+        if self._RE_RACE_TIPS.search(t):
+            return rk.race_tips()
+        if self._RE_PEDALS.search(t):
+            if self.pedal_check is None:
+                return "Open Quick setup in the Settings tab to check your wheel and pedals."
+            if f is not None and c.live() and f.speed > 3:
+                return "Stop the car first, then ask me again."
+            self.pedal_check()
+            return ""
+        return None
+
     def local(self, t):
         """Instant commands. Anything that changes settings or data must be a short, explicit command,
         so questions like "should I reset my brake bias?" go to the engineer instead."""
@@ -17957,6 +19487,9 @@ class Conversation:
         t = t.strip().lower().rstrip(".!?")
         if len(t.split()) > 10:
             return None
+        new = self._new_driver_cmd(t)
+        if new is not None:
+            return new
         if self._RE_BRIEF_SKIP.search(t):
             b = c.last_setup_briefing or {}
             n = self.voice.cancel([b.get("strategist"), b.get("coach")] + list(getattr(c.crew, "_short_lines", ())))
@@ -18201,7 +19734,7 @@ class Conversation:
             s_line, c_line = c.collaborate_race_setup(c.last_frame, time.monotonic(), speak=False, use_openai=False,
                                                       user_query=t, show=bool(self._RE_SHEET.search(t)))
             if c.crew and c.crew.on("strategist"):
-                c.crew.say("strategist", s_line, time.monotonic(), urgent=True)
+                c.crew.say("strategist", s_line, time.monotonic(), urgent=True, asked=True)
             self.voice.last_text = f"{s_line} {c_line}"
             return c_line
         for _w, p_key, p_desc, p_named, p_to in self._PERSONAS:
@@ -18211,7 +19744,8 @@ class Conversation:
                 self.cfg["coach_personality"] = p_key
                 self.overlay.post(persona=p_key)
                 return f"Copy, coach personality set to {p_desc}."
-        return None
+        m = self._RE_WHAT_IS.search(t)           # last: "what's the pit window" is a question about this race
+        return explain_term(m.group("a"), live=True) if m else None
 
     # Commands the AI may pick for loosely worded speech ("can you shut up for a bit" -> "be quiet"). Only
     # commands that are harmless to get wrong: nothing that deletes laps or changes the car.
@@ -18220,7 +19754,9 @@ class Conversation:
                    "split deltas on", "split deltas off", "work on turn N for M laps", "stop the drill",
                    "skip the briefing", "full briefing", "show the setup sheet", "close the setup sheet",
                    "session report", "after race debrief", "how much fuel do i need", "tyre report", "damage report",
-                   "pit window", "who is ahead", "switch to apex coach", "switch to rotation coach",
+                   "pit window", "who is ahead", "what does that mean", "why did i spin", "next lesson", "skip the lesson",
+                   "new driver mode on", "new driver mode off", "check my pedals", "is my force feedback ok",
+                   "first race tips", "where should i start", "switch to apex coach", "switch to rotation coach",
                    "switch to composed coach", "switch to feel coach", "switch to exit coach", "switch to data coach")
     _RE_AI_CMD = re.compile("^(?:" + "|".join(re.escape(c).replace("N", r"\d{1,2}").replace("M", r"\d{1,2}")
                                               for c in AI_COMMANDS) + ")$")
@@ -18299,7 +19835,7 @@ class Conversation:
             self.history = (self.history + [("user", text), ("assistant", combined)])[-12:]
         self.overlay.post(rc_t=now(), rc_reply=combined, rc_ai=f"{src} · {now() - t0:.1f} s", tip=c_line)
         if self.coach.crew and self.coach.crew.on("strategist"):
-            self.coach.crew.say("strategist", s_line, now(), urgent=True)
+            self.coach.crew.say("strategist", s_line, now(), urgent=True, asked=True)
         else:
             self.voice.say(s_line, now(), "answer")
         self.voice.say(c_line, now(), "answer")
@@ -20205,6 +21741,7 @@ class App:
         self.coach = Coach(cfg, self.voice, self, REF_DIR, log=self.log)
         self.coach.crew = Crew(cfg, self.voice, self, log=self.log, coach=self.coach)
         self.conv = Conversation(cfg, self.coach, self.voice, self, log=self.log)
+        self.conv.pedal_check = lambda: PedalCheckRun.start(self.controls, self.voice, self.coach, self.log, by_radio=True)
         self.voice.events = self.post
         self.talk_pref = int(cfg.get("talk_level", 1))
         if self.talk_pref == 0 and cfg.get("talk_pref") in (1, 2):
@@ -20244,9 +21781,51 @@ class App:
         if not cfg.get("driver_name") and not cfg.get("name_asked"):
             r.after(400, self._ask_name)
 
-    def _ask_name(self):
-        """First launch (or Settings > Quick setup): three short steps so the coach can be heard and talked to:
-        the driver's name, where the voice plays (with a test call), and the push-to-talk wheel button."""
+    _SETUP_STEPS = 5
+
+    def _wheel_check_box(self, body, w, state):
+        """The wheel and pedal check inside Quick setup: a button, what to do now, and what it found."""
+        ttk = self.ttk
+        btn = ttk.Button(body, text="Start the check")
+        btn.pack(anchor="w")
+        now_lbl = ttk.Label(body, text="", style="Card.TLabel", font=self._font(12, True), wraplength=400, justify="left")
+        now_lbl.pack(anchor="w", pady=(10, 0))
+        found = ttk.Frame(body, style="Card.TFrame")
+        found.pack(anchor="w", fill="x", pady=(6, 0))
+
+        def poll():
+            state["poll"] = None
+            run = state["run"]
+            try:
+                if run is None:
+                    return
+                now_lbl.configure(text=run.text)
+                if not run.finished:
+                    state["poll"] = w.after(150, poll)
+                    return
+                state["run"] = None
+                btn.configure(state="normal", text="Run it again")
+                if run.check.done:
+                    n = len(run.check.faults())
+                    now_lbl.configure(text="All good." if not n else f"{n} thing{'s' if n != 1 else ''} to fix:")
+                    for _what, good, text in run.check.results:
+                        ttk.Label(found, text=("\u2713  " if good else "\u2717  ") + text, style="Mut.TLabel" if good else "Card.TLabel",
+                                  wraplength=400, justify="left").pack(anchor="w", pady=2)
+            except Exception:                    # the box was closed under it
+                state["run"] = None
+
+        def start():
+            for c in found.winfo_children():
+                c.destroy()
+            btn.configure(state="disabled", text="Checking\u2026")
+            state["run"] = PedalCheckRun.start(self.controls, self.voice, self.coach, self.log)
+            poll()
+        btn.configure(command=start)
+
+    def _ask_name(self, only=None):
+        """First launch (or Settings > Quick setup): five short steps so the coach can be heard and talked to: the
+        driver's name, how much they've driven, where the voice plays (with a test call), the wheel and pedal check,
+        and the push-to-talk wheel button. only: show just that step (3 = the wheel and pedal check)."""
         if getattr(self, "_setup_win", None) is not None:
             try:
                 self._setup_win.lift()
@@ -20256,7 +21835,7 @@ class App:
         tk, ttk = self.tk, self.ttk
         w = self._setup_win = tk.Toplevel(self.root)
         w.withdraw()             # built and placed off screen, then shown: no flash in the corner
-        w.title("Welcome to SimCoach")
+        w.title("Welcome to SimCoach" if only is None else "Wheel and pedal check")
         w.configure(bg=C["panel"])
         w.resizable(False, False)
         w.transient(self.root)
@@ -20277,15 +21856,25 @@ class App:
         skip_btn = ttk.Button(b, text="Skip setup")
         skip_btn.pack(side="right", padx=8)
         name = tk.StringVar(value=self.cfg.get("driver_name") or "")
-        state = {"step": 0, "poll": None}
+        new = tk.BooleanVar(value=bool(self.cfg.get("new_driver")))
+        state = {"step": 0, "poll": None, "run": None}
 
-        def close():
+        def stop_step():
+            """Leaving a step: stop what it was doing."""
             if state["poll"]:
                 try:
                     w.after_cancel(state["poll"])
                 except Exception:
                     pass
-            self.cfg["name_asked"] = True
+                state["poll"] = None
+            if state["run"] is not None:
+                state["run"].stop.set()
+                state["run"] = None
+
+        def close():
+            stop_step()
+            if only is None:
+                self.cfg["name_asked"] = True
             save_config(self.cfg)
             self._setup_win = None
             w.destroy()
@@ -20301,10 +21890,11 @@ class App:
             save_config(self.cfg)
 
         def show(step):
+            stop_step()
             state["step"] = step
             for c in body.winfo_children():
                 c.destroy()
-            step_lbl.configure(text=f"Step {step + 1} of 3")
+            step_lbl.configure(text=f"Step {step + 1} of {self._SETUP_STEPS}" if only is None else "")
             w.unbind("<Return>")
             if step == 0:
                 title.configure(text="What should your crew call you?")
@@ -20315,6 +21905,28 @@ class App:
                 ent.focus_set()
                 next_btn.configure(text="Next")
             elif step == 1:
+                title.configure(text="How much sim racing have you done?")
+                note.configure(text="If you're new, the coach uses plain words, gives one tip at a time and takes you through five "
+                                    "short lessons. You can change it in Settings.")
+                more = ttk.Label(body, text="", style="Mut.TLabel", wraplength=400, justify="left")
+
+                def picked():
+                    more.configure(text="" if not new.get() else "Easy places to start:\n" + "\n".join(
+                        f"\u2022  {g}: {car} at {track}" for g, (car, track) in FIRST_DRIVES.items()))
+                for val, txt in ((True, "I'm new to this"), (False, "I've done this before")):
+                    ttk.Radiobutton(body, text=txt, value=val, variable=new, command=picked).pack(anchor="w", pady=2)
+                more.pack(anchor="w", pady=(8, 0))
+                picked()
+                next_btn.configure(text="Next")
+            elif step == 3:
+                title.configure(text="Check your wheel and pedals")
+                note.configure(text="A one-minute test. The coach asks you to press each pedal and turn the wheel, then tells you if "
+                                    "anything needs fixing. Do it with the game closed or paused, so the wheel doesn't push back.")
+                self._wheel_check_box(body, w, state)
+                next_btn.configure(text="Next" if only is None else "Close")
+                if only is not None:
+                    skip_btn.pack_forget()
+            elif step == 2:
                 title.configure(text="Where should you hear the coach?")
                 note.configure(text="Pick your headset or speakers (a VR headset shows up here too), then play a test "
                                     "call. Nothing heard? Pick another and try again.")
@@ -20350,8 +21962,11 @@ class App:
             if step == 0:
                 save_name()
             elif step == 1:
+                self.vars["new_driver"].set(new.get())
                 self.save_settings(quiet=True)
-            if step >= 2:
+            elif step == 2:
+                self.save_settings(quiet=True)
+            if only is not None or step >= self._SETUP_STEPS - 1:
                 close()
             else:
                 show(step + 1)
@@ -20359,7 +21974,7 @@ class App:
         skip_btn.configure(command=close)
         w.protocol("WM_DELETE_WINDOW", close)
         _win_dark_titlebar(w)
-        show(0)
+        show(only or 0)
         w.update_idletasks()
         try:
             x = self.root.winfo_rootx() + (self.root.winfo_width() - w.winfo_reqwidth()) // 2
@@ -21263,6 +22878,7 @@ class App:
                        command=lambda a=action: self.clear_action(a)).grid(row=r_, column=3)
         ttk.Label(w, text="Click Set, then press the button on your wheel. Works while the game is focused.",
                   style="Mut.TLabel", wraplength=420, justify="left").pack(anchor="w", pady=(6, 0))
+        ttk.Button(w, text="Check wheel and pedals", command=lambda: self._ask_name(only=3)).pack(anchor="w", pady=(8, 0))
 
         c = self._card(right, fill="x")
         ttk.Label(c, text="Coaching", style="Sec.TLabel").pack(anchor="w", pady=(0, 6))
@@ -21283,6 +22899,12 @@ class App:
         for val, txt in (("focus", "Focus corners"), ("all", "Every corner"), ("off", "Off")):
             ttk.Radiobutton(bc, text=txt, value=val, variable=self.vars["brake_callouts"]).pack(side="left", padx=(0, 10))
         row(cg, 2, "Braking tones", bc)
+        self.vars["new_driver"] = tk.BooleanVar(value=bool(self.cfg.get("new_driver")))
+        ttk.Checkbutton(c, text="I'm new to this: plain words, one tip at a time, short lessons",
+                        variable=self.vars["new_driver"]).pack(anchor="w", pady=2)
+        self.vars["spin_explainer"] = tk.BooleanVar(value=bool(self.cfg.get("spin_explainer", True)))
+        ttk.Checkbutton(c, text="Tell me why when I spin or crash",
+                        variable=self.vars["spin_explainer"]).pack(anchor="w", pady=2)
         self.vars["split_callouts"] = tk.BooleanVar(value=bool(self.cfg.get("split_callouts")))
         w_ = ttk.Checkbutton(c, text="Split deltas: say the gap to your best at 1/3 and 2/3 of the lap",
                              variable=self.vars["split_callouts"])
@@ -22839,6 +24461,9 @@ class App:
         self.cfg["crew_language"] = _LANGUAGE_BY_LABEL.get(v["crew_language"].get(), "clean")
         self.cfg["briefing_mode"] = dict(BRIEFING_MODES).get(v["briefing_mode"].get(), "daily")
         self.cfg["sheet_autopop"] = bool(v["sheet_autopop"].get())
+        self.cfg["spin_explainer"] = bool(v["spin_explainer"].get())
+        if bool(v["new_driver"].get()) != bool(self.cfg.get("new_driver")):
+            self.coach.rookie.switch(v["new_driver"].get())
         self.cfg["udp_share_simhub"] = bool(v["udp_share_simhub"].get())
         self.cfg["simhub_link"] = bool(v["simhub_link"].get())
         self._apply_simhub_link()
@@ -23415,6 +25040,8 @@ class App:
                 self.vars["talk_level"].set(merged["talk"])
             if "tones" in merged:
                 self.vars["brake_callouts"].set(merged["tones"])
+            if "new_driver" in merged:
+                self.vars["new_driver"].set(bool(merged["new_driver"]))
             if "splits" in merged:
                 self.vars["split_callouts"].set(bool(merged["splits"]))
             if "persona" in merged and "coach_personality" in self.vars:
@@ -24219,6 +25846,7 @@ def main():
     coach = Coach(cfg, voice, overlay, REF_DIR, log=file_log)
     coach.crew = Crew(cfg, voice, overlay, log=file_log, coach=coach)
     conv = Conversation(cfg, coach, voice, overlay, log=file_log)
+    conv.pedal_check = lambda: PedalCheckRun.start(controls, voice, coach, file_log, by_radio=True)
     controls.on("repeat", lambda: voice.say(voice.last_text or "Nothing to repeat yet.", time.monotonic(), "urgent"))
     def _console_mute():
         muted = cfg.get("talk_level", 1) != 0

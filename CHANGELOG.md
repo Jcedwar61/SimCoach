@@ -2,6 +2,35 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.36
+* **I'm new to this:** one question in Quick setup (or a tick in Settings > Coaching, or say "I'm new to this")
+  switches the coach to everyday words, one tip at a time and praise for clean laps. No tenths, lap times or
+  setup talk.
+* **First-hour lessons:** in that mode, five short steps, each unlocked by doing the last: a clean lap, braking
+  in a straight line, finishing your braking before you turn, squeezing the throttle on, and three laps within a
+  second of each other. Say "what's my lesson", "skip the lesson" or "start the lessons again".
+* **Wheel and pedal check:** a one-minute guided test in Quick setup and Settings, or say "check my pedals". It
+  finds a pedal that never reaches 100 %, doesn't return to zero, jumps about or shares its signal with the
+  other one, and a wheel that is off centre or reads the wrong way round, and says how to fix each.
+* **"What does that mean?":** ask after any call and SimCoach explains the racing term in it in one sentence.
+  "What does understeer mean?" works at any time. No internet or AI key needed.
+* **Why you spun:** after a spin or crash the coach tells you the likely cause and what to do next time, for
+  example "You lost the rear because you lifted off mid-corner." This is on for everyone; untick it in Settings,
+  or ask "why did I spin?".
+* **Where to start:** ask "where should I start?" for an easy car and track in your sim. In new-driver mode it
+  also warns you, once, about a very hard first choice such as a Formula 1 car at the Nordschleife.
+* **When to turn the aids down:** ask "can I turn the traction control down?". It says yes after five clean laps
+  that are close together, one step at a time, and tells you to go back up if you then spin.
+* **Force feedback check:** ask "is my force feedback OK?" after a minute of driving, and it tells you whether
+  the wheel is set too strong and losing detail, too weak, or about right.
+* **First race helper:** for your first three races in new-driver mode: what to aim for, how to get through turn
+  one, and what each flag means the first time you see it. Ask for "first race tips" at any time.
+* **Known limits:** all of this was tested on simulated driving and a simulated wheel, not on real hardware or
+  in a game, so if the wheel check says something that doesn't fit, trust the wheel maker's own software. The
+  force feedback check works only in Assetto Corsa, ACC, rFactor 2 and iRacing. SimCoach can read the traction
+  control and ABS levels only in ACC; in other sims it goes by your laps alone. The lessons are for circuits,
+  not rally stages, and the cause of a spin is a best guess from your inputs.
+
 ## What's new in 6.35
 * **Starter laps at more circuits:** the library now has track shapes for 172 circuits and layouts, on top of
   the 24 built in, so SimCoach can call braking points from your first lap at far more places. They download by
