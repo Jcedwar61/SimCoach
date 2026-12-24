@@ -30,12 +30,12 @@ Supported sims (detected automatically)
   Assetto Corsa, Assetto Corsa Competizione (ACC), AC Rally, AC EVO*, Le Mans Ultimate (LMU),
   rFactor 2, Automobilista 2 (AMS2), RaceRoom, iRacing**, EA SPORTS WRC, F1 25, DiRT Rally 2.0
   (* AC EVO support is newer than the others; report anything that looks wrong. It has the spotter, race
-   position, flags and race length, but not gaps to other cars, tyre wear or damage.)
+   position, flags, race length and gaps to the cars ahead and behind, but not tyre wear or damage.)
   (Rally games - AC Rally, EA SPORTS WRC, DiRT Rally 2.0 - have no spotter, gaps, flags or pit calls: there
    are no other cars on a stage.)
-  (** iRacing: coaching, laps, fuel, gaps, flags and the crew work. iRacing doesn't share other cars'
-   positions or live tyre data, so SimCoach's spotter and tyre calls are off there (iRacing has its own
-   spotter), and one-click setup apply doesn't write iRacing setup files.)
+  (** iRacing: coaching, laps, fuel, gaps, flags, the crew and the spotter work. iRacing doesn't share live
+   tyre data, so tyre calls are off there. The setup sheet doesn't write iRacing setup files; ticking a
+   fuel or tyre pressure row asks iRacing's pit crew for it at your next stop.)
 
   Not supported (no public telemetry feed): NASCAR 25, NASCAR Heat 5, Project Motor Racing,
   WRC Generations, KartKraft, BeamNG.drive. If one of these is running, SimCoach tells you

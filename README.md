@@ -102,7 +102,7 @@ the log and data capture, and every advanced setting. Nothing is switched off wh
 
 Assetto Corsa, ACC, AC EVO, AC Rally, Le Mans Ultimate, rFactor 2, Automobilista 2 (*Shared Memory = Project
 CARS 2*), RaceRoom, iRacing, F1 25 (*UDP 20777, format 2025*), EA WRC and DiRT Rally 2.0. Shares port 20777
-with SimHub. iRacing has no spotter or tyre calls, and the rally games have no spotter (see
+with SimHub. iRacing has no tyre calls, and the rally games have no spotter (see
 [README.txt](README.txt)).
 
 ## Everything else it does
