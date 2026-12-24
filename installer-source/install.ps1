@@ -30,7 +30,7 @@ function Get-SimCoachProcs {
 }
 
 function Close-SimCoach {
-    $procs = Get-SimCoachProcs
+    $procs = @(Get-SimCoachProcs)
     if ($procs.Count -eq 0) { return $false }
     # Windows names one window per program, and that can be an overlay on top of the others: closing it leaves SimCoach
     # running. So ask again until the main window has had its turn, which saves the session.

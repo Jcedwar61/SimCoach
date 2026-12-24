@@ -122,6 +122,28 @@ run(cr, v, 6, lagging, per=1000)
 check([round(x) for x in cr.lap_times] == [100, 97, 92, 99, 90] and round(cr.best_lap) == 90,
       f"a last-lap time that comes late doesn't shift every lap by one ({cr.lap_times}, best {cr.best_lap})")
 
+
+def both_late(lap, p):                       # the lap clock keeps showing the finished lap for a moment as well
+    f_ = lagging(lap, p)
+    if lap and p <= 0.01:
+        f_.cur_time = T[lap - 1]
+    return f_
+
+
+cr, v = crew()
+run(cr, v, 6, both_late, per=1000)
+check([round(x) for x in cr.lap_times] == [100, 97, 92, 99, 90] and round(cr.best_lap) == 90,
+      f"...nor when the lap clock is late too ({cr.lap_times}, best {cr.best_lap})")
+
+for en in (None, 1.0):                       # qualifying with fuel (or energy) for the lap out, a flying lap and the lap in
+    cr, v = crew(crew_updates="important")
+    cr.update(frame(0, 0.0, session="qualifying", race_laps=0, position=0, fuel=6.0, in_pit=True), 0)
+    cr.fuel_laps, cr.energy_laps = [2.0 if en is None else 0.5] * 3, [0.1] * 3
+    run(cr, v, 3, lambda lap, p: frame(lap, p, session="qualifying", race_laps=0, position=0, fuel=(6.0 if en is None else 40.0)
+                                       - (2.0 if en is None else 0.5) * (lap + p), energy=None if en is None else 0.3 - 0.1 * (lap + p)))
+    box = [n for n, t in v.out if "Box this lap" in t]
+    check(box and min(box) >= 200, f"a flying lap isn't cut short with exactly two laps in the tank ({v.out})")
+
 cr, v = crew(coach=type("C", (FakeCoach,), {"applied_setup": {"pit_stops": 1}})(), crew_updates="important")
 said = run(cr, v, 7, lambda lap, p: frame(lap, p, fuel=99 - 2.0 * (lap + p), rain=0.8 if lap >= 5 else 0.0))
 check(any("Make it our stop for wets. " in t for t in said) and not any("wets and fuel" in t for t in said),
@@ -246,7 +268,11 @@ drills = []
 coach.start_drill = lambda ci, laps=5: drills.append((ci + 1, laps)) or "drill"
 for said_, want in (("work on turn two", [(2, 5)]), ("work on turn to", [(2, 5)]), ("work on turn to for 3 laps", [(2, 3)]),
                     ("practice turn three for ten laps please", [(3, 10)]), ("don't work on turn two", []),
-                    ("should i work on turn two", []), ("focus on turn to apex", []), ("how do i practice turn three", [])):
+                    ("should i work on turn two", []), ("focus on turn to apex", []), ("how do i practice turn three", []),
+                    ("how about we work on turn two", [(2, 5)]), ("do drill turn 3 for five laps", [(3, 5)]),
+                    ("when i'm ready, practice turn two", [(2, 5)]), ("is it ok if we practice turn two", [(2, 5)]),
+                    ("i never get it right, practice turn three", [(3, 5)]), ("i don't want to work on turn two", []),
+                    ("when should i work on turn two", []), ("do i need to work on turn two", [])):
     drills.clear()
     conv.local(said_)
     check(drills == want, f"{said_!r}: drill {want or 'not started'} (got {drills})")
@@ -257,7 +283,9 @@ for q in ("how do i improve my lap time", "what's the lap time of the car ahead"
           "what should my target speed be in turn two"):
     a = conv.local(q) or ""
     check(not a.startswith("Last lap") and "The target is" not in a, f"{q!r} isn't answered with a lap time ({a[:80]})")
-check((conv.local("what was my lap time") or "").startswith("Last lap"), "'what was my lap time' still is")
+for q in ("what was my lap time", "was that a good lap time", "is my lap time good", "did my lap time improve",
+          "did i improve my lap time"):
+    check((conv.local(q) or "").startswith("Last lap"), f"{q!r} still is ({conv.local(q)})")
 a = conv.local("how much fuel am i using per lap") or ""
 check("a lap." in a, f"fuel per lap is what was asked ({a})")
 
@@ -301,7 +329,14 @@ with open(old, "w", encoding="utf-8") as fh:
 co.key, co.track_len = (was[0], names[1], was[2]), 1900.0
 check(not co.load() and os.path.exists(old), "a lap saved before layouts had names isn't used on another layout, and is kept")
 co.key, co.track_len = (was[0], names[0], was[2]), 3640.0
-check(co.load() and co.best_time == 95.0 and not os.path.exists(old), "...it moves to the layout it was driven on")
+check(co.load() and co.best_time == 95.0 and os.path.exists(old), "...it moves to the layout it was driven on, and the old file is kept")
+os.remove(co._path())
+check(not co.load(), "...once: a reference deleted there doesn't come back")
+json.dump(dict(saved_lap(4000.0, 95.0), key=list(was)), open(old, "w"))
+co.key, co.track_len = (was[0], names[1], was[2]), 4120.0
+check(not co.load(), "a layout 3 percent longer (a chicane) isn't given the lap")
+co.key, co.track_len = (was[0], names[0], was[2]), 4000.0
+check(co.load(), "...and the right one still gets it")
 
 # --- F1: the car's name comes late --------------------------------------------------------------------------------
 sc._UDPPort.subscribe = classmethod(lambda c, p, r, primary=True: None)
@@ -350,6 +385,43 @@ class Stream:
 sd.InputStream, sys.modules["sounddevice"] = Stream, sd
 check(sc.open_input({"mic_api": "auto"}, "Headset", None)[0].device in (0, None),
       "a headset that was unplugged: the Windows default microphone is used")
+
+
+sd._up, sd._bad = True, 0
+
+
+def sd_stop():
+    if not sd._up:
+        raise RuntimeError("PortAudio not initialized")
+    sd._up = False
+
+
+def sd_start():
+    if sd._bad:
+        sd._bad -= 1
+        raise RuntimeError("Error initializing PortAudio")
+    sd._up = True
+
+
+sd._terminate, sd._initialize = sd_stop, sd_start
+sd._bad = 1
+sc._refresh_inputs(sd)
+sc._refresh_inputs(sd)
+check(sd._up, "PortAudio is started again after a restart that failed once")
+Stream.active, Stream.stop, Stream.close = True, lambda s: None, lambda s: None
+li, logs = sc.Listener.__new__(sc.Listener), []
+li.cfg, li.log, li._stream, li._device_sig, li._api = {"mic": "Headset", "mic_api": "auto"}, logs.append, None, None, None
+li._ensure_stream(sd)
+check(li._spare and li._stream.device in (0, None) and any("default microphone" in x for x in logs),
+      f"a busy headset: the default microphone stands in, and the log says so ({logs})")
+for _ in range(5):
+    li._retry_chosen(sd)
+    li._ensure_stream(sd)
+check(len(logs) == 2 and li._stream is not None, f"...without filling the log while it waits ({logs})")
+busy, Stream.__init__ = Stream.__init__, lambda s, **k: setattr(s, "device", k.get("device"))
+li._retry_chosen(sd)
+check(not li._spare and li._stream.device == 1, "...and the headset is used again once it works")
+Stream.__init__ = busy
 
 
 class Dev:

@@ -94,8 +94,8 @@ What's new (latest updates)
     * Fixed: "don't work on turn two" started a drill; questions about target pressures, a good lap time or fuel
       per lap got the wrong answer; one-word commands could be lost.
     * Fixed: quiet mode, tones, splits and personality changed by voice or wheel button were lost on restart.
-    * Fixed: wheel buttons stopped after a short USB dropout; an unplugged microphone didn't fall back to the
-      Windows default.
+    * Fixed: wheel buttons stopped after a short USB dropout; with your microphone unplugged or busy, the
+      Windows default now stands in until it works again.
     * Fixed: LMP2 and LMP3 at Le Mans were measured against a Hypercar, and F2 against Formula 1.
     * Fixed: overlays placed against the left or top edge jumped away.
     * Fixed: updating with an overlay open didn't save the session.

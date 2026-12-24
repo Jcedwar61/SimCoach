@@ -204,8 +204,8 @@ wheel's range. The overlays have been tested with simulated data, not yet in the
   is ignored.
 - **Settings:** quiet mode, braking tones, split times and the coach's personality are kept after a restart when you
   change them by voice or wheel button.
-- **Wheel and microphone:** wheel buttons keep working after a short USB dropout, and an unplugged microphone falls back
-  to the Windows default.
+- **Wheel and microphone:** wheel buttons keep working after a short USB dropout, and if your microphone is
+  unplugged or busy, the Windows default stands in until it works again.
 - **Targets:** LMP2 and LMP3 cars at Le Mans aren't measured against a Hypercar's lap, nor F2 against Formula 1.
 - **Overlays:** one placed against the left or top edge stays there, and a long tip no longer runs under the pedals.
 - **Installer:** updating or uninstalling with an overlay open now saves your session first.

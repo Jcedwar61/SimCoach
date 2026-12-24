@@ -5640,7 +5640,8 @@ def _api_kind(hostapi_name):
 def _input_hostapis(sd, cfg):
     """Host API kinds to look at, best first: the chosen one when set, else every one (MME last)."""
     try:
-        kinds = {_api_kind(a["name"]) for a in sd.query_hostapis()} - {None}
+        with _SD_LOCK:
+            kinds = {_api_kind(a["name"]) for a in sd.query_hostapis()} - {None}
     except Exception:
         return []
     want = cfg.get("mic_api") or "auto"
@@ -5704,7 +5705,10 @@ def _refresh_inputs(sd):
     """Look for microphones again: PortAudio only makes its list when it starts. Called with no stream open."""
     try:
         with _SD_LOCK:
-            sd._terminate()
+            try:
+                sd._terminate()
+            except Exception:                    # not running, because the last restart failed: only start it
+                pass
             sd._initialize()
     except Exception as e:
         file_log(f"Couldn't look for microphones again: {type(e).__name__}: {e}")
@@ -5729,17 +5733,19 @@ def _input_candidates(cfg, name):
     return best + rest + default             # Windows still lists a headset that has just been unplugged
 
 
-def open_input(cfg, device, callback, blocksize=1024):
-    """Open the microphone mono and return (stream, host API kind, sample rate). WASAPI is preferred, in shared
+def open_input(cfg, device, callback, blocksize=1024, only_chosen=False):
+    """Open the microphone mono and return (stream, host API kind, sample rate, whether another microphone than the
+    chosen one had to be used). WASAPI is preferred, in shared
     mode so it can never take the mic exclusively, and 16 kHz is tried first. The chosen mic is retried on the
     other host APIs before giving up, and a mic that has gone (an unplugged headset) falls back to the Windows
-    default instead of failing outright."""
+    default instead of failing outright (not with only_chosen)."""
     import sounddevice as sd
     errors = []
     tried_default = False
     for idx, kind in _input_candidates(cfg, device):
+        spare = bool(device) and idx is None
         if idx is None:
-            if tried_default:
+            if tried_default or (spare and only_chosen):
                 break
             tried_default = True
         for rate in ([SPEECH_RATE, 48000, 44100] if kind in ("wasapi", "directsound") else [None]):
@@ -5766,7 +5772,7 @@ def open_input(cfg, device, callback, blocksize=1024):
                         idx = None
                 stream = sd.InputStream(**kw)
                 stream.start()
-                return stream, kind, rate
+                return stream, kind, rate, spare
             except Exception as e:
                 errors.append(f"{kind or 'Windows default'} {rate or ''}: {e}")
     raise RuntimeError("; ".join(errors[-3:]) or "no input device")
@@ -5870,12 +5876,43 @@ class Listener:
     def _open_mic(self, sd, name):
         """Open the microphone; returns the host API kind for the radio check."""
         t_open = time.monotonic()
-        stream, kind, rate = open_input(self.cfg, name, self._on_audio)
+        self._use_stream(open_input(self.cfg, name, self._on_audio), name, t_open)
+        return self._api
+
+    _spare = False                               # another microphone is standing in for the chosen one
+    _chosen_at, _chosen_tries, _mic_said = 0.0, 0, None
+
+    def _use_stream(self, opened, name, t_open):
+        stream, kind, rate, self._spare = opened
+        self._chosen_at = time.monotonic() + 15.0
         self._stream, self._api, self._rate = stream, kind, rate
         self._preroll = deque(maxlen=max(1, int(rate * PREROLL_S / 1024)))
+        said = (name, self._spare)
+        if self._spare and said == self._mic_said:
+            return                               # looking for the chosen one again closed it for a moment
+        self._mic_said = said
         self.log(f"Microphone open: {kind or 'Windows default'} at {rate} Hz "
                  f"({time.monotonic() - t_open:.2f} s)")
-        return kind
+        if self._spare:
+            self.log(f"{name} can't be used right now, so SimCoach is listening on the Windows default microphone until it can.")
+
+    def _retry_chosen(self, sd):
+        """Another microphone is standing in: go back to the chosen one once it works (it was asleep, in use or
+        unplugged). Between presses only. A headset plugged back in is only found by restarting PortAudio, which needs
+        the stream closed, so that's done less often."""
+        name, t = self.cfg.get("mic") or "", time.monotonic()
+        self._chosen_at = t + 15.0
+        self._chosen_tries += 1
+        if self._chosen_tries % 4 == 0:
+            self._close_stream()
+            _refresh_inputs(sd)
+        try:
+            opened = open_input(self.cfg, name, self._on_audio, only_chosen=True)
+        except Exception:
+            return                               # still not there (a closed stream is opened again by the caller's loop)
+        self._close_stream()
+        self._use_stream(opened, name, t)
+        self._chosen_tries = 0
 
     def _close_stream(self):
         stream, self._stream = self._stream, None
@@ -5929,6 +5966,9 @@ class Listener:
                 if self._held(kb):
                     self._clip(np, sd, kb, online)
                 else:
+                    if self._spare and self._stream is not None and self._device_sig == (self.cfg.get("mic") or "") \
+                            and time.monotonic() >= self._chosen_at:
+                        self._retry_chosen(sd)
                     if self._stream is None and time.monotonic() >= mic_retry:
                         try:
                             self._ensure_stream(sd)
@@ -10717,10 +10757,10 @@ class Coach:
 
     def _adopt_layout_legacy(self):
         """Before 6.37 all layouts of a circuit shared one name in iRacing and AC EVO. A lap saved under that name moves
-        to this layout's when the distance it covers is this layout's length; otherwise it stays where it is."""
+        to this layout's when the distance it covers is this layout's length; otherwise it stays where it is. The old file
+        is kept, with a note of where its lap went, so nothing is lost if two layouts are nearly the same length."""
         key = self.key
-        if not key or key[0] not in ("iRacing", "AC EVO") or not key[1].endswith(")") or " (" not in key[1] \
-                or not self.track_len:
+        if not key or key[0] not in ("iRacing", "AC EVO") or not key[1].endswith(")") or " (" not in key[1]:
             return
         was = (key[0], key[1].rsplit(" (", 1)[0], key[2])
         try:
@@ -10729,19 +10769,22 @@ class Coach:
             old = ref_file_path(self.store_dir, was)
             with open(old, encoding="utf-8") as fh:
                 d = json.load(fh)
-            if d.get("key") != list(was) or ref_problem(d):
+            if d.get("key") != list(was) or ref_problem(d) or key[1] in (d.get("moved_to") or ()):
+                return
+            if not self.track_len:
+                self.log(f"The lap saved for {was[1]} isn't used: the sim doesn't give this layout's length to match it with.")
                 return
             v, t = d["ref"]["speed"], d["ref"]["t"]
             dist = sum((t[i] - t[i - 1]) * (v[i] + v[i - 1]) / 7.2 for i in range(1, BINS))
-            if not abs(dist / self.track_len - 1.0) <= 0.04:
+            if not abs(dist / self.track_len - 1.0) <= 0.015:
                 return
-            d["key"] = list(key)
-            new = self._path()
-            write_file_atomic(new, json.dumps(d, separators=(",", ":")))
-            os.remove(old)
+            gone = list(d.pop("moved_to", None) or ()) + [key[1]]
+            write_file_atomic(old, json.dumps(dict(d, moved_to=gone), separators=(",", ":")))
+            write_file_atomic(self._path(), json.dumps(dict(d, key=list(key)), separators=(",", ":")))
             olds, news = old.replace(".json", ".sessions.json"), self._sessions_path()
             if os.path.exists(olds) and not os.path.exists(news):
-                os.replace(olds, news)
+                with open(olds, encoding="utf-8") as fh:
+                    write_file_atomic(news, fh.read())
             self.log(f"Saved lap moved to its own layout: {key[1]}")
         except FileNotFoundError:
             pass
@@ -14170,6 +14213,7 @@ class Crew:
         self.tl = {"last": None, "t": -99.0, "pen": None, "stops": None}
         self.lap_times = []
         self.green_laps, self._lap_flag = [], False       # laps in a row of this stint with no caution or yellow in them
+        self._lap_end = None                 # the finished lap's clock, while the sim still shows it on the new lap
         self._last_mid, self._lap_hi, self._lap_step = None, 0.0, 0.0     # _lap_step: the lap clock's step between frames
         self.best_lap = None
         self.lap_pit = False
@@ -14772,7 +14816,7 @@ class Crew:
                 and not (self._prev_pct > 0.88 and f.pct < 0.12))):
             if f.session == "race" and f.laps_done == 0 and f.game not in RALLY_GAMES and not self.race_finished:
                 self._new_race(f)                   # the race was restarted on its first lap
-            self._lap_flag, self._lap_hi, self._last_mid = False, 0.0, None
+            self._lap_flag, self._lap_hi, self._last_mid, self._lap_end = False, 0.0, None, None
             self.fuel_at_line = f.fuel if (f.fuel > 0 and f.pct < 0.08) else None
             self.energy_at_line = f.energy if (f.energy is not None and f.energy > 0 and f.pct < 0.08) else None
             self.lap_pit = f.in_pit and moving
@@ -14784,7 +14828,9 @@ class Crew:
             self.energy_at_line = f.energy
         if f.flag in self.CAUTION_FLAGS or f.flag == "yellow":
             self._lap_flag = True
-        if same_lap and self.last_laps is not None:
+        if self._lap_end is not None and f.cur_time < self._lap_end - 5.0:
+            self._lap_end = None
+        if same_lap and self.last_laps is not None and self._lap_end is None:
             if f.cur_time > self._lap_hi:
                 self._lap_step, self._lap_hi = min(1.5, f.cur_time - self._lap_hi), f.cur_time
             if f.cur_time > 5.0:
@@ -14803,7 +14849,7 @@ class Crew:
                 self.lap_invalid = bool(f.off_track or f.lap_invalid)
                 self.report_due = None
             self.last_laps = f.laps_done
-            self._lap_flag, self._lap_hi, self._last_mid = False, 0.0, None
+            self._lap_flag, self._lap_hi, self._last_mid, self._lap_end = False, 0.0, None, None
         elif self.last_laps is None:
             self.last_laps = f.laps_done
         if line:
@@ -14823,6 +14869,9 @@ class Crew:
             # the sim's last-lap time can lag a moment behind its lap counter (see Coach.finish_lap): it still shows the
             # lap before, so this lap's own clock is used
             last, own = f.last_time, self._lap_hi
+            if own > 10 and f.cur_time > own - 5.0:     # the lap clock is late too: it still shows the finished lap
+                own = f.cur_time if own < f.cur_time < own + 2.0 else own
+                self._lap_end = own
             if own > 10 and self._last_mid is not None and abs(last - self._last_mid) < 1e-4 \
                     and abs(last - own) > 0.05 + self._lap_step:
                 last = own
@@ -14837,7 +14886,7 @@ class Crew:
             elif self.lap_pit:
                 self.green_laps = []
             self._lap_flag = False
-            self._lap_hi = f.cur_time
+            self._lap_hi = f.cur_time if self._lap_end is None else 0.0
             self.lap_pit = f.in_pit and moving
             self.lap_invalid = bool(f.off_track or f.lap_invalid)
             self.report_due = now + 4.0
@@ -15216,14 +15265,15 @@ class Crew:
                 if (left is None and f.session == "race" and not f.race_laps and f.time_left is None
                         and "last" in self.strat["said"]):
                     left = 1.0              # timed race, clock run out: this is the last lap
+                box = self._box_mark(f)
                 for mark, text, urgent in () if (f.session == "race" and left is not None
                                                  and laps_fuel >= left - 0.05) else (
                         # these are said on the line: with less than two laps in the tank this lap's pit entry is the
                         # last one the car can reach
-                        (2.05, "Box this lap or you'll run dry.", True), (3.05, "Two laps of fuel left. Box soon.", False),
+                        (box, "Box this lap or you'll run dry.", True), (3.05, "Two laps of fuel left. Box soon.", False),
                         (4.05, "Fuel for three more laps.", False)):
                     if laps_fuel < mark and f"fuel{mark}{self.stint}" not in E["said"]:
-                        E["said"].update(f"fuel{m}{self.stint}" for m in (2.05, 3.05, 4.05) if m >= mark)
+                        E["said"].update(f"fuel{m}{self.stint}" for m in (box, 3.05, 4.05) if m >= mark)
                         self.say("engineer", text, now, urgent)
                         break
             elif fpl:
@@ -15244,6 +15294,12 @@ class Crew:
             self._temps(f, now)
             self._track_limits(f, now)
             self._penalties(f, now)
+
+    @staticmethod
+    def _box_mark(f):
+        """Laps left on the line below which this lap's pit entry is the last one the car can reach. Two laps in the tank
+        outside a race is a flying lap and the lap in, so that's not cut short."""
+        return 2.0 if f.session == "race" else 1.95
 
     def _energy_calls(self, f, now):
         """Virtual energy (LMU Hypercar / GT3, RaceRoom classes that use it): in those classes it, not the tank, usually
@@ -15271,11 +15327,12 @@ class Crew:
                 E["said"].add(f"eshort{st}")
                 self.say("engineer", "We're a touch short on energy to the flag. Lift and coast into the big stops.", now)
             return
-        for mark, text, urgent in ((2.05, "Box this lap or you'll run out of energy.", True),
+        box = self._box_mark(f)
+        for mark, text, urgent in ((box, "Box this lap or you'll run out of energy.", True),
                                    (3.05, "Two laps of energy left. Box soon.", False),
                                    (4.05, "Energy for three more laps.", False)):
             if laps_e < mark and f"energy{mark}{st}" not in E["said"]:
-                E["said"].update(f"energy{m}{st}" for m in (2.05, 3.05, 4.05) if m >= mark)
+                E["said"].update(f"energy{m}{st}" for m in (box, 3.05, 4.05) if m >= mark)
                 self.say("engineer", text, now, urgent)
                 break
 
@@ -20255,6 +20312,9 @@ class Conversation:
     _RE_LAST_LAP = re.compile(r"\b(last lap|lap time)\b")
     # "lap time" in a question about something other than the lap just done
     _RE_LAP_ASK = re.compile(r"(?=.*\blap time\b).*\b(should|good|improve|better|faster|quicker|target|ahead|behind|his|her|their|leader'?s?)\b")
+    # ... and one about the driver's own last lap after all
+    _RE_LAP_MINE = re.compile(r"^(?:(?:coach|ok|okay|so|hey),? )*(?:was|is|did)\b(?!.*\b(?:target|ahead|behind|his|her|their|leader'?s?|than)\b)"
+                              r".*\b(?:that|my)\b.*\blap time\b")
     _RE_BEST_LAP = re.compile(r"\bbest (lap|time)\b")
     _RE_CAPTURE = re.compile(
         r"^((ok|okay|right|coach|please),? )*(can you |could you )?(please )?"
@@ -20338,7 +20398,13 @@ class Conversation:
     _RE_DRILL_STOP = re.compile(r"\b(?:stop|end|cancel|finish|quit)\s+(?:the\s+|this\s+|my\s+)?(?:drill|practice drill)\b")
 
     _RE_POLITE_END = re.compile(r"[ ,]*(?:please|now|coach|mate)?[ .?!]*")
-    _RE_ASKS_ABOUT = re.compile(r"^(?:should|shall|how|why|what|when|which|is|are|am|do|does|did|was|were|who)\b")
+    _RE_ASKS_ABOUT = re.compile(r"^(?!(?:how|what) about\b)(?!do (?:a |the |some )?drill\b)"
+                                r"(?!(?:is|are) (?:it|that|you) (?:ok|okay|all ?right|fine|cool) (?:if|to|with)\b)"
+                                r"(?:should|shall|how|why|what|when (?:do|does|did|should|shall|will|can|could|is|are|was)|which|is|are|"
+                                r"am|do|does|did|was|were|who)\b")
+    # "don't work on ...", but not "I never get it right, work on ..."
+    _RE_DRILL_NO = re.compile(r"\b(?:don'?t|do not|not|never|no need)\b(?:\s+(?:to|want|wanna|need|have|going|gonna|really|"
+                              r"feel|like|make|let|me|us|i|we|you|start|do|the|a|another|that|this|any|more))*\s*$")
 
     def _num(self, w):
         if w is None:
@@ -20538,7 +20604,8 @@ class Conversation:
         m_dr = self._RE_DRILL.search(t)
         if m_dr and m_dr.group(1) in ("to", "too", "for") and not (m_dr.group(2) or self._RE_POLITE_END.fullmatch(t[m_dr.end():])):
             m_dr = None                          # "focus on turn to apex" isn't turn two
-        if m_dr and self._num(m_dr.group(1)) and not self._RE_NEGATED.search(t) and not self._RE_ASKS_ABOUT.search(t):
+        if m_dr and self._num(m_dr.group(1)) and not self._RE_DRILL_NO.search(t[:m_dr.start()]) \
+                and not self._RE_ASKS_ABOUT.search(t):
             return c.start_drill(self._num(m_dr.group(1)) - 1, self._num(m_dr.group(2)) or 5)
         if self._RE_RADIO.search(t):
             return f"Loud and clear, {self.cfg.get('driver_name') or 'driver'}."
@@ -20619,7 +20686,8 @@ class Conversation:
                         f". {p['tip'].rstrip('.')}" if p.get("tip") else "")
                 lines.append(f"{c.turn(p['ci'])}: {how}.")
             return "Today's goal. " + " ".join(lines)
-        lap_ask = bool(self._RE_LAP_ASK.search(t)) and not self._RE_LAST_LAP_ONLY.search(t)
+        lap_ask = bool(self._RE_LAP_ASK.search(t)) and not self._RE_LAST_LAP_ONLY.search(t) \
+            and not self._RE_LAP_MINE.search(t)
         if (self._RE_TARGET.search(t) or (lap_ask and re.search(r"\b(should|good|target)\b", t))) \
                 and not re.search(r"\b(pressures?|temps?|temperatures?|tyres?|tires?|speed|fuel|ahead|behind)\b", t):
             tg = c.target()
