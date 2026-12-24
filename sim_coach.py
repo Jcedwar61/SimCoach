@@ -8658,6 +8658,8 @@ class PedalCheck:
             if ax in pedals:
                 continue
             b = self.base[ax]
+            if s == "throttle" and ax == brake and ax in self.data.get("brake_off", {}):
+                b = self.data["brake_off"][ax][2]        # some pedals read 0 until they're touched: measure from let go
             down, up = b - self.lo[ax], self.hi[ax] - b
             if s == "throttle" and ax == brake:
                 was = self.data["brake"][ax]
@@ -9129,7 +9131,7 @@ def lesson_check(step, lap):
                 break
             if thr[k] < 0.85 or min(spd[max(0, a - int(0.05 * BINS)):a + 1]) < 5:
                 continue
-            up = max(thr[a:k + 1])
+            up, a_end = max(thr[a:k + 1]), k
             took = t[k] - t[a - 1]
             lifted = False
             hi = 0.0
@@ -9142,9 +9144,14 @@ def lesson_check(step, lap):
                     if max(lap["brk"][j:e + 1]) > 0.1 or max(thr[j:e + 1]) < hi - 0.2:
                         lifted = True
                         break
+            if lifted:                           # the throttle coming back on again is still this corner
+                while k < BINS and thr[k] >= 0.2:
+                    k += 1
+                while k < BINS and thr[k] < 0.85 and lap["brk"][k] <= 0.1:
+                    k += 1
             n += 1
-            bad = (1.0 if any(spin[a:min(BINS, k + 5)]) else 0.0) + (0.7 if lifted else 0.0) + max(0.0, 0.35 - took)
-            ok_ = up >= 0.85 and took >= 0.35 and not lifted and not any(spin[a:min(BINS, k + 5)])
+            bad = (1.0 if any(spin[a:min(BINS, a_end + 5)]) else 0.0) + (0.7 if lifted else 0.0) + max(0.0, 0.35 - took)
+            ok_ = up >= 0.85 and took >= 0.35 and not lifted and not any(spin[a:min(BINS, a_end + 5)])
             good += ok_
             if not ok_ and (worst is None or bad > worst[0]):
                 worst = (bad, a)
@@ -9314,14 +9321,14 @@ class Rookie:
             B.clear()
             self.pend = None
             return
-        if f.speed > 40 and abs(f.steer) > self.smax:
-            self.smax = abs(f.steer)
         near = bool(f.side_cars and any(f.side_cars))
         if not near and f.others and f.pos is not None:
             near = any(math.hypot(o[0] - f.pos[0], o[2] - f.pos[2]) < 6.0 for o in f.others)
         B.append((now, f.speed, f.throttle, f.brake, f.steer, f.wheel_kmh, bool(f.off_track), f.pct, near))
         while now - B[0][0] > 7.0:
-            B.popleft()
+            x = B.popleft()                      # counted once it's 7 s old: a spin's own opposite lock isn't normal driving
+            if x[1] > 40 and abs(x[4]) > self.smax:
+                self.smax = abs(x[4])
         if self.pend is not None:
             if now - self.pend[0] >= 1.0:
                 _t, kind, snap, clock = self.pend
@@ -9359,6 +9366,7 @@ class Rookie:
         (what, text), at = got
         ci = self._corner_at(at)
         self.last_spin = {"what": what, "text": text, "ci": ci, "lap": self.c.lap_no + 1}
+        self.buf.clear()
         self.spins += 1
         self.spun = True
         self.streak = []
@@ -9420,11 +9428,22 @@ class Rookie:
                     break
             if catch is not None:
                 break
+        if catch is None and kind == "stop":     # no correction at all: the rear wheels tell it was sideways
+            since = None
+            for x in B:
+                if x[5] and x[1] > 40 and x[3] < 0.1 and max(x[5][2], x[5][3]) < 0.75 * x[1] and end - x[0] <= 5.5:
+                    since = x[0] if since is None else since
+                    if x[0] - since >= 0.3:
+                        catch = max(B[0][0], since - 0.3)
+                        break
+                else:
+                    since = None
         fast = max(range(len(B)), key=lambda k: (B[k][1] > 60, k))      # the last moment at speed
         off = next((x[0] for x in B if x[6] and x[0] >= B[fast][0] - 4.0), None)
         if kind == "stop" and off is not None:   # pulled over onto the grass and parked: slow, and gently
             at_off = next(x for x in B if x[0] == off)
-            if at_off[1] < 60 or at_off[1] - B[-1][1] < 25 * (end - off):
+            meant = at_off[1] < 100 and not any(x[3] > 0.5 for x in B if off - 1.0 <= x[0] <= off)     # maybe
+            if at_off[1] < 60 or at_off[1] - B[-1][1] < (25 if meant else 12) * (end - off):
                 off = None
         if kind == "stop" and catch is None and off is None:
             return None
@@ -9441,7 +9460,11 @@ class Rookie:
             return ("contact", "That was contact with another car. Leave more room beside you, and brake a little earlier when "
                                "there's a car close ahead."), at
         if off is not None and (catch is None or off < catch):          # it left the track first
-            if len(fronts) >= 3:
+            k = next(j for j, x in enumerate(B) if x[0] == off)
+            if k == 0 or B[k - 1][6]:            # a long slide: how it left the road is no longer in these seconds
+                return ("off", "You went off the edge of the track and lost it there. If two wheels go off, hold the wheel steady, slow "
+                               "down gently, and come back on slowly."), at
+            if sum(1 for x in fronts if x[0] < off) >= 3:       # on the road: any brake locks a wheel on grass
                 return ("lock", "You locked the front wheels, so the car went straight on. Next time, press the brake a little less "
                                 "hard, or a little earlier."), at
             if sum(1 for x in last if x[3] > 0.3) >= len(last) // 2:
@@ -9480,8 +9503,14 @@ class Rookie:
         s = self.last_spin
         if not s:
             return "I haven't seen a spin or crash here that I can explain."
-        where = f"In {self.c.turn(s['ci'])[0].lower()}{self.c.turn(s['ci'])[1:]}: " if s["ci"] is not None else ""
-        return where + s["text"]
+        turn = f"n {self.c.turn(s['ci'])[0].lower()}{self.c.turn(s['ci'])[1:]}" if s["ci"] is not None else ""
+        if not self.recent_spin():
+            return f"The last one was on lap {s['lap']}{', i' + turn if turn else ''}: {s['text']}"
+        return (f"I{turn}: " if turn else "") + s["text"]
+
+    def recent_spin(self):
+        """A spin on this lap or the last one."""
+        return bool(self.last_spin) and self.c.lap_no + 1 - self.last_spin["lap"] <= 1
 
     # --- driving aids ---------------------------------------------------------------------------------------------
     def steady(self):
@@ -9639,6 +9668,9 @@ class Rookie:
                 self._save()
                 return ("This game doesn't tell me how far you turn the wheel, so I'll leave out the braking lessons. "
                         + self.lesson_line()), False, None
+            if r is None and k == 3 and sum(x >= 0.85 for x in filled["thr"]) < 0.05 * BINS:
+                return ("I couldn't judge lesson 4 on that lap, because you never pressed the throttle all the way down. Do that on "
+                        "the straights, once the wheel is straight."), False, None
             if r is None:
                 return (f"I couldn't judge lesson {k + 1} on that lap: there isn't enough hard braking and turning here. Try another "
                         "track, or say skip the lesson."), False, None
@@ -11466,7 +11498,7 @@ class Coach:
 
     def collaborate_race_setup(self, f: Optional[Frame], now: float, speak: bool = True,
                                use_openai: bool = True, user_query: str = "", show: bool = False,
-                               session_start: bool = False) -> tuple[str, str]:
+                               session_start: bool = False, asked: bool = False) -> tuple[str, str]:
         """Before the race begins (or when requested), the Strategist and Coach work together to recommend
         an optimal setup for the race based on track geometry, weather/rain, race length, fuel, tyre temps/pressures,
         and the driver's telemetry tendencies. Uses the chosen AI provider when an API key is configured, with built-in fallback."""
@@ -11709,7 +11741,7 @@ class Coach:
                 threading.Thread(
                     target=self._openai_setup_worker,
                     args=(api_key, setup_ctx, strat_line, coach_line, now, time.monotonic(),
-                          (self.key, self.session_id), sheet, show, pop, session_start),
+                          (self.key, self.session_id), sheet, show, pop, session_start, asked),
                     daemon=True,
                     name="openai-race-setup",
                 ).start()
@@ -11721,7 +11753,7 @@ class Coach:
             return s_ai, c_ai
 
         if speak:
-            self._speak_setup_pair(strat_line, coach_line, now, sheet, force=show, popup=pop, start=session_start)
+            self._speak_setup_pair(strat_line, coach_line, now, sheet, force=show, popup=pop, start=session_start, asked=asked)
         else:
             self._publish_setup_sheet(sheet, force=show, popup=pop)
         return strat_line, coach_line
@@ -11778,12 +11810,12 @@ class Coach:
         self.overlay.post(setup_sheet=sheet, setup_popup=not moving)
 
     def _speak_setup_pair(self, strat_line: str, coach_line: str, now: float, sheet=None, force=False, popup="auto",
-                          start=False):
+                          start=False, asked=False):
         crew = self.crew
         if crew and crew.on("strategist"):
             # The session-start briefing is a priority call: it goes ahead of intros and banter and never
             # expires from the queue, so it's always heard. Briefings asked for later queue as normal.
-            crew.say("strategist", strat_line, now, urgent=start)
+            crew.say("strategist", strat_line, now, urgent=start, asked=asked or not start)
             crew.say("coach", coach_line, now, urgent=start)
         else:
             self.say(strat_line, now, force=True)
@@ -11843,7 +11875,7 @@ class Coach:
 
     def _openai_setup_worker(self, api_key: str, setup_ctx: dict, fallback_strat: str, fallback_coach: str,
                              start_now: float, start_mono: float, sess=None, sheet=None, show=False, pop="auto",
-                             start=False):
+                             start=False, asked=False):
         s_out, c_out, src, ai_items = self._fetch_openai_setup(api_key, setup_ctx, fallback_strat, fallback_coach)
         with self.lock:
             if sess is not None and sess != (self.key, self.session_id):
@@ -11852,7 +11884,7 @@ class Coach:
             self.last_setup_briefing = {"strategist": s_out, "coach": c_out, "source": src}
         cur_now = start_now + max(0.0, time.monotonic() - start_mono)
         self._speak_setup_pair(s_out, c_out, cur_now, self._ai_sheet(sheet, s_out, c_out, src, ai_items) if sheet else None,
-                               force=show, popup=pop, start=start)
+                               force=show, popup=pop, start=start, asked=asked)
 
     # --- tyre heat by corner ------------------------------------------------------------------------------------
     def _heat_state(self):
@@ -13262,7 +13294,10 @@ class Crew:
         (r"^(Yellow flag|Full course yellow|Safety car|Green flag|Blue flag|Virtual safety car)", None),
         (r"^Fuel's critical", "You're nearly out of fuel. Lift off the throttle early before each corner to save some."),
         (r"^Box this lap or you'll run out of energy", "You're nearly out of energy. Go to the pits at the end of this lap."),
-        (r"^Box this lap", "You're nearly out of fuel. Go to the pits at the end of this lap."),
+        (r"^Box this lap(?: or you'll run dry|, box this lap)", "You're nearly out of fuel. Go to the pits at the end of this lap."),
+        (r"^(?:Pits are open\. )?Box this lap", "Now is a good time for your pit stop. Go to the pits at the end of this lap."),
+        (r"^Pits are closed\.", "The pits are closed for now. You need a pit stop, so go in as soon as they open."),
+        (r"^Box when the pits open", "You need a pit stop. Go to the pits when they open."),
         (r"^Two laps of (fuel|energy) left", r"You have two laps of \1 left. Go to the pits soon."),
         (r"pit stop this lap for wets", "It's properly wet now. Go to the pits at the end of this lap for wet tyres."),
         (r"^Rain's starting", "It's starting to rain. Brake earlier and be gentle with the throttle."),
@@ -19438,7 +19473,7 @@ class Conversation:
             if text:
                 return text
         if self._RE_WHY_SPIN.search(t):
-            if rk.last_spin or re.search(r"spin|crash|los(?:e|ing)|slide", t):
+            if rk.recent_spin() or re.search(r"spin|spun|crash|los(?:e|ing|t)|slide", t):
                 return rk.spin_answer()
             if "go off" in t:
                 return rk.off_answer()           # "what happened" with no spin to explain is a question for the AI
@@ -19499,7 +19534,7 @@ class Conversation:
                 return "Get in the car first, then ask for the briefing."
             # asked for, so it's answered straight away (priority, like the session-start briefing)
             threading.Thread(target=c.collaborate_race_setup, args=(c.last_frame, time.monotonic()),
-                             kwargs={"speak": True, "session_start": True}, daemon=True, name="full-briefing").start()
+                             kwargs={"speak": True, "session_start": True, "asked": True}, daemon=True, name="full-briefing").start()
             return ""
         if self._RE_DRILL_STOP.search(t):
             return c.stop_drill()

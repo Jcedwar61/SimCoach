@@ -513,6 +513,42 @@ s.extra = {"session": "race", "position": 5, "cars": 12, "race_laps": 5}
 s.drive(0.2)
 check("Your aim in a first race" not in s.new(), "after three races it stops")
 
+# --- second review: spins that went unexplained, and answers about the wrong one --------------------------------
+s, a = crash("power")
+check(s.coach.rookie.smax < 0.45, f"a spin's own opposite lock isn't normal steering: {s.coach.rookie.smax}")
+check("last one was on lap" not in s.conv.local("why did i spin"), "a fresh spin")
+for _ in range(120):
+    s.frame(0.0, 0.0, 0.0, 0.0, in_pit=True, restart=_ == 0)
+    s.step(0.0)
+s.pct, s.cur = 0.98, 0.0
+s.drive(3.05)
+check("last one was on lap" in s.conv.local("why did i spin"), "an old spin is answered with its lap")
+check("rear" not in (s.conv.local("why did i go off") or ""), "and isn't the reason for going off now")
+for v0, dec, words in ((84, 18, "still braking"), (134, 22, "still braking")):
+    s = fresh()
+    seg(s, 1.5, lambda x: v0, lambda x: 0.05, brk=0.6)
+    seg(s, 9, lambda x: v0 - dec * x, lambda x: 0.05, brk=0.6, off=lambda x: True)
+    check(s.coach.rookie.last_spin and words in s.coach.rookie.last_spin["text"], f"off at {v0} km/h, slowed by grass: {s.coach.rookie.last_spin}")
+s = fresh()                                    # frozen hands: no opposite lock, but the rear wheels show it was sideways
+for k in range(int(6 / DT)):
+    v = max(0.0, 110.0 - 25 * k * DT)
+    s.frame(v, 0.0, 0.0, 0.35, wheel_kmh=[v * 0.6, v * 0.6, v * 0.5, v * 0.5])
+    s.step(v)
+check(s.coach.rookie.last_spin is not None, "a spin with no correction")
+crew = Sim().coach.crew
+for said, want in (("Box this lap or you'll run dry.", "nearly out of fuel"), ("Box this lap. We still owe a stop.", "good time for your pit stop"),
+                   ("Pits are open. Box this lap. We still owe a stop.", "good time for your pit stop"),
+                   ("Pits are closed. Box when they open. We still owe a stop.", "pits are closed for now"),
+                   ("Pits are closed. Hold the stop and box when they open.", "pits are closed for now"),
+                   ("Box when the pits open. We still owe a stop.", "when they open")):
+    check(want in (crew._for_rookie(said) or ""), f"{said} -> {crew._for_rookie(said)}")
+slow = {"thr": [0.8] * sc.BINS, "t": [k * 0.04 for k in range(sc.BINS)], "brk": [0.0] * sc.BINS, "speed": [100.0] * sc.BINS, "steer": [0.1] * sc.BINS}
+s = Sim(lesson=3)
+s.drive(1.05)
+s.coach.cfg["lesson"] = 3
+got = s.coach.rookie._lesson_lap(slow)
+check(got and "never pressed the throttle all the way" in got[0], f"lesson 4 never at full throttle: {got}")
+
 # --- readers ---------------------------------------------------------------------------------------------------
 f = sc.Frame("AC", "t", "c", 0, 0.5, 100.0, 0, 0, 0, 1, 1.0, 1.0, 0.0, False, False, ffb=float("nan"), tc_level=500, abs_level=2)
 f = sc._sane_frame(f)
