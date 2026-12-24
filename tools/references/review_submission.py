@@ -16,8 +16,14 @@ gets in. The pull request is then closed with a note saying what was added and w
 Pull requests that touch anything else are left alone for the owner. The submitted files are only read as data:
 no code from the pull request is run.
 
+Laps shared without a GitHub account arrive through a drop-off instead (LAP_INBOX in sim_coach.py: short messages on
+ntfy.sh, kept for 12 hours). Each run reads them all and puts them through the same checks plus a few more
+(inbox_lap_problem). There is nobody to answer, so a lap that fails is just left out. A lap that was taken out of the library
+again isn't put back. To stop taking laps this way, set the repository variable LIBRARY_ANONYMOUS to "false"; with
+auto-approve off, nothing is taken this way either.
+
 Needs GITHUB_TOKEN (contents + pull requests write) and GITHUB_REPOSITORY, as Actions provides.
-GITHUB_API_URL can point it at a stand-in server (tests)."""
+GITHUB_API_URL and SIMCOACH_LAP_INBOX can point it at a stand-in server (tests)."""
 import base64
 import json
 import os
@@ -42,6 +48,8 @@ APPROVED, WAITING = "library-approved", "library-review"
 TRUSTED_ROLES = ("OWNER", "MEMBER", "COLLABORATOR")
 BOT = "github-actions[bot]"         # who this script's own notes are from
 MARK = "<!-- simcoach-checked:{} -->"
+INBOX = os.environ.get("SIMCOACH_LAP_INBOX") or sc.LAP_INBOX
+INBOX_LOOKUPS, INBOX_ADDS = 60, 30      # laps without an account per run: compared with the library's, and added
 
 
 class HTTPFail(Exception):
@@ -119,8 +127,95 @@ def sweep():
     return failed
 
 
+def switched_on(name):
+    return os.environ.get(name, "").strip().lower() not in ("false", "0", "no", "off")
+
+
 def auto_approve():
-    return os.environ.get("LIBRARY_AUTO_APPROVE", "").strip().lower() not in ("false", "0", "no", "off")
+    return switched_on("LIBRARY_AUTO_APPROVE")
+
+
+def clock(d):
+    return sc.fmt_time(d["best_time"]).replace(" ", ":")
+
+
+def library_lap(path, base):
+    """(what GitHub says about the library's file at path, the lap in it), or ({}, None) when there is none."""
+    try:
+        meta = call("GET", f"/repos/{REPO}/contents/{path}?ref={base}")
+        return meta, json.loads(call("GET", f"/repos/{REPO}/contents/{path}?ref={base}", raw=True).decode("utf-8"))
+    except HTTPFail as e:
+        if e.code != 404:
+            raise
+        return {}, None
+
+
+def write_lap(path, base, d, meta, message):
+    """Commit a lap: canonical lap data only, never the submitted bytes."""
+    put = {"message": message, "content": base64.b64encode(sc.share_payload(d)).decode("ascii"), "branch": base}
+    if meta.get("sha"):
+        put["sha"] = meta["sha"]
+    for attempt in range(4):                 # another lap landing at the same moment: try again
+        try:
+            return call("PUT", f"/repos/{REPO}/contents/{path}", put)
+        except HTTPFail as e:
+            if e.code != 409 or attempt == 3:
+                raise
+            time.sleep(3)
+
+
+def inbox_messages():
+    """The text of every message waiting in the drop-off."""
+    req = urllib.request.Request(INBOX + "/json?poll=1&since=all", headers={"User-Agent": "SimCoach-library-check"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        raw = r.read(20_000_000)
+    out = []
+    for line in raw.splitlines():
+        try:
+            m = json.loads(line)
+            if m.get("event") == "message" and isinstance(m.get("message"), str):
+                out.append(m["message"])
+        except (ValueError, AttributeError, RecursionError):
+            continue
+    return out
+
+
+def collect():
+    """Add the good laps waiting in the drop-off. Returns the names added."""
+    best = {}
+    for lid, data in sc.unpack_laps(inbox_messages()):
+        try:
+            d = json.loads(data.decode("utf-8"))
+            name = sc.library_file_name(d["key"]) if sc.ref_problem(d) is None else ""
+            if not LAP_PATH.fullmatch(f"references/{name}"):
+                continue
+            prob = sc.inbox_lap_problem(d, name)
+        except Exception as e:                   # whatever a stranger managed to send
+            name, prob = "?", f"{type(e).__name__}"
+        if prob:
+            print(f"drop-off {lid[:12]}: {prob}")
+        elif name not in best or d["best_time"] < best[name][1]["best_time"]:
+            best[name] = (lid, d)
+    if not best:
+        return []
+    base = call("GET", f"/repos/{REPO}").get("default_branch") or "main"
+    added = []
+    for name, (lid, d) in list(best.items())[:INBOX_LOOKUPS]:
+        if len(added) >= INBOX_ADDS:
+            break
+        path, tag = f"references/{name}", f"drop-off {lid[:12]}"
+        meta, current = library_lap(path, base)
+        prob = sc.inbox_lap_problem(d, name, current)
+        if prob:
+            print(f"{tag}: {name}: {prob}")
+            continue
+        if any(tag in c["commit"]["message"] for c in call("GET", f"/repos/{REPO}/commits?path={path}&per_page=30")):
+            print(f"{tag}: {name}: was in the library before and was taken out or replaced")
+            continue
+        write_lap(path, base, d, meta, f"Library lap: {name[:-5]} {clock(d)} (shared without an account, {tag})")
+        print(f"{tag}: {name}: added, {clock(d)}")
+        added.append(name)
+    return added
 
 
 def review(number, approved_sha=None):
@@ -155,39 +250,21 @@ def review(number, approved_sha=None):
             if len(data) > LIMIT:
                 raise ValueError("over 3 MB")
             d = json.loads(data.decode("utf-8"))
-            try:
-                cur_meta = call("GET", f"/repos/{REPO}/contents/{path}?ref={base}")
-                current = json.loads(call("GET", f"/repos/{REPO}/contents/{path}?ref={base}", raw=True).decode("utf-8"))
-            except HTTPFail as e:
-                if e.code != 404:
-                    raise
-                cur_meta, current = {}, None
+            cur_meta, current = library_lap(path, base)
             k, prob = d.get("key"), None
             if current is None or sc.share_payload(d) != sc.share_payload(current):   # the same lap: an earlier run put it in
                 prob = sc.library_submission_problem(d, name, current)
             if prob:
                 raise ValueError(prob)
-            when = sc.fmt_time(d['best_time']).replace(' ', ':')
+            when = clock(d)
             if current is not None and sc.share_payload(d) == sc.share_payload(current):
                 added.append(f"{k[0]} · {k[1]} · {k[2]} ({when})")
                 continue
             if not write:
                 waiting.append(f"{k[0]} · {k[1]} · {k[2]} ({when})")
                 continue
-            data = sc.share_payload(d)              # canonical lap data only, never the submitted bytes
-            put = {"message": f"Library lap: {k[0]} / {k[1]} / {k[2]} {sc.fmt_time(d['best_time']).replace(' ', ':')} (from {who}, #{number})",
-                   "content": base64.b64encode(data).decode("ascii"), "branch": base}
-            if cur_meta.get("sha"):
-                put["sha"] = cur_meta["sha"]
-            for attempt in range(4):                 # another lap landing at the same moment: try again
-                try:
-                    call("PUT", f"/repos/{REPO}/contents/{path}", put)
-                    break
-                except HTTPFail as e:
-                    if e.code != 409 or attempt == 3:
-                        raise
-                    time.sleep(3)
-            added.append(f"{k[0]} · {k[1]} · {k[2]} ({sc.fmt_time(d['best_time']).replace(' ', ':')})")
+            write_lap(path, base, d, cur_meta, f"Library lap: {k[0]} / {k[1]} / {k[2]} {when} (from {who}, #{number})")
+            added.append(f"{k[0]} · {k[1]} · {k[2]} ({when})")
         except (HTTPFail, OSError) as e:
             if not isinstance(e, HTTPFail) or e.code >= 500 or e.code in (401, 403, 409, 429):
                 raise                                # GitHub's trouble, not the lap's: left open for the next run
@@ -216,4 +293,12 @@ def review(number, approved_sha=None):
 
 
 if __name__ == "__main__":
-    sys.exit(1 if sweep() else 0)
+    failed = sweep()
+    if auto_approve() and switched_on("LIBRARY_ANONYMOUS"):
+        try:
+            collect()
+        except HTTPFail:
+            raise
+        except OSError as e:                     # the drop-off is busy or down: the laps wait there for the next run
+            print(f"::warning::The drop-off couldn't be read: {e}")
+    sys.exit(1 if failed else 0)

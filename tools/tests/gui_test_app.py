@@ -432,7 +432,7 @@ def run():
         check("circuits where coaching starts on lap one" in app.starter_lbl.cget("text"), "with an explanation above it")
         # Live tab: pace against the target and consistency
         check("pace" in app.kpi and "cons" in app.kpi and app.kpi["pace"].cget("text") == "—", "Live tab has pace and consistency rows")
-        # automatic sharing: off by default, asks once, needs sign-in
+        # automatic sharing: off by default, asks once, needs no account
         import tkinter.messagebox as mb0
         asked = []
         mb0.askyesno = lambda *a, **k: (asked.append(a), True)[1]
@@ -440,13 +440,17 @@ def run():
         signins = []
         app.github_sign_in = lambda then=None: signins.append(then)
         app.auto_share_var.set(True)
+        real_auto, begun = app.auto_share_best, []
+        app.auto_share_best = lambda **k: begun.append(1)
         app.toggle_auto_share()
-        check(asked and cfg["auto_share"] is True and saved.get("auto_share") is True and len(signins) == 1,
-              "switching it on asks first, saves, and starts sign-in when not signed in")
+        app.auto_share_best = real_auto
+        check(asked and cfg["auto_share"] is True and saved.get("auto_share") is True and begun and not signins,
+              "switching it on asks first, saves, and starts without asking for a sign-in")
+        check("No account needed" in asked[-1][1] and "ntfy.sh" in asked[-1][1], "and says how the laps travel")
         app.auto_share_var.set(False)
         app.toggle_auto_share()
         check(cfg["auto_share"] is False, "and it switches off again")
-        # Best laps tab: saved ready to share, the web-page route without in-app sign-in, then in-app sharing
+        # Best laps tab: saved ready to share, sharing without an account, then signed in to GitHub
         app.nb.select(app.tab_best)
         pump(0.5)
         check(app.best_tv.exists(LAPNAME) and app.best_tv.set(LAPNAME, "status") == "Not shared",
@@ -454,13 +458,24 @@ def run():
         check(os.path.exists(os.path.join(sc.BEST_DIR, LAPNAME)), "and saved in the Best laps folder")
         opened = []
         app._open = lambda t: opened.append(t)
-        cid, sc.GITHUB_CLIENT_ID = sc.GITHUB_CLIENT_ID, ""
+        dropped = []
+        sc.drop_off_lap = lambda name, data, **k: (dropped.append(name), ("proposed", ""))[1]
         app.share_best([LAPNAME])
-        sc.GITHUB_CLIENT_ID = cid
-        check(any("upload/main/references" in str(o) for o in opened) and "Drag" in app.best_lbl.cget("text"),
-              "no sign-in set up: GitHub upload page with the file's folder")
+        wait_for(lambda: app.best_tv.exists(LAPNAME) and app.best_tv.set(LAPNAME, "status").startswith("Sent"), 5)
+        check(dropped == [LAPNAME] and not signins and not opened and app.best_tv.set(LAPNAME, "status") == "Sent · being checked",
+              "shared without an account: no sign-in, no web page")
+        rec = cfg["shared_laps"][LAPNAME]
+        rec["sent"] -= 14 * 3600
+        app.auto_share_best()
+        wait_for(lambda: (cfg["shared_laps"][LAPNAME].get("tries") or 1) == 2, 5)
+        check(dropped == [LAPNAME] * 2 and cfg["shared_laps"][LAPNAME]["tries"] == 2, "never arrived: sent once more by itself")
+        app.auto_share_best()
+        pump(0.5)
+        check(len(dropped) == 2, "and not over and over")
         import tkinter.messagebox as mb
         mb.askyesno = lambda *a, **k: True
+        cfg["shared_laps"] = {}
+        app.load_best()
         cfg["github_client_id"], cfg["github_token"], cfg["github_login"] = "cid", "tok", "Sam"
         sc.upload_library_lap = lambda token, name, data, title, **k: ("proposed", "https://example.invalid/pull/1")
         app.share_best([LAPNAME])

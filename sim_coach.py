@@ -71,7 +71,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.37"
+APP_VERSION = "6.38"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -22473,9 +22473,132 @@ def library_submission_problem(d, name, current=None):
     return None
 
 
+# ---- sharing without an account: the lap goes to a drop-off, and the library's own check on GitHub collects it ----
+# ntfy.sh passes short messages on without an account and keeps them for 12 hours. The name below is public, like the
+# library: anyone can drop a lap there, and only what passes inbox_lap_problem on GitHub goes into the library.
+LAP_INBOX = "https://ntfy.sh/simcoach-lap-inbox-u7c2k9qd"
+INBOX_PART = 3400                   # characters of lap data per message (ntfy.sh takes 4,096 bytes)
+INBOX_AGAIN_S = 13 * 3600           # not in the library by now: the drop-off has forgotten it, so send it once more
+INBOX_TRIES = 3
+
+
+def pack_lap(data):
+    """A lap's bytes as the messages that carry it to the drop-off."""
+    import base64
+    import lzma
+    text = base64.b85encode(lzma.compress(data, preset=6)).decode("ascii")
+    parts = [text[i:i + INBOX_PART] for i in range(0, len(text), INBOX_PART)]
+    return [json.dumps({"simcoach": 1, "id": git_blob_sha(data), "i": i, "n": len(parts), "d": p},
+                       separators=(",", ":")) for i, p in enumerate(parts)]
+
+
+def unpack_laps(messages, limit=1_000_000):
+    """The laps in these drop-off messages, oldest first: [(id, bytes)]. Anyone can write to the drop-off, so anything
+    that isn't a whole, undamaged lap is left out."""
+    import base64
+    import lzma
+    laps = {}
+    for m in messages:
+        try:
+            o = json.loads(m)
+            lid, i, n, d = o["id"], o["i"], o["n"], o["d"]
+            if o["simcoach"] == 1 and type(i) is int and type(n) is int and 0 <= i < n <= 100 \
+                    and re.fullmatch(r"[0-9a-f]{40}", lid) and isinstance(d, str) and len(d) <= INBOX_PART:
+                laps.setdefault((lid, n), {}).setdefault(i, d)
+        except (ValueError, TypeError, KeyError, RecursionError):
+            continue
+    out = []
+    for (lid, n), parts in laps.items():
+        if len(parts) != n:
+            continue
+        try:
+            raw = base64.b85decode("".join(parts[i] for i in range(n)))
+            data = lzma.LZMADecompressor(memlimit=100_000_000).decompress(raw, max_length=limit + 1)
+        except (ValueError, lzma.LZMAError):
+            continue
+        if len(data) <= limit and git_blob_sha(data) == lid:
+            out.append((lid, data))
+    return out
+
+
+def inbox_lap_problem(d, name, current=None):
+    """library_submission_problem, and more for a lap nobody signed for: its speeds and times have to describe the
+    same lap, and it can't be far quicker than a quick lap at that circuit."""
+    prob = library_submission_problem(d, name, current)
+    if prob:
+        return prob
+    if any(len(k) > 100 or not k.isprintable() for k in d["key"]):
+        return "the sim, track or car name isn't usable"
+    t, v = d["ref"]["t"], d["ref"]["speed"]
+    # metres covered in each 1/200 of the lap: the same all the way round, when the speeds and times belong together
+    step = [(t[min(i + 10, BINS - 1)] - t[i]) * sum(v[i:i + 10]) / 36.0 for i in range(0, BINS, 10)]
+    mid = sorted(step)[len(step) // 2]
+    if mid <= 0 or sum(1 for x in step if abs(x - mid) > 0.25 * mid) > 0.25 * len(step):
+        return "its speeds and times don't belong to one lap"
+    game, track, car = d["key"]
+    length = sum(step)
+    tid = starter_track(game, track, length) or (benchmark_track(game, track, length) or (None,))[0]
+    if not tid:
+        return None
+    gt3 = min((float(r[3]) for r in benchmarks()["laps"] if r[2] == tid and r[1] == "gt3"), default=0)
+    # any other car may be quicker than its name lets on: the best Formula 1 laps take about 3/4 of a GT3's time
+    if d["best_time"] < (0.93 if " gt3" in _plain_name(car) else 0.68) * gt3:
+        return f"far quicker than any lap known there (a quick GT3 lap is {fmt_time(gt3).replace(' ', ':')})"
+    return None
+
+
+def drop_off_lap(name, data, inbox=None, library=None, timeout=20.0):
+    """Send one lap to the library without an account. Returns like upload_library_lap: ("proposed", ""), ("added",
+    link) when the library already has this very lap, or ("refused", why) when it wouldn't get in."""
+    import urllib.error
+    import urllib.request
+    try:
+        current = json.loads(_library_get((library or LIBRARY_URL) + name, timeout).decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise GitHubError(f"the library can't be read just now ({e.code})", e.code if e.code == 429 else 0) from None
+        current = None
+    d = json.loads(data.decode("utf-8"))
+    if current is not None and share_payload(current) == share_payload(d):
+        return "added", f"{GITHUB_WEB}/{UPDATE_REPO}/blob/main/references/{name}"
+    prob = inbox_lap_problem(d, name, current)
+    if prob:
+        return "refused", prob
+    for part in pack_lap(data):
+        req = urllib.request.Request(inbox or LAP_INBOX, data=part.encode("ascii"), method="POST",
+                                     headers={"User-Agent": f"SimCoach/{APP_VERSION}"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                r.read(10_000)
+        except urllib.error.HTTPError as e:
+            file_log(f"Lap drop-off said {e.code}: {e.read(300)!r}")
+            raise GitHubError("too many laps sent for now: try again later" if e.code == 429 else
+                              f"the drop-off isn't taking laps just now ({e.code})", 429 if e.code == 429 else 0) from None
+    return "proposed", ""
+
+
+def laps_to_send_again(best_dir, shared, now=None):
+    """Laps sent without an account long enough ago that the library should have answered. Sending one again also
+    finds out what became of it: the library has it by now, or has a faster one."""
+    now = time.time() if now is None else now
+    out = []
+    for name, r in sorted((shared or {}).items()):
+        if r.get("via") != "inbox" or r.get("status") != "proposed" or (r.get("tries") or 1) >= INBOX_TRIES \
+                or not (now - (r.get("sent") or 0) > INBOX_AGAIN_S or now < (r.get("sent") or 0) - 3600):
+            continue
+        try:
+            with open(os.path.join(best_dir, name), "rb") as fh:
+                if git_blob_sha(fh.read()) == r.get("sha"):
+                    out.append(name)
+        except OSError:
+            continue
+    return out
+
+
 def share_laps(best_dir, names, token, log=print):
-    """Upload these Best laps files to the library. Returns ({name: {"sha", "status", "url", "time", "when"}},
-    [(name, error text, http status)]). Stops at the first sign-in failure."""
+    """Send these Best laps files to the library: signed in to GitHub with the token, or without an account when
+    there is none. Returns ({name: {"sha", "status", "url", "time", "when"}}, [(name, error text, http status)]).
+    Stops at the first sign-in failure, or when no more laps are taken for now."""
     results, errors = {}, []
     for name in names:
         try:
@@ -22488,12 +22611,14 @@ def share_laps(best_dir, names, token, log=print):
             errors.append((name, f"{type(e).__name__}: {e}", -1))      # the file itself is unusable
             continue
         try:
-            kind, url = upload_library_lap(token, name, data, title, log=log)
+            kind, url = upload_library_lap(token, name, data, title, log=log) if token else drop_off_lap(name, data)
             results[name] = {"sha": git_blob_sha(data), "status": kind, "url": url, "time": d.get("best_time"),
                              "when": time.strftime("%Y-%m-%d %H:%M")}
+            if not token and kind == "proposed":
+                results[name].update(via="inbox", sent=time.time())
         except GitHubError as e:
             errors.append((name, str(e), e.status))
-            if e.status == 401:
+            if e.status in (401, 429):
                 break
         except Exception as e:
             errors.append((name, f"{type(e).__name__}: {e}", 0))
@@ -24607,7 +24732,8 @@ class App:
         self._wrap(ttk.Label(t, text=f"Your best lap for every sim, track and car, saved ready to share in {BEST_DIR}. "
                           "Share one to the SimCoach library and every SimCoach driver gets it automatically. "
                           "Shared: sim, track, car and the lap trace (speed, pedals, steering); never your "
-                          "name, settings or keys. Your GitHub username shows on the submission.",
+                          "name, settings or keys. No account needed. If you sign in to GitHub, your username shows on "
+                          "the submission.",
                   wraplength=1150, justify="left")).pack(anchor="w", pady=(4, 0))
         self.best_tv = self._tree(t, [("sim", "Sim"), ("track", "Track"), ("car", "Car"), ("best", "Best lap"),
                                       ("saved", "Set"), ("status", "Library")],
@@ -24627,18 +24753,21 @@ class App:
 
     def auto_share_best(self, in_thread=False):
         """Settings > 'Share new best laps automatically': send new and improved best laps to the library without
-        asking each time. Only when signed in to GitHub; the same checks as sharing by hand."""
-        if not (self.cfg.get("auto_share") and self.cfg.get("github_token") and self._gh_client_id()) \
-                or getattr(self, "_sharing", False):
+        asking each time, with the same checks as sharing by hand. Laps already sent without an account that never
+        arrived are sent again, whatever that setting says."""
+        if getattr(self, "_sharing", False):
             return
-        token = self.cfg["github_token"]
+        token = self._gh_token()
 
         def work():
-            names = laps_to_auto_share(BEST_DIR, REF_DIR, self.cfg.get("shared_laps") or {})
+            shared = self.cfg.get("shared_laps") or {}
+            names = laps_to_auto_share(BEST_DIR, REF_DIR, shared) if self.cfg.get("auto_share") else []
+            if names:
+                self.log(f"Sharing {len(names)} new best lap{'s' if len(names) != 1 else ''} to the library automatically.")
+            names += [n for n in laps_to_send_again(BEST_DIR, shared) if n not in names]
             if not names:
                 return
             self._sharing = True
-            self.log(f"Sharing {len(names)} new best lap{'s' if len(names) != 1 else ''} to the library automatically.")
             results, errors = share_laps(BEST_DIR, names, token, log=self.log)
             # a lap GitHub (or the file itself) says no to isn't retried every ten minutes
             for name, msg, st in errors:
@@ -24659,22 +24788,24 @@ class App:
     def toggle_auto_share(self):
         from tkinter import messagebox
         on = bool(self.auto_share_var.get())
-        if on and not self._gh_client_id():
-            self.auto_share_var.set(False)
-            self.best_lbl.configure(text="Automatic sharing needs in-app GitHub sign-in, which this copy doesn't have.")
-            return
         if on and not messagebox.askyesno(
                 "SimCoach", "Share every new best lap to the public SimCoach library automatically?\n\n"
-                            "Shared: sim, track, car and the lap trace. Your GitHub username shows on each submission. "
+                            f"Shared: sim, track, car and the lap trace. {self._share_how()} "
                             "You can switch this off here at any time."):
             self.auto_share_var.set(False)
             return
         self.cfg["auto_share"] = on
         save_config(self.cfg)
-        if on and not self.cfg.get("github_token"):
-            self.github_sign_in(then=self.auto_share_best)
-        elif on:
+        if on:
             self.auto_share_best()
+
+    def _gh_token(self):
+        """The GitHub sign-in to share with, or "" to share without an account."""
+        return (self.cfg.get("github_token") or "") if self._gh_client_id() else ""
+
+    def _share_how(self):
+        return "Your GitHub username shows on the submission." if self._gh_token() else \
+            "No account needed, and your name isn't sent. It goes through ntfy.sh, a free drop-off service."
 
     def _gh_client_id(self):
         return (self.cfg.get("github_client_id") or GITHUB_CLIENT_ID or "").strip()
@@ -24682,7 +24813,7 @@ class App:
     def _gh_label(self):
         who = self.cfg.get("github_login")
         self.gh_btn.configure(text=f"GitHub: {who} · Sign out" if self.cfg.get("github_token") and who
-                              else "Sign in to GitHub")
+                              else "Sign in to GitHub (optional)")
 
     def github_account(self):
         from tkinter import messagebox
@@ -24700,8 +24831,8 @@ class App:
         goes through SimCoach). The token only allows working with public repositories."""
         cid = self._gh_client_id()
         if not cid:
-            self.best_lbl.configure(text="In-app sharing isn't set up in this copy; use Share selected to share "
-                                         "through the GitHub web page instead.")
+            self.best_lbl.configure(text="This copy has no GitHub sign-in. You don't need it: Share selected works "
+                                         "without an account.")
             return
         if getattr(self, "_gh_dialog", None) is not None:
             return
@@ -24872,26 +25003,16 @@ class App:
         if not names:
             self.best_lbl.configure(text="Select one of your best laps first.")
             return
-        if not self._gh_client_id():                 # not set up for in-app sharing: the GitHub upload page
-            os.makedirs(BEST_DIR, exist_ok=True)
-            self._open(BEST_DIR)
-            self._open(f"{GITHUB_WEB}/{UPDATE_REPO}/upload/main/references")
-            self.best_lbl.configure(text=f"Drag {', '.join(names)} from the folder that opened onto the GitHub "
-                                         f"page, then Commit (others propose it and the owner approves).")
-            return
-        if not self.cfg.get("github_token"):
-            self.github_sign_in(then=lambda: self.share_best(names))
-            return
         if getattr(self, "_sharing", False):
             return
         n = len(names)
         if not messagebox.askyesno("SimCoach", f"Share {n} best lap{'s' if n != 1 else ''} to the public SimCoach "
-                                               "library?\n\nShared: sim, track, car and the lap trace. Your GitHub "
-                                               "username shows on the submission."):
+                                               "library?\n\nShared: sim, track, car and the lap trace. "
+                                               + self._share_how()):
             return
         self._sharing = True
         self.best_lbl.configure(text=f"Sharing {n} lap{'s' if n != 1 else ''}…")
-        token = self.cfg["github_token"]
+        token = self._gh_token()
 
         def work():
             self.post(best_shared=share_laps(BEST_DIR, names, token, log=self.log))
@@ -24901,6 +25022,10 @@ class App:
         results, errors = ev
         self._sharing = False
         shared = dict(self.cfg.get("shared_laps") or {})
+        for n, r in results.items():
+            old = shared.get(n) or {}
+            if r.get("via") and old.get("via") and old.get("sha") == r["sha"]:
+                r["tries"] = (old.get("tries") or 1) + 1
         shared.update(results)
         self.cfg["shared_laps"] = shared
         if any(st == 401 for _n, _m, st in errors):
@@ -24923,7 +25048,7 @@ class App:
             self.log(f"Couldn't share {name}: {msg}")
         if errors:
             parts.append(f"{len(errors)} not shared: {errors[0][1]}"
-                         + (" (sign in again)" if any(st == 401 for _n, _m, st in errors) else ""))
+                         + (" (signed out of GitHub: share again to send without an account, or sign in)" if any(st == 401 for _n, _m, st in errors) else ""))
         self.best_lbl.configure(text=("; ".join(parts) + ".") if parts else "")
         if added:
             self._lib_index_t = float("-inf")      # re-read the library's list
