@@ -7128,6 +7128,7 @@ _STARTER_DATA = None
 
 
 _STARTER_NAMES = None
+_STARTER_GAMES = {}              # track id: the only sims it is for (files with a "games" list)
 # Benchmark lap times by sim and car class (quick, repeatable laps from setup shops, leaderboards and league
 # results; times only). Starter laps are tuned to them and the coach quotes them as a target. The library's
 # references/benchmarks/laps.json (downloaded to BENCH_PATH) replaces this copy. Rebuilt by
@@ -7411,6 +7412,10 @@ def track_file_problem(d):
             acc += x
             if abs(acc) > 20000:                     # 0.2 / m: tighter than a 5 m radius
                 return "curvature out of range"
+        g = d.get("games")                           # only for these sims (a version of the circuit others don't have)
+        if g is not None and not (isinstance(g, list) and 1 <= len(g) <= 20
+                                  and all(isinstance(x, str) and 1 <= len(x) <= 40 for x in g)):
+            return "bad list of sims"
     except Exception as e:
         return f"unreadable ({e})"
     return None
@@ -7418,7 +7423,7 @@ def track_file_problem(d):
 
 def _starter_load():
     """Starter-lap tracks: the ones built into SimCoach plus any downloaded from the library (TRACK_DIR)."""
-    global _STARTER_DATA, _STARTER_NAMES
+    global _STARTER_DATA, _STARTER_NAMES, _STARTER_GAMES
     if _STARTER_DATA is None:
         try:
             import base64
@@ -7426,7 +7431,7 @@ def _starter_load():
             data = json.loads(zlib.decompress(base64.b64decode("".join(STARTER_TRACKS_B64))).decode())
         except Exception:
             data = {}
-        names = {k: v for k, v in STARTER_TRACKS.items() if k in data}
+        names, games = {k: v for k, v in STARTER_TRACKS.items() if k in data}, {}
         try:
             files = sorted(f for f in os.listdir(TRACK_DIR) if f.endswith(".json"))
         except OSError:
@@ -7439,9 +7444,11 @@ def _starter_load():
                     continue
                 data[d["id"]] = [float(d["length"]), d["steps"]]
                 names[d["id"]] = (d["spoken"], tuple(d["phrases"]))
+                if d.get("games"):
+                    games[d["id"]] = tuple(d["games"])
             except Exception:
                 continue
-        _STARTER_DATA, _STARTER_NAMES = data, names
+        _STARTER_DATA, _STARTER_NAMES, _STARTER_GAMES = data, names, games
     return _STARTER_DATA, _STARTER_NAMES
 
 
@@ -7456,7 +7463,7 @@ def starter_tracks():
 
 def starter_tracks_changed():
     global _STARTER_DATA, _STARTER_NAMES
-    _STARTER_DATA = _STARTER_NAMES = None
+    _STARTER_DATA = _STARTER_NAMES = None            # read again (and with them which sims each is for)
     _GRIP.clear()
 
 
@@ -7468,19 +7475,23 @@ def _plain_name(x):
 
 def starter_track(game, track, track_len):
     """The starter-lap track for this sim track: its name must match and its length be within 3 % (so other
-    layouts, e.g. Brands Hatch Indy or Silverstone National, are never used). None when there's no match."""
+    layouts, e.g. Brands Hatch Indy or Silverstone National, are never used). Where a circuit has several versions
+    that close in length (Paul Ricard with and without its chicane), a version made for this sim comes first, then
+    the one nearest in length. None when there's no match."""
     if game in RALLY_GAMES or not track_len:
         return None
     n = _plain_name(track)
-    if " reverse " in n or " rev " in n:
+    if " reverse " in n or " rev " in n or " oval " in n:    # the shapes are of road courses, the usual way round
         return None
-    data = _starter_data()
+    data, best = _starter_data(), None
     for tid, (_spoken, phrases) in starter_tracks().items():
-        if tid in data and any(f" {ph} " in n for ph in phrases):
+        games = _STARTER_GAMES.get(tid)
+        if tid in data and (not games or game in games) and any(f" {ph} " in n for ph in phrases):
             L = data[tid][0]
-            if abs(track_len - L) / L <= 0.03:
-                return tid
-    return None
+            rank = (not games, abs(track_len - L) / L)
+            if rank[1] <= 0.03 and (best is None or rank < best[0]):
+                best = (rank, tid)
+    return best[1] if best else None
 
 
 # RaceRoom's shared memory only gives a car's numeric model id. Names and classes: Sector3 Studios' r3e-data.json
@@ -9339,7 +9350,8 @@ class Coach:
         return True
 
     _ALIGN_W = 0.08        # how far (fraction of a lap) the sim's start line may sit from the starter lap's
-    _ALIGN_AT = (0.25, 0.40, 0.55)     # tried when this much of the first lap has been driven
+    _ALIGN_AT = (0.25, 0.40, 0.55, 0.70)     # tried when this much of the first lap has been driven
+    _ALIGN_FAR = (0.9, 0.1)            # start line further out: how good the fit, and how much better than any other
 
     def _starter_align(self, i, now):
         """Line the starter lap up with the sim's track: slide it along the lap until its speed trace has the same
@@ -9358,13 +9370,17 @@ class Coach:
         best_s, best_c = 0, -1.0
         if len(pts) >= 0.6 * (i - lo):
             ref = self.ref["speed"]
-            n = len(pts)
-            my = sum(v for _b, v in pts) / n
-            dy = [v - my for _b, v in pts]
-            syy = sum(x * x for x in dy)
-            W = int(self._ALIGN_W * BINS)
-            if syy > n * 25.0:                     # the driver's speed really varied (not a slow cruise)
-                for sft in range(-W, W + 1, 2):
+
+            def fits(shifts, pts):
+                """[(how well the starter lap moved by this many bins fits the driver's speed, bins)]"""
+                n = len(pts)
+                my = sum(v for _b, v in pts) / n
+                dy = [v - my for _b, v in pts]
+                syy = sum(x * x for x in dy)
+                if syy <= n * 25.0:                # hardly varied: a slow cruise, nothing to line up
+                    return []
+                out = []
+                for sft in shifts:
                     xs = [ref[(b - sft) % BINS] for b, _v in pts]
                     mx = sum(xs) / n
                     sxy = sxx = 0.0
@@ -9372,9 +9388,21 @@ class Coach:
                         x -= mx
                         sxy += x * y
                         sxx += x * x
-                    c = sxy / math.sqrt(sxx * syy) if sxx > 0 else -1.0
-                    if c > best_c:
-                        best_s, best_c = sft, c
+                    out.append((sxy / math.sqrt(sxx * syy) if sxx > 0 else -1.0, sft))
+                return out
+            W = int(self._ALIGN_W * BINS)
+            every = fits(range(-BINS // 2, BINS // 2, 4), pts[::3])          # roughly, round the whole lap
+            near = max((r for r in every if abs(r[1]) <= W), key=lambda r: r[0], default=(-1.0, 0))
+            top = max(every, key=lambda r: r[0], default=(-1.0, 0))
+            rest = max((r[0] for r in every if W // 2 < abs(r[1] - top[1]) < BINS - W // 2), default=-1.0)
+            away = max((r[0] for r in every if abs(r[1]) > W), default=-1.0)
+            place = None
+            if near[0] >= away + (0.05 if not last else -0.02):
+                place = near[1]                    # where the start line should be, and nowhere else fits as well
+            elif last and top[0] >= self._ALIGN_FAR[0] and top[0] - rest >= self._ALIGN_FAR[1]:
+                place = top[1]                     # the sim starts its lap somewhere else
+            if place is not None and every:
+                best_c, best_s = max(fits(range(place - 4, place + 5, 2), pts), key=lambda r: r[0])
         if best_c < 0.8:
             if last:
                 # the speed trace never fits: a different layout or version of the track

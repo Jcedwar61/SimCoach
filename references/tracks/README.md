@@ -44,15 +44,31 @@ How each was chosen: one loop on the map had to match the circuit's published le
 from published descriptions. Only a few of them have a real lap time to compare with, so treat their braking points as
 approximate until you've driven a lap.
 
+## Versions of a circuit
+
+Where a circuit has versions within 3 % of each other in length, SimCoach 6.35 and later pick the nearest in length;
+earlier versions pick the first by file name. A file may have a `games` list: it is then only used for those sims,
+and before the others.
+
+- **Paul Ricard**: `PaulRicard` is the layout without the Mistral chicane (5.770 km, from OpenStreetMap),
+  `PaulRicardGP` the one with it (5.842 km).
+- **Watkins Glen**: `WatkinsGlen` has the Inner Loop chicane (5.552 km), `WatkinsGlenClassic` doesn't (5.430 km).
+- **Yas Marina**: `YasMarina2021` is the present layout (5.281 km); the one built into the app is the old one.
+- **Albert Park** and **Barcelona**: `MelbourneF1` and `CatalunyaF1` are the present F1 layouts, for F1 25 only. They are
+  too close in length to the older ones built into the app to tell apart in other sims.
+
 ## Start lines
 
-A track file must begin near the real start line: the app only shifts it by up to 8 % of a lap to line it up, and
-drops the starter lap when it doesn't fit. For tracks from OpenStreetMap the start is placed 42 % along the longest
-straight beside the pit lane, or on a mapped start line, or, where the map has no pit lane, on the longest straight
-(or the straight that descriptions of the circuit name). On eight built-in circuits with known start lines this
-was at most 5 % of a lap out, 1.5 % on average.
+A track file should begin near the real start line. The app looks up to 8 % of a lap either way to line it up;
+from 6.35 it also looks round the whole lap when that finds nothing. It drops the starter lap when it doesn't fit.
+For tracks from OpenStreetMap the start is placed 42 % along the longest straight beside the pit lane, or on a mapped
+start line, or, where the map has no pit lane, on the longest straight (or the straight that descriptions of the
+circuit name). On eight built-in circuits with known start lines this was at most 5 % of a lap out, 1.5 % on average.
 
 The first tracks used the middle of the mapped pit lane instead, which was wrong at several circuits. Corrected:
-Anderstorp, Brands Hatch Indy, Daytona road course, Donington, Dubai, Fuji, Indianapolis GP and road course, Jerez,
-Laguna Seca, Misano, Motegi, Okayama, Snetterton, Sydney Motorsport Park, The Bend and Valencia. Kyalami ran in the
-wrong direction (it is anticlockwise) and was reversed.
+Anderstorp, Brands Hatch Indy, Donington, Dubai, Fuji, Indianapolis GP and road course, Jerez, Laguna Seca, Misano,
+Motegi, Okayama, Snetterton, Sydney Motorsport Park, The Bend and Valencia. Kyalami ran in the wrong direction (it is
+anticlockwise) and was reversed.
+
+An audit of every track then found and corrected the starts of Monaco (it began at Mirabeau), Sonoma, the Daytona road
+course and the Charlotte Roval, and moved the Nürburgring 24 hour and endurance layouts' closer to the line.

@@ -72,6 +72,18 @@ check("TestRing" in sc.starter_tracks() and sc.starter_tracks()["Spa"][0] == "Sp
 check(sc.starter_track("ACC", "Test Ring GP", 6050) == "TestRing", "matched by name and length")
 check(sc.starter_track("ACC", "Test Ring GP", 4000) is None, "another layout (length) not matched")
 check(sc.sync_library_tracks(seen, api=API, log=lambda m: None) == [], "unchanged: nothing downloaded")
+# versions of one circuit nearly the same length: the nearest, or the one made for this sim
+put("TestRingLong.json", track("TestRingLong", length=6100.0))
+put("SpaNew.json", track("SpaNew", phrases=["spa"], length=6990.0, games=["F1 25"]))
+sc.sync_library_tracks(seen, api=API, log=lambda m: None)
+check(sc.starter_track("ACC", "Test Ring", 6010) == "TestRing" and sc.starter_track("ACC", "Test Ring", 6090) == "TestRingLong",
+      "of two versions, the nearest in length")
+check(sc.starter_track("F1 25", "Spa", 7004) == "SpaNew" and sc.starter_track("ACC", "Spa", 7004) == "Spa",
+      "a version made for one sim is used there and nowhere else")
+check(sc.track_file_problem(track("X5", games="F1 25")) and sc.track_file_problem(track("X6", games=[])), "bad list of sims refused")
+for f in ("TestRingLong.json", "SpaNew.json"):
+    os.remove(os.path.join(lib, f))
+sc.sync_library_tracks(seen, api=API, log=lambda m: None)
 
 cfg, voice, coach = headless_coach(sc)
 said = []

@@ -256,7 +256,7 @@ On track: live coaching & voice commands
     Benchmarks: the library holds quick lap times by sim and car class (ACC, iRacing, LMU, AMS2, rFactor 2,
     AC, F1). The coach tells you the target for your sim and class (or exact car) at the start of a session,
     also at tracks without a starter lap, and starter laps are tuned to match it.
-    More circuits arrive automatically from the library's tracks folder (167 so far, e.g. Imola, Mugello,
+    More circuits arrive automatically from the library's tracks folder (172 so far, e.g. Imola, Mugello,
     Monaco, Laguna Seca, Road America, Donington, Fuji, the Nordschleife, Le Mans, Bathurst, Sebring, Long
     Beach, Assen, Oulton Park, Brno, Sonoma, VIR, Lime Rock, Barber, Buriram, Cascavel; track shapes from
     bacinger/f1-circuits, MIT, and OpenStreetMap, (c) OpenStreetMap contributors, ODbL).

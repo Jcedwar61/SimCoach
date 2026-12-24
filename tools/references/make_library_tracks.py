@@ -27,7 +27,7 @@ OUT = os.path.join(REPO, "references", "tracks")
 BINS = 2000
 TRACKS = {   # dataset id: (file id, spoken name, phrases matched against the sim's track name, race direction)
     "mc-1929": ("Monaco", "Monaco", ["monaco", "monte carlo"], "cw"),
-    "fr-1969": ("PaulRicard", "Paul Ricard", ["paul ricard", "ricard", "castellet"], "cw"),
+    "fr-1969": ("PaulRicardGP", "Paul Ricard Grand Prix", ["paul ricard", "ricard", "castellet"], "cw"),
     "sg-2008": ("Singapore", "Singapore", ["singapore", "marina bay"], "ccw"),
     "it-1953": ("Imola", "Imola", ["imola", "enzo e dino"], "ccw"),
     "pt-2008": ("Portimao", "Portimão", ["portimao", "algarve"], "cw"),
@@ -44,8 +44,13 @@ TRACKS = {   # dataset id: (file id, spoken name, phrases matched against the si
     "us-2023": ("LasVegas", "Las Vegas", ["las vegas", "vegas"], "ccw"),
     "ar-1952": ("BuenosAires", "Buenos Aires", ["buenos aires", "galvez"], "cw"),
     "za-1961": ("Kyalami", "Kyalami", ["kyalami"], "ccw"),
-    "us-1956": ("WatkinsGlen", "Watkins Glen", ["watkins glen", "watkins"], "cw"),
+    "us-1956": ("WatkinsGlenClassic", "the classic Watkins Glen", ["watkins glen", "watkins"], "cw"),
+    "ae-2009": ("YasMarina2021", "Yas Marina", ["yas marina", "abu dhabi"], "ccw"),
+    # newer versions of circuits built into the app, nearly the same length: only for the sims that have them
+    "au-1953": ("MelbourneF1", "Albert Park", ["melbourne", "albert park"], "cw", ["F1 25"]),
+    "es-1991": ("CatalunyaF1", "Barcelona", ["catalunya", "barcelona", "catalonia"], "cw", ["F1 25"]),
 }
+START = {"Monaco": 0.746}            # where the drawing doesn't start at the start line: how far round the lap that is
 
 
 OFFICIAL = {"Estoril": 4182.0}       # where the dataset's "length" is of an older layout than its drawing
@@ -119,7 +124,8 @@ def curvature(P, min_radius=15.0):
 
 
 def build(feature, spec):
-    tid, spoken, phrases, direction = spec
+    tid, spoken, phrases, direction = spec[:4]
+    games = spec[4] if len(spec) > 4 else None
     p = xy(feature)
     area = 0.5 * np.sum(p[:-1, 0] * p[1:, 1] - p[1:, 0] * p[:-1, 1])
     if ("ccw" if area > 0 else "cw") != direction:
@@ -130,10 +136,12 @@ def build(feature, spec):
         raise ValueError(f"{tid}: {Lc:.0f} m, but the circuit is {official:.0f} m")
     L, k = curvature(raceline(C, N))
     n = len(k)
+    k = np.roll(k, -int(START.get(tid, 0) * n))
     kb = [float(np.mean(k[int(i * n / BINS):max(int(i * n / BINS) + 1, int((i + 1) * n / BINS))])) for i in range(BINS)]
     q = [int(round(x * 1e5)) for x in kb]
+    extra = {"games": games} if games else {}
     # length: the circuit's official length (what sims report); the racing line itself is a little shorter
-    return {"id": tid, "spoken": spoken, "phrases": phrases, "length": round(official or float(Lc), 1),
+    return {"id": tid, "spoken": spoken, "phrases": phrases, "length": round(official or float(Lc), 1), **extra,
             "steps": [q[0]] + [y - x for x, y in zip(q, q[1:])],
             "source": "bacinger/f1-circuits (MIT) centre line, racing line fitted by tools/references/make_library_tracks.py"}
 

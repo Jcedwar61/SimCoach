@@ -48,15 +48,15 @@ for f in sorted(os.listdir(tfolder)) if os.path.isdir(tfolder) else []:
         st = sc.starter_reference(d["id"], "gt3")
         if not st or len(st["corners"]) < 3:
             raise ValueError("no usable starter lap")
-        shapes.append((d["id"], d["phrases"], float(d["length"])))
+        shapes.append((d["id"], d["phrases"], float(d["length"]), d.get("games")))
         print(f"ok   tracks/{f}  ({d['length']:.0f} m, GT3 {sc.fmt_time(st['best_time']).replace(' ', ':')}, "
               f"{len(st['corners'])} corners)")
     except Exception as e:
         bad += 1
         print(f"FAIL tracks/{f}: {e}")
-for i, (a, pa, la) in enumerate(shapes):         # a sim's track name and length must lead to one file only
-    for b, pb, lb in shapes[i + 1:]:
-        if abs(la - lb) / max(la, lb) <= 0.03 and any(f" {x} " in f" {y} " or f" {y} " in f" {x} " for x in pa for y in pb):
+for i, (a, pa, la, ga) in enumerate(shapes):     # a sim's track name and length must lead to one file only
+    for b, pb, lb, gb in shapes[i + 1:]:
+        if ga == gb and abs(la - lb) / max(la, lb) <= 0.01 and any(f" {x} " in f" {y} " or f" {y} " in f" {x} " for x in pa for y in pb):
             bad += 1
             print(f"FAIL tracks: {a} and {b} have the same name and nearly the same length")
 bpath = os.path.join(folder, "benchmarks", "laps.json")

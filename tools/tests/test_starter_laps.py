@@ -93,6 +93,12 @@ for tid, nm, L, off in (("Spa", "spa", 7004, 12), ("Spa", "spa", 7004, -140), ("
     c2, said2, *_ = drive(nm, L, profile_tid=tid, true_shift=off, laps=0.6)
     got = (c2._starter or {}).get("shift")
     check(got is not None and abs(got - off) <= 4, f"{tid}: lined up by the sim's offset (found {got}, offset {off})")
+# a sim that starts its lap somewhere else entirely: found by looking round the whole lap, never lined up wrongly
+for tid, nm, L, off in (("Spa", "spa", 7004, 500), ("Monza", "monza", 5758, -700), ("Suzuka", "suzuka", 5747, 960)):
+    c2, said2, *_ = drive(nm, L, profile_tid=tid, true_shift=off, laps=0.6)
+    got = (c2._starter or {}).get("shift")
+    check(got is not None and abs((got - off + 1000) % 2000 - 1000) <= 4,
+          f"{tid}: start line {off} bins away found (got {got})")
 c3, said3, *_ = drive("monza", 5758, laps=0.7)
 check(any("doesn't match my starter lap" in m for m in said3) and c3.ref is None, "a layout that doesn't match is dropped")
 c4, said4, *_ = drive("spa", 7004, laps=0.1, enabled=False)
