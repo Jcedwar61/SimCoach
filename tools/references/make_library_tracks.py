@@ -3,7 +3,7 @@
 Source: bacinger/f1-circuits (https://github.com/bacinger/f1-circuits, MIT): GeoJSON centre lines that start near the
 start/finish line (the app lines each one up with the sim on the first lap; lines drawn against the race direction
 are turned round). They are coarse (a point every ~40 m), so each is smoothed with a spline and
-a racing line is fitted inside a 10 m wide corridor (least curvature, bounded least squares); very tight corners
+a racing line is fitted inside a 10 m wide corridor (least curvature); very tight corners
 are limited to a 15 m radius. Checked against the built-in TUMFTM race lines on shared circuits, the simulated GT3
 lap times agree within about 3 %.
 
@@ -18,7 +18,8 @@ import sys
 
 import numpy as np
 from scipy.interpolate import splev, splprep
-from scipy.optimize import lsq_linear
+from scipy.sparse import csc_matrix, diags
+from scipy.sparse.linalg import spsolve
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -42,7 +43,7 @@ TRACKS = {   # dataset id: (file id, spoken name, phrases matched against the si
     "az-2016": ("Baku", "Baku", ["baku", "azerbaijan"], "ccw"),
     "us-2023": ("LasVegas", "Las Vegas", ["las vegas", "vegas"], "ccw"),
     "ar-1952": ("BuenosAires", "Buenos Aires", ["buenos aires", "galvez"], "cw"),
-    "za-1961": ("Kyalami", "Kyalami", ["kyalami"], "cw"),
+    "za-1961": ("Kyalami", "Kyalami", ["kyalami"], "ccw"),
     "us-1956": ("WatkinsGlen", "Watkins Glen", ["watkins glen", "watkins"], "cw"),
 }
 
@@ -80,17 +81,32 @@ def centre(p, smooth=5.0, ds=5.0):
 
 
 def raceline(C, N, half=5.0):
+    """The line inside +-half metres of the centre with the least curvature. An interior-point solver on the sparse
+    problem: it converges on any length of lap (a fixed number of least-squares steps left long circuits wiggling)."""
     n = len(C)
-    A, b = np.zeros((2 * n, n)), np.zeros(2 * n)
     i = np.arange(n)
     a, c = (i - 1) % n, (i + 1) % n
+    H, g = csc_matrix((n, n)), np.zeros(n)
     for d in (0, 1):
-        r = 2 * i + d
-        A[r, a] += N[a, d]
-        A[r, i] += -2 * N[i, d]
-        A[r, c] += N[c, d]
-        b[r] = -(C[a, d] - 2 * C[i, d] + C[c, d])
-    return C + lsq_linear(A, b, bounds=(-half, half), lsq_solver="exact", max_iter=60).x[:, None] * N
+        A = csc_matrix((np.r_[N[a, d], -2 * N[i, d], N[c, d]], (np.r_[i, i, i], np.r_[a, i, c])), shape=(n, n))
+        H = H + A.T @ A
+        g += A.T @ (C[a, d] - 2 * C[i, d] + C[c, d])
+    x, mu = np.zeros(n), 1.0
+    value = lambda x, mu: 0.5 * x @ (H @ x) + g @ x - mu * np.log(half ** 2 - x ** 2).sum()
+    while mu > 1e-9:
+        for _ in range(50):
+            q = half ** 2 - x ** 2
+            grad = H @ x + g + mu * 2 * x / q
+            dx = -spsolve((H + diags(mu * 2 * (half ** 2 + x ** 2) / q ** 2)).tocsc(), grad)
+            t = min(1.0, 0.99 * np.min(np.where(dx > 0, half - x, half + x) / np.maximum(np.abs(dx), 1e-12)))
+            f0, slope = value(x, mu), grad @ dx
+            while t > 1e-9 and value(x + t * dx, mu) > f0 + 1e-4 * t * slope:
+                t /= 2
+            x = x + t * dx
+            if -slope < 1e-3 * mu * n:
+                break
+        mu /= 5
+    return C + x[:, None] * N
 
 
 def curvature(P, min_radius=15.0):

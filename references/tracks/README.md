@@ -22,3 +22,37 @@ the map held one loop of the circuit's length (within 1 %; a chicane was picked 
 two), running with the map's one-way tags. Five of them have a real GT3 lap time in the benchmarks: Oulton Park,
 Motegi, the Nordschleife and Daytona are within 2 % of it before tuning, Snetterton is 5.5 % quick. The others
 have no lap time here to check against. Checked by `tools/references/check_library.py`.
+
+## Third batch
+
+118 more, all from OpenStreetMap: Adria, Ahvenisto, Albi, Anglesey, Anglesey Coastal, Aragón, Area 27, Ascari,
+Assen, Autopolis, Barber, Bathurst, Bilster Berg, Binetto, Brno, Buddh, Bugatti circuit, Buriram, Cadwell Park,
+Calabogie, Calafat, Campo Grande, Carolina Motorsports Park, Cascavel, Castle Combe, Charade, Charlotte Roval,
+Chuckwalla, Cremona, Curitiba, Dijon, Franciacorta, GingerMan, Goiânia, Grobnik, Hampton Downs, Hidden Valley,
+Igora Drive, Inje, Jarama, Karlskoga, Killarney, Kirkistown, Knutstorp, Kuwait Motor Town, KymiRing, Lakeside,
+Lausitzring, Le Mans, Levels, Lime Rock, Londrina, Long Beach, Lédenon, Madras, Magione, Mandalika, Mantorp
+Park, Mettet, Mine, Mondello Park, Mont-Tremblant, Monteblanco, NOLA, Navarra, Nürburgring 24 hour layout,
+Nürburgring endurance layout, Nürburgring sprint layout, Ordos, Pannonia Ring, Pau, Pembrey, Pergusa,
+Pittsburgh, Poznań, Pukekohe, Queensland Raceway, Ridge, Rockingham, Roebling Road, Ruapuna, Rudskogen,
+Salzburgring, Sandown, Santa Cruz do Sul, Sebring, Sentul, Serres, Silverstone International, Slovakia Ring,
+Smolensk, Snetterton 200, Sonoma, Sugo, Summit Point, Symmons Plains, Tarumã, Taupo, Teretonga, Termas de Río
+Hondo, Thunderhill, Tokachi, Tsukuba, Utah Motorsports Campus, V I R, Val de Vienne, Vallelunga, Varano, Velo
+Città, Vålerbanen, Wakefield Park, Wanneroo, Willow Springs, Winton, Yeongam, Zwartkops.
+
+How each was chosen: one loop on the map had to match the circuit's published length (within 3 %; most are within
+1 %), and its shape was looked at by eye. The direction comes from the map's one-way tags or, where it has none,
+from published descriptions. Only a few of them have a real lap time to compare with, so treat their braking points as
+approximate until you've driven a lap.
+
+## Start lines
+
+A track file must begin near the real start line: the app only shifts it by up to 8 % of a lap to line it up, and
+drops the starter lap when it doesn't fit. For tracks from OpenStreetMap the start is placed 42 % along the longest
+straight beside the pit lane, or on a mapped start line, or, where the map has no pit lane, on the longest straight
+(or the straight that descriptions of the circuit name). On eight built-in circuits with known start lines this
+was at most 5 % of a lap out, 1.5 % on average.
+
+The first tracks used the middle of the mapped pit lane instead, which was wrong at several circuits. Corrected:
+Anderstorp, Brands Hatch Indy, Daytona road course, Donington, Dubai, Fuji, Indianapolis GP and road course, Jerez,
+Laguna Seca, Misano, Motegi, Okayama, Snetterton, Sydney Motorsport Park, The Bend and Valencia. Kyalami ran in the
+wrong direction (it is anticlockwise) and was reversed.
