@@ -60,10 +60,13 @@ VARS = [("Speed", 4, 1, 50.0), ("Throttle", 4, 1, 0.85), ("Brake", 4, 1, 0.0), (
         ("OnPitRoad", 1, 1, False), ("PlayerTrackSurface", 2, 1, 3), ("FuelLevel", 4, 1, 54.5), ("PlayerCarPosition", 2, 1, 2),
         ("PlayerCarIdx", 2, 1, 3), ("SessionNum", 2, 1, 1), ("SessionState", 2, 1, 4), ("SessionFlags", 3, 1, 0x4 | 0x20),
         ("SessionTimeRemain", 5, 1, 1800.0), ("WaterTemp", 4, 1, 91.0), ("OilTemp", 4, 1, 104.0),
-        ("CarIdxPosition", 2, 64, None), ("CarIdxF2Time", 4, 64, None), ("Unrelated", 4, 1, 1.0)]
+        ("CarIdxPosition", 2, 64, None), ("CarIdxF2Time", 4, 64, None), ("Unrelated", 4, 1, 1.0), ("BrakeABSactive", 1, 1, True), ("CarIdxLapDistPct", 4, 64, None),
+        ("CarIdxTrackSurface", 2, 64, None)]
 fmt = {1: "?", 2: "i", 3: "I", 4: "f", 5: "d"}; size = {1: 1, 2: 4, 3: 4, 4: 4, 5: 8}
 pos = [0] * 64; pos[1], pos[3], pos[5] = 1, 2, 3
 f2 = [0.0] * 64; f2[1], f2[3], f2[5] = 0.0, 1.85, 2.6
+dist = [-1.0] * 64; dist[0], dist[1], dist[3], dist[5], dist[7] = 0.4322, 0.4341, 0.4321, 0.4303, 0.4322
+surf = [-1] * 64; surf[0], surf[1], surf[3], surf[5], surf[7] = 1, 3, 3, 3, 2      # 0 and 7 are in the pits
 def build(values_override={}, flags=None, newest=1):
     vh_off, n = 112, len(VARS)
     off, layout = 0, []
@@ -86,6 +89,8 @@ def build(values_override={}, flags=None, newest=1):
             if name == "SessionFlags" and flags is not None: v = flags
             if name == "Speed" and k != (1 if newest == 1 else 0): v = 1.0      # stale buffers carry junk speed
             if name == "CarIdxPosition": struct.pack_into("<64i", mem, base + o, *pos)
+            elif name == "CarIdxLapDistPct": struct.pack_into("<64f", mem, base + o, *dist)
+            elif name == "CarIdxTrackSurface": struct.pack_into("<64i", mem, base + o, *surf)
             elif name == "CarIdxF2Time": struct.pack_into("<64f", mem, base + o, *f2)
             else: struct.pack_into("<" + fmt[t], mem, base + o, v)
     return bytes(mem)
@@ -100,6 +105,14 @@ check(abs(f.speed - 180.0) < 0.01 and abs(f.steer - 0.125) < 1e-6 and f.max_rpm 
 check(f.session == "race" and f.race_laps == 12 and f.cars == 3 and f.position == 2 and f.laps_done == 3,
       "race session, laps, field without pace car/spectator")
 check(abs(f.gap_ahead - 1.85) < 1e-5 and abs(f.gap_behind - 0.75) < 1e-5 and f.car_ahead["name"] == "Alex Fast", "gaps and rivals")
+check(f.abs_on is True and f.tc_on is None, "ABS cutting in; iRacing has no such signal for traction control")
+check(abs(f.steer_deg - 28.65) < 0.01, f"steering in degrees, right positive ({f.steer_deg})")
+check(sorted(round(x) for x in f.along) == [-12, 14], f"cars on track near us, not the ones in the pits ({f.along})")
+check(f.around is None and f.tyre_temps is None, "no positions and no live tyre temperatures are claimed")
+dist[1], dist[3], dist[5] = 0.001, 0.9995, 0.998
+r9 = sc.IRacingReader(); r9.m = sc._RawBlock(build())
+check(sorted(round(x) for x in r9.read().along) == [-10, 10], "the finish line between two cars doesn't pull them apart")
+dist[1], dist[3], dist[5] = 0.4341, 0.4321, 0.4303
 check(f.flag == "blue" and f.time_left is None and f.fuel == 54.5 and f.fuel_cap == 120, "flag, fuel")
 r.m = sc._RawBlock(build(flags=0x4000))
 check(r.read().flag == "fcy", "caution -> full course yellow")

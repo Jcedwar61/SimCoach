@@ -69,6 +69,37 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Overlay: ABS and traction control, steering, radar, tyres (6.37):
+    * ABS and traction control on the pedal trace: ACC, AC EVO, Le Mans Ultimate, RaceRoom, and Assetto
+      Corsa with Custom Shaders Patch. ABS only: iRacing and Automobilista 2.
+    * Steering trace: every sim. In degrees in AC EVO, Le Mans Ultimate, rFactor 2, RaceRoom and iRacing, as a
+      percentage in the others.
+    * Radar, a see-through overlay of its own that you place anywhere on the race screen: every circuit sim.
+      Assetto Corsa needs Custom Shaders Patch or CrewChiefEx.
+    * Tyre temperatures and pressures, another see-through overlay of its own: every sim except iRacing,
+      EA WRC and DiRT Rally 2.0. The left, middle and right of the tread in Assetto Corsa, Le Mans Ultimate,
+      rFactor 2 and RaceRoom.
+    * The overlay says so when a sim doesn't share something. All of this has been tested with simulated data,
+      not yet in the games themselves.
+    * Shared laps are added by themselves again: GitHub switched off the trigger the library's check used on
+      2 December. The check now runs twice an hour, so a lap you share is usually in within the hour.
+    * Fixed: the line under the buttons on the Reports tab is no longer cut off when the folder's path is long.
+    * Claude Max, Ultra and Team plans include monthly API credits: Settings shows how to claim them when Claude is
+      the AI provider. Anthropic doesn't let other apps sign in with a Claude plan, so an API key is still needed.
+    * Fixed: "Box this lap" for fuel or energy came one lap too late.
+    * Fixed: iRacing and AC EVO layouts of one circuit shared a saved lap. Your laps move to the right layout.
+    * Fixed: the crew compared gaps to different cars, took safety car laps for worn tyres, suggested stops on
+      the last lap and got the best lap wrong in sims that report it late, such as iRacing.
+    * Fixed: a drill lost its corner after a new map or an invalid lap.
+    * Fixed: "don't work on turn two" started a drill; questions about target pressures, a good lap time or fuel
+      per lap got the wrong answer; one-word commands could be lost.
+    * Fixed: quiet mode, tones, splits and personality changed by voice or wheel button were lost on restart.
+    * Fixed: wheel buttons stopped after a short USB dropout; with your microphone unplugged or busy, the
+      Windows default now stands in until it works again.
+    * Fixed: LMP2 and LMP3 at Le Mans were measured against a Hypercar, and F2 against Formula 1.
+    * Fixed: overlays placed against the left or top edge jumped away.
+    * Fixed: updating with an overlay open didn't save the session.
+    * Fixed: a crash when your only saved lap at a track wasn't clean, and several smaller things.
   - Real racing drivers' laps, expert reference laps (6.36):
     * Expert reference laps: six laps recorded in Assetto Corsa by quick human drivers are now in
       the library: the BMW Z4 GT3 and the Dallara F317 at Barcelona, the Red Bull Ring and Monza.
@@ -356,7 +387,7 @@ On track: live coaching & voice commands
   - Best laps tab: your best lap for every sim / track / car, kept ready to share in Documents\SimCoach
     Reports\Best laps, with its library status (Not shared / Sent, waiting for approval / In the library).
     Share selected or Share all new uploads them to the library from the app: the first time, sign in to
-    GitHub with the code SimCoach shows. Laps are checked on GitHub within a minute or two (only a lap faster
+    GitHub with the code SimCoach shows. Laps are checked on GitHub, usually within the hour (only a lap faster
     than the library's lap for that car and track gets in) and go into the library straight away. Shared: sim,
     track, car and the lap trace only.
   - SimCoach reference library: the first time you drive a sim / track / car with no lap of your own, SimCoach
@@ -445,14 +476,28 @@ Race crew (Engineer, Strategist & Spotter)
 
 In-game overlay (Overlay button, top right)
 -------------------------------------------
-  - Borderless, always-on-top panel. Drag it anywhere (position is saved). Right-click to show/hide pedal
-    gauges, reset position, lock it, or close it.
+  - Three overlays on the race screen: pedals and telemetry together, the radar, and the tyres. The Overlay
+    button puts them all on, or takes them all off. They stay on top of the game. Drag each one anywhere (its
+    place is saved).
+  - Right-click any of them to hide or show each overlay, reset its position or lock them; on the pedals and
+    telemetry one also to show/hide the pedal gauges and the steering trace. A hidden overlay stays hidden until
+    you show it again.
+  - The radar and the tyres are see-through: only the rings, cars, tyres and numbers are drawn. Until you lock the
+    overlays they have a handle at the top to drag. Right-click them for small, medium or large.
   - Lock overlay (the "Lock overlay" button on the main window, or "Lock (clicks go through to the game)"
-    in the right-click menu; Windows only): makes the overlay click-through so mouse clicks pass straight
-    to the sim and it never steals focus.
-  - Displays live delta to your best lap, the latest coach/crew message, live BRAKE and THROTTLE pressure
-    gauges with target bands from your reference lap (TOO MUCH / ENOUGH / TOO LITTLE, plus LOCK-UP and
+    in the right-click menu; Windows only): makes all three click-through so mouse clicks pass straight
+    to the sim and they never steal focus. The handles disappear.
+  - Pedals and telemetry: live delta to your best lap, the latest coach/crew message, live BRAKE and THROTTLE
+    pressure gauges with target bands from your reference lap (TOO MUCH / ENOUGH / TOO LITTLE, plus LOCK-UP and
     WHEELSPIN flash alerts), and a scrolling pedal trace of about four seconds against your best lap.
+  - ABS and traction control: the brake line turns amber where ABS cuts in, the throttle line turns violet
+    where traction control does, and the ABS / TC lamps light up. A dimmed lamp: this sim doesn't say.
+  - Steering trace: the wheel's angle over the last few seconds, over your best lap's (dashed) when that lap is
+    your own.
+  - Radar: the cars within 20 metres, seen from above with your car pointing up. A car alongside turns red and
+    lights up that side. In iRacing, which shares no positions, a car that isn't alongside is a bar ahead or
+    behind. If left and right are swapped, the spotter's swap setting turns the radar too.
+  - Tyres: each tyre's temperature (°C) and pressure (psi): blue cold, green in the window, red too hot.
   - SimCoach's built-in overlay solves your live pedal telemetry needs, so you do not need a separate input
     trace app just to see your braking and throttle curves.
 
@@ -490,9 +535,9 @@ Tabs & settings
       to OpenAI and falls back to offline recognition if the connection drops). Supports Microsoft neural
       voices, Google voices, and local neural voices.
     * Wheel buttons: bind Push-to-talk (hold), Repeat last message, Mute/unmute coach, Braking tones
-      on/off, Show/hide overlay, Start/stop a data capture, and Show/hide the setup sheet. Works while the
-      game has focus (F8 is the keyboard fallback for push-to-talk). "Check wheel and pedals" runs the
-      guided test on its own.
+      on/off, Show/hide the overlays, the radar or the tyres, Start/stop a data capture, and Show/hide the setup
+      sheet. Works while the game has focus (F8 is the keyboard fallback for push-to-talk). "Check wheel and
+      pedals" runs the guided test on its own.
     * Coaching: talk level (Quiet / Normal / Chatty), Coach personality (Apex all-round pro, Rotation,
       Composed, Feel, Exit, or Data; say e.g. "data coach" or "switch to composed style" on the radio),
       braking tones, "I'm new to this", "Tell me why when I spin or crash", split deltas, auto-start, F1 UDP

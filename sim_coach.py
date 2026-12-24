@@ -71,7 +71,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.36"
+APP_VERSION = "6.37"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -109,6 +109,14 @@ DEFAULT_CONFIG = {
     "ai_commands": True,
     "talk_level": 1,
     "overlay_pedals": True,
+    "overlay_steer": True,                # steering trace under the pedal trace
+    "overlay_main": True,                 # which of the three overlays the Overlay button puts on the screen
+    "overlay_radar": True,                # proximity radar, a see-through overlay of its own
+    "radar_pos": None,
+    "radar_size": "medium",               # small, medium or large
+    "overlay_tyres": True,                # live tyre temperatures and pressures, another one
+    "tyres_pos": None,
+    "tyres_size": "medium",
     "overlay_locked": False,
     "overlay_pos": None,
     "coach_personality": "mansell",
@@ -393,9 +401,13 @@ def _sane_config(cfg):
             good = True
         if not good:
             cfg[k] = json.loads(json.dumps(dv))
-    op = cfg.get("overlay_pos")
-    if op is not None and not (isinstance(op, (list, tuple)) and len(op) >= 2 and _sane_num(op[0]) and _sane_num(op[1])):
-        cfg["overlay_pos"] = None
+    for k in ("overlay_pos", "radar_pos", "tyres_pos"):
+        op = cfg.get(k)
+        if op is not None and not (isinstance(op, (list, tuple)) and len(op) >= 2 and _sane_num(op[0]) and _sane_num(op[1])):
+            cfg[k] = None
+    for k in ("radar_size", "tyres_size"):
+        if cfg.get(k) not in ("small", "medium", "large"):
+            cfg[k] = "medium"
     if isinstance(cfg.get("spotter_swap"), list):
         cfg["spotter_swap"] = [g for g in cfg["spotter_swap"] if isinstance(g, str)]
     btns = cfg.get("buttons")
@@ -550,6 +562,9 @@ def load_config():
             cfg.update(d)
             if d and "simple_view" not in d:
                 cfg["simple_view"] = False      # an existing install keeps every tab it had (switch with the button)
+            if d.get("overlay_pedals") is False:
+                for k in ("overlay_steer", "overlay_radar", "overlay_tyres"):     # a small overlay stays small
+                    cfg[k] = d.get(k, False)
         else:
             _set_aside_config("not a settings object")
     except FileNotFoundError:
@@ -738,6 +753,21 @@ class Frame:
     tc_level: Optional[int] = None         # traction control setting, 0 = off
     abs_level: Optional[int] = None        # ABS setting, 0 = off
     f2: bool = False                         # F1 25: an F2 session
+    abs_on: Optional[bool] = None          # ABS is cutting in right now (None: this sim doesn't say)
+    tc_on: Optional[bool] = None           # traction control is cutting in right now (None: this sim doesn't say)
+    steer_deg: Optional[float] = None      # steering wheel turned this many degrees, right is positive
+    around: Optional[list] = None          # every car within RADAR_BOX_M: (x, y, z), for the radar
+    along: Optional[list] = None           # iRacing: metres ahead (+) or behind (-) along the track, no positions
+    tyre_zones: Optional[list] = None      # tread temperatures per tyre, °C: (left, middle, right) seen from behind
+    tyre_marks: Optional[list] = None      # the sim's own (cold, hot) marks per tyre, °C
+
+
+RADAR_BOX_M = 24.0      # readers hand the radar every car this close (it shows the nearest RadarView.RANGE metres)
+
+
+def _zones_c(rows):
+    """Per-tyre (left, middle, right) tread temperatures, or None unless all twelve are believable, in °C."""
+    return rows if all(-30.0 < x < 400.0 and x != 0.0 for r_ in rows for x in r_) else None
 
 
 class Reader:
@@ -823,6 +853,7 @@ class ACReader(Reader):
     CAP_BLOCKS = (("physics", "m", 0), ("graphics", "m", 1), ("static", "m", 2), ("crewchief", "ccx", None),
                   ("cspweather", "cspw", None), ("cspcars", "cspc", None))
     name = "AC / ACC / AC Rally"
+    _cspc_aids = None                # (when, what the CSP helper last said about ABS and TC)
     GAMES = (("acs.exe", "AC"), ("acs_x86", "AC"), ("ac2-win64", "ACC"), ("acr.exe", "AC Rally"), ("acr-win64", "AC Rally"))
 
     def __init__(self):
@@ -831,7 +862,7 @@ class ACReader(Reader):
         self._proc_snap = None
         self.ccx, self._ccx_retry = None, 0.0
         self.cspc, self._cspc_retry, self._cspc_seq, self._cspc_seen, self._cspc_ok = None, 0.0, None, 0.0, False
-        self._cspc_good = None
+        self._cspc_good = self._cspc_aids = None
         self.cspw, self._cspw_retry = None, 0.0
         self._cspw_seq, self._cspw_seen, self._cspw_seg, self._cspw_hist = None, 0.0, None, deque(maxlen=240)
         self._cspw_ok = False
@@ -949,6 +980,15 @@ class ACReader(Reader):
             tc, ab = _i(g, 1268), _i(g, 1280)
             if 0 <= tc <= 12 and 0 <= ab <= 12:
                 fr.tc_level, fr.abs_level = tc, ab
+            # SPageFilePhysics tc @204 and abs @252: "TC in action", "ABS in action" (in ACC only; in the original
+            # game the same two fields hold the slip limits, so there it comes from the CSP helper)
+            tc_a, ab_a = _f(p, 204), _f(p, 252)
+            if -0.01 <= tc_a <= 10.0 and -0.01 <= ab_a <= 10.0:
+                fr.tc_on, fr.abs_on = tc_a > 0.01, ab_a > 0.01
+        elif game == "AC":                               # tyreTempI / M / O at 368, 384, 400: inner, middle, outer
+            t_i, t_m, t_o = _U_4f(p, 368), _U_4f(p, 384), _U_4f(p, 400)
+            fr.tyre_zones = _zones_c([(t_o[w], t_m[w], t_i[w]) if w in (0, 2) else (t_i[w], t_m[w], t_o[w])
+                                      for w in range(4)])
         # SPageFilePhysics.brakeTemp[4] at 348, °C. AC Rally writes this page's temperatures in kelvin (its tyre
         # cores read about 315), so there the brakes are converted too, and only while the tyres show kelvin.
         if game != "AC Rally":
@@ -1108,7 +1148,7 @@ class ACReader(Reader):
         now = time.monotonic()
         vel = self._acc_v
         floor = 0.6 * speed
-        others = []
+        others, around = [], []
         for k in range(n):
             if k == k_me:
                 continue
@@ -1120,16 +1160,19 @@ class ACReader(Reader):
                 prev = vel[cid] = (now, x, z, None)
             elif now - prev[0] >= 0.2:
                 prev = vel[cid] = (now, x, z, math.hypot(x - prev[1], z - prev[2]) / (now - prev[0]) * 3.6)
-            if abs(x - mx) <= 10.0 and abs(z - mz) <= 10.0 and (prev[3] is None or prev[3] >= floor):
-                others.append((x, y, z))
-        fr.others = others
+            if abs(x - mx) <= RADAR_BOX_M and abs(z - mz) <= RADAR_BOX_M:
+                around.append((x, y, z))
+                if abs(x - mx) <= 10.0 and abs(z - mz) <= 10.0 and (prev[3] is None or prev[3] >= floor):
+                    others.append((x, y, z))
+        fr.others, fr.around = others, around
 
     def _csp_cars(self):
         """Every car on track from SimCoach's own AC helper (the Lua app SimCoach installs with Custom Shaders Patch),
         so the spotter and gaps need no other app. Local\\SimCoach.CSPCars.v1: version @0, seq @4 (odd mid-write),
         count @8, focused car @12, then 64 of each: state @16 (1 connected, 2 in the pits), race position @272
         (1-based), laps @528, spline @784, x @1040, y @1296, z @1552 (floats), driver names @1808 and car folder
-        names @4880 (48 bytes each). Returns (cars, focused car, names(k)) or None when it isn't running."""
+        names @4880 (48 bytes each), and from helper 1.4 on the driver's own ABS and TC @7952 (1 known, 2 ABS cutting
+        in, 4 TC cutting in; 0 from an older helper). Returns (cars, focused car, names(k)) or None when it isn't running."""
         now = time.monotonic()
         w = self.cspc
         if w is None:
@@ -1140,7 +1183,7 @@ class ACReader(Reader):
             if w is None:
                 return None
         for _try in range(3):                        # the helper is mid-write (odd seq): look again
-            raw = w[0:7952]
+            raw = w[0:7956]
             ver, seq, n, me = _U_4i(raw, 0)
             if ver != 1 or not (seq & 1 or _i(w[0:8], 4) != seq):
                 break
@@ -1166,6 +1209,8 @@ class ACReader(Reader):
         if not self._cspc_ok:
             self._cspc_ok = True
             file_log(f"AC cars from SimCoach's own helper: connected ({len(cars)} cars)")
+        aids = _i(raw, 7952)
+        self._cspc_aids = (now, aids) if aids & 1 and 0 < aids < 8 else None
         got = (cars, me, lambda k: (_cstr(raw, 1808 + 48 * k, 48), _cstr(raw, 4880 + 48 * k, 48)))
         self._cspc_good = (now, got)
         return got
@@ -1213,6 +1258,9 @@ class ACReader(Reader):
             if got and any(c[0] == got[1] for c in got[0]):
                 break                            # usable: it has cars, and the driver's own is among them
             got = None
+        aids = self._cspc_aids
+        if aids is not None and time.monotonic() - aids[0] < 0.25:     # the helper also says when ABS and TC cut in
+            fr.abs_on, fr.tc_on = bool(aids[1] & 2), bool(aids[1] & 4)
         if not got:
             return
         cars, me, names = got
@@ -1220,11 +1268,13 @@ class ACReader(Reader):
         if mine is None:
             return
         mx, _my, mz = fr.pos = mine[1]
-        others_pos, others_meta = [], []
+        others_pos, others_meta, around = [], [], []
         for c in cars:
             if c[0] != me and not c[4]:
                 cp = c[1]
                 ddx, ddz = abs(cp[0] - mx), abs(cp[2] - mz)
+                if ddx <= RADAR_BOX_M and ddz <= RADAR_BOX_M:
+                    around.append(cp)
                 if ddx <= 10.0 and ddz <= 10.0:
                     others_pos.append(cp)
                 if ddx <= 25.0 and ddz <= 25.0:
@@ -1232,7 +1282,7 @@ class ACReader(Reader):
                     who = names(co)
                     others_meta.append({"pos": cp, "name": who[0], "position": c[3] + 1 if c[3] >= 0 else 0,
                                         "car": nice_name(who[1])})
-        fr.others = others_pos
+        fr.others, fr.around = others_pos, around
         if others_meta:
             fr.others_meta = others_meta
         tlen = fr.track_len or 4000.0
@@ -1372,8 +1422,8 @@ CSP_WEATHER_APP_DIR = "SimCoachWeather"
 CSP_WEATHER_MANIFEST = r"""[ABOUT]
 NAME = SimCoach Weather Link
 AUTHOR = SimCoach
-VERSION = 1.3
-DESCRIPTION = Shares the CSP / Pure weather and the other cars' positions with SimCoach, and applies the setup changes you tick on SimCoach's setup sheet. Runs by itself.
+VERSION = 1.4
+DESCRIPTION = Shares the CSP / Pure weather, the other cars' positions and when ABS and TC cut in with SimCoach, and applies the setup changes you tick on SimCoach's setup sheet. Runs by itself.
 
 [CORE]
 LAZY = NONE
@@ -1460,6 +1510,7 @@ local CARS_LAYOUT = [[
   float z[64];
   uint8_t names[3072];
   uint8_t cars[3072];
+  int32_t aids;
 ]]
 local carsMem, carsRetryAt, carsSeq, namesAt, namesCount = nil, 0, 0, -1, -1
 
@@ -1511,6 +1562,11 @@ local function carsLink(clock, sim)
     end
   end
   if names then namesAt, namesCount = clock + 2, n end
+  local own = ac.getCar(0)                     -- 1: this game says, 2: ABS is cutting in, 4: traction control is
+  local absIn, tcIn = nil, nil
+  if own ~= nil then absIn, tcIn = carFlag(own, 'absInAction', nil), carFlag(own, 'tractionControlInAction', nil) end
+  if absIn == nil and tcIn == nil then carsMem.aids = 0
+  else carsMem.aids = 1 + (absIn == true and 2 or 0) + (tcIn == true and 4 or 0) end
   carsSeq = carsSeq + 1
   carsMem.seq = carsSeq
 end
@@ -2290,12 +2346,19 @@ class ACEvoReader(Reader):
         temps = list(_U_4f(p, 152))
         temps = [t - 273.15 if t > 200 else t for t in temps]
         press = list(_U_4f(p, 88))
-        fr = Frame("AC EVO", _cstr(st, 136, 33), _cstr(g, 3086, 33), _i(g, 2384),
+        fr = Frame("AC EVO", _with_layout(_cstr(st, 136, 33), _cstr(st, 169, 33)), _cstr(g, 3086, 33), _i(g, 2384),
                      max(0.0, min(0.99999, _f(g, 1244))), _f(p, 28), _f(p, 4), _f(p, 8), _f(p, 24),
                      _i(p, 16) - 1, float(_i(p, 20)), _i(g, 188) / 1000.0, max(0, _i(g, 2396)) / 1000.0,
                      bool(g[3120]), False, _f(p, 12), tl if 500 < tl < 40000 else None,
                      temps if any(t > 1 for t in temps) else None, 0.0, None,
                      press if any(x > 5 for x in press) else None, lap_invalid=not bool(g[3121]))
+        # SPageFileGraphicEvo tc_active @45, abs_active @46 (bools), steer_degrees @156 (int, from centre)
+        if g[45] <= 1 and g[46] <= 1:
+            fr.tc_on, fr.abs_on = bool(g[45]), bool(g[46])
+        sd = _i(g, 156)
+        if -2000 < sd < 2000 and (sd or abs(fr.steer) < 0.02):
+            # which way comes from steerAngle, so the number and the trace can never disagree
+            fr.steer_deg = math.copysign(sd, fr.steer) if abs(fr.steer) >= 0.02 else float(sd)
         if not any(t > 200 for t in _U_4f(p, 152)):     # brakeTemp[4] at 348, °C, as in Assetto Corsa's page
             fr.brake_temps = _brake_c(_U_4f(p, 348))
         self._race_state(fr, g, st)
@@ -2394,14 +2457,16 @@ class ACEvoReader(Reader):
         if not all(math.isfinite(v) for v in (mx, my, mz)) or (mx == 0.0 and my == 0.0 and mz == 0.0):
             return
         fr.pos = (mx, my, mz)
-        others = []
+        others, around = [], []
         for k in range(n):
             if k == mine:
                 continue
             ox, oy, oz = _U_3f(g, 3124 + 12 * k)
-            if (ox or oy or oz) and abs(ox - mx) <= 10.0 and abs(oz - mz) <= 10.0:
-                others.append((ox, oy, oz))
-        fr.others = others
+            if (ox or oy or oz) and abs(ox - mx) <= RADAR_BOX_M and abs(oz - mz) <= RADAR_BOX_M:
+                around.append((ox, oy, oz))
+                if abs(ox - mx) <= 10.0 and abs(oz - mz) <= 10.0:
+                    others.append((ox, oy, oz))
+        fr.others, fr.around = others, around
         self._evo_gaps(fr, g, n, mine)
 
     def _evo_gaps(self, fr, g, n, mine):
@@ -2720,12 +2785,14 @@ class _RF2Family(Reader):
         mx, _my, mz = fr.pos = _U_3d(tel, 160)
         me = _i(tel, 0)
         v_by_id = None
-        others_pos, others_meta = [], []
+        others_pos, others_meta, around = [], [], []
         for t in telems:
             tid = _i(t, 0)
             if tid != me:
                 tp = _U_3d(t, 160)
                 ddx, ddz = abs(tp[0] - mx), abs(tp[2] - mz)
+                if ddx <= RADAR_BOX_M and ddz <= RADAR_BOX_M:
+                    around.append(tp)
                 if ddx <= 10.0 and ddz <= 10.0:
                     others_pos.append(tp)
                 if ddx <= 25.0 and ddz <= 25.0:
@@ -2735,7 +2802,7 @@ class _RF2Family(Reader):
                     if vv is not None:
                         others_meta.append({"pos": tp, "name": _cstr(vv, 4, 32), "position": max(0, int(_U_b(vv, 199)[0])),
                                             "car": nice_name(_cstr(vv, 36, 64))})
-        fr.others = others_pos
+        fr.others, fr.around = others_pos, around
         if others_meta:
             fr.others_meta = others_meta
         return fr
@@ -2784,6 +2851,11 @@ class _RF2Family(Reader):
         # TelemWheelV01.mBrakeTemp, the fourth double of each wheel. The header says Celsius; the game writes kelvin
         fr.brake_temps = _brake_c([_d(tel, 848 + w * 260 + 24) for w in range(4)], kelvin=True)
         fr.lap_invalid = invalid
+        # TelemWheelV01.mTemperature[3]: kelvin, left / centre / right (the header: "not inside/center/outside")
+        fr.tyre_zones = _zones_c([tuple(_d(tel, 848 + w * 260 + 128 + 8 * k) - 273.15 for k in range(3)) for w in range(4)])
+        rng = _f(tel, 692)                       # TelemInfoV01.mPhysicalSteeringWheelRange, degrees lock to lock
+        if 90.0 <= rng <= 2000.0:
+            fr.steer_deg = fr.steer * rng / 2.0
         # mSector counts 0 = sector 3, 1 = sector 1, 2 = sector 2; mSectorFlag is indexed sector 1, 2, 3 and holds
         # 1 for a local yellow (2 and up are the full-course states), only meaningful while the session is green
         sec = veh[102]
@@ -2882,7 +2954,8 @@ class LMUReader(_RF2Family):
 
 
     def _lmu_extras(self, fr, tel):
-        """LMU's own additions to TelemInfoV01 (offsets from LMU's InternalsPlugin.hpp): mTrackLimitsSteps @767 (uint8),
+        """LMU's own additions to TelemInfoV01 (offsets from LMU's InternalsPlugin.hpp): mABSActive @746 and mTCActive
+        @747 (bool), mTrackLimitsSteps @767 (uint8),
         mVirtualEnergy @776 (float). VE comes as a fraction or a percent: once a value above 1.5 has been seen for this
         car it's a percent. A car that has never shown any VE doesn't use it (0 = not this class)."""
         car = tel[32:96]
@@ -2900,6 +2973,8 @@ class LMUReader(_RF2Family):
         if ve is not None and self._ve_seen and ve <= 1.05:
             fr.energy = ve
         fr.track_limits = tel[767]
+        if tel[746] <= 1 and tel[747] <= 1:      # mABSActive, mTCActive: the two bools after mLapInvalidated @745
+            fr.abs_on, fr.tc_on = bool(tel[746]), bool(tel[747])
 
 
 class RF2Reader(_RF2Family):
@@ -3075,6 +3150,10 @@ class AMS2Reader(Reader):
                    tl if tl > 500 else None, temps if any(t > 1 for t in temps) else None, _f(b, 6856), wk,
                    press if any(x > 5 for x in press) else None, lap_invalid=bool(b[6712]))
         fr.brake_temps = _brake_c(_U_4f(b, 7184))       # mBrakeTempCelsius[4]
+        # mAntiLockActive @6888 (bool, after mGear, mNumGears and mOdometerKM). There is no such field for traction
+        # control, only a car flag that isn't documented as "cutting in", so tc_on stays unknown.
+        if b[6888] <= 1:
+            fr.abs_on = bool(b[6888])
         ses_raw = _i(b, 12)
         race_st = _U_I(b, 16)[0]
         fr.session = {1: "practice", 2: "practice", 3: "qualifying", 4: "race", 5: "race",
@@ -3105,13 +3184,15 @@ class AMS2Reader(Reader):
         fr.pos = _U_3f(b, pb + 68)
         my_lap_d = _f(b, pb + 80)
         tlen = tl if tl > 500 else 4000.0
-        others_pos, others_meta = [], []
+        others_pos, others_meta, around = [], [], []
         for k in range(n):
             ob = 28 + k * 100
             if k == idx or not b[ob]:
                 continue
             opos = _U_3f(b, ob + 68)
             ddx, ddz = abs(opos[0] - fr.pos[0]), abs(opos[2] - fr.pos[2])
+            if ddx <= RADAR_BOX_M and ddz <= RADAR_BOX_M:
+                around.append(opos)
             if ddx <= 10.0 and ddz <= 10.0:
                 others_pos.append(opos)
             orace_pos = int(_U_I(b, ob + 84)[0])
@@ -3135,7 +3216,7 @@ class AMS2Reader(Reader):
                     dm = math.hypot(opos[0] - fr.pos[0], opos[2] - fr.pos[2])
                 fr.car_behind = {"name": oname, "position": orace_pos, "car": ocar,
                                  "distance_m": round(max(1.0, dm)), "gap_s": fr.gap_behind}
-        fr.others = others_pos
+        fr.others, fr.around = others_pos, around
         if others_meta:
             fr.others_meta = others_meta
         return fr
@@ -3183,6 +3264,17 @@ class R3EReader(Reader):
         if fr.brake_temps:
             hot = [_f(b, 1856 + w * 16 + 12) for w in range(4)]
             fr.brake_hot = hot if all(x == x and 100.0 < x < 1500.0 for x in hot) else None
+        # aid_settings: abs @1536, tc @1540: -1 not available, 0 off, 1 on, 5 currently active
+        ab, tc = _i(b, 1536), _i(b, 1540)
+        fr.abs_on = ab == 5 if ab in (0, 1, 5) else None
+        fr.tc_on = tc == 5 if tc in (0, 1, 5) else None
+        rng = _i(b, 1532)                                # steer_wheel_range_degrees, full left to full right
+        if 90 <= rng <= 2000:
+            fr.steer_deg = fr.steer * rng / 2.0
+        # tire_temp[4] at 1744: current left, centre, right, then the optimal, cold and hot temperatures
+        fr.tyre_zones = _zones_c([_U_3f(b, 1744 + w * 24) for w in range(4)])
+        marks = [(_f(b, 1744 + w * 24 + 16), _f(b, 1744 + w * 24 + 20)) for w in range(4)]
+        fr.tyre_marks = marks if all(0.0 < lo < hi < 300.0 for lo, hi in marks) else None
         fr.session = {0: "practice", 1: "qualifying", 2: "race", 3: "practice"}.get(_i(b, 780))
         fin_st = _i(b, 996)
         laps = _i(b, 812)
@@ -3215,7 +3307,7 @@ class R3EReader(Reader):
         fr.pos = _U_3d(b, 56)
         tlen = tl if tl > 500 else 4000.0
         my_d = fr.pct * tlen
-        others_pos, others_meta = [], []
+        others_pos, others_meta, around = [], [], []
         for k in range(n):
             ob = 2012 + k * 328
             plc = _i(b, ob + 132)
@@ -3225,6 +3317,8 @@ class R3EReader(Reader):
                 if _i(b, ob + 128) == 1 and fr.session == "race":
                     fr.race_over = True
                 continue
+            if ddx <= RADAR_BOX_M and ddz <= RADAR_BOX_M:
+                around.append(opos)
             if ddx <= 10.0 and ddz <= 10.0:
                 others_pos.append(opos)
             near = ddx <= 25.0 and ddz <= 25.0
@@ -3245,7 +3339,7 @@ class R3EReader(Reader):
                 dm = (my_d - odist) % tlen if odist > 0 else math.hypot(opos[0] - fr.pos[0], opos[2] - fr.pos[2])
                 fr.car_behind = {"name": oname, "position": plc, "car": ocar,
                                  "distance_m": round(max(1.0, dm)), "gap_s": fr.gap_behind}
-        fr.others = others_pos
+        fr.others, fr.around = others_pos, around
         if others_meta:
             fr.others_meta = others_meta
         return fr
@@ -3264,16 +3358,25 @@ _IR_FLAG_YELLOW, _IR_FLAG_BLUE, _IR_FLAG_YELLOW_WAVING = 0x8, 0x20, 0x100
 _IR_FLAG_CAUTION, _IR_FLAG_CAUTION_WAVING = 0x4000, 0x8000
 
 
+def _with_layout(track, layout):
+    """The track's name with its layout, "Okayama International Circuit (Short)": each layout has its own laps."""
+    layout = (layout or "").strip()
+    if not layout or layout.lower() in ("null", "~", "none") or layout.lower() in track.lower():
+        return track
+    return f"{track} ({layout})"
+
+
 def _ir_session_info(text):
     """The few fields SimCoach needs from iRacing's session YAML, without a YAML library."""
     def field(name, src=text):
-        m = re.search(rf"^\s*{name}:\s*(.*?)\s*$", src, re.MULTILINE)
+        m = re.search(rf"^[ \t]*{name}:[ \t]*(.*?)[ \t\r]*$", src, re.MULTILINE)     # an empty value stays empty
         return m.group(1).strip().strip('"') if m else None
 
     def num(v):
         m = re.match(r"-?\d+(?:\.\d+)?", v or "")
         return float(m.group(0)) if m else None
     info = {"track": field("TrackDisplayName") or field("TrackName") or "iRacing track"}
+    info["track"] = _with_layout(info["track"], field("TrackConfigName"))
     km = num(field("TrackLength"))
     info["track_len"] = km * 1000.0 if km else None
     info["redline"] = num(field("DriverCarRedLine")) or 0.0
@@ -3318,7 +3421,7 @@ class IRacingReader(Reader):
             "FuelLevel", "PlayerCarPosition", "PlayerCarIdx", "SessionNum", "SessionState", "SessionFlags",
             "SessionTimeRemain", "WaterTemp", "OilTemp", "CarIdxPosition", "CarIdxF2Time", "IsOnTrack",
             "CarLeftRight", "dpLFTireColdPress", "dpRFTireColdPress", "dpLRTireColdPress", "dpRRTireColdPress",
-            "PitsOpen", "SteeringWheelPctTorque")
+            "PitsOpen", "SteeringWheelPctTorque", "BrakeABSactive", "CarIdxLapDistPct", "CarIdxTrackSurface")
     SIDES = {0: (False, False), 1: (False, False), 2: (True, False), 3: (False, True), 4: (True, True),
              5: (True, False), 6: (False, True)}     # CarLeftRight: off, clear, left, right, both, two left, two right
 
@@ -3432,6 +3535,21 @@ class IRacingReader(Reader):
         lr = g("CarLeftRight")
         if isinstance(lr, int) and not isinstance(lr, bool):
             fr.side_cars = self.SIDES.get(lr)          # iRacing's own spotter: no car positions needed
+        ab = g("BrakeABSactive")                 # "true if abs is currently reducing brake force pressure"
+        fr.abs_on = ab if isinstance(ab, bool) else None
+        if smax > 0.1:
+            fr.steer_deg = -math.degrees(g("SteeringWheelAngle", 0.0) or 0.0)
+        dist, where, length = g("CarIdxLapDistPct"), g("CarIdxTrackSurface"), info["track_len"]
+        if isinstance(dist, tuple) and me is not None and 0 <= me < len(dist) and length and dist[me] >= 0.0:
+            fr.along = []                        # iRacing gives no positions, only how far round the lap each car is
+            for k, d in enumerate(dist):
+                if k == me or not 0.0 <= d <= 1.0:
+                    continue
+                if isinstance(where, tuple) and k < len(where) and where[k] in (-1, 1, 2):
+                    continue                     # not in the world, in a pit stall, or in the pit lane
+                m_ = ((d - dist[me] + 0.5) % 1.0 - 0.5) * length
+                if abs(m_) <= RADAR_BOX_M:
+                    fr.along.append(m_)
         cold = [g(f"dp{w}TireColdPress") for w in ("LF", "RF", "LR", "RR")]
         if all(isinstance(x, (int, float)) and not isinstance(x, bool) and 20.0 < x < 1000.0 for x in cold):
             fr.pit_press_kpa = [float(x) for x in cold]
@@ -3729,7 +3847,7 @@ class _StageTracker:
             if self.done:
                 self.done = False
                 restart = True
-            elif self.prev_pct > 0.98:
+            elif self.prev_pct > 0.999:         # over the line, but the last packet before the finish was lost
                 self.runs += 1
                 self.last_time = self.prev_t
             else:
@@ -3814,6 +3932,7 @@ class F1Reader(_UDPReader):
     port = 20777
     procs = ("f1_25", "f1_24", "f1_23")
     f2 = False                       # an F2 session (from the session packet)
+    around = None                    # the cars near enough for the radar
 
     def __init__(self, port=None, fallback=None):
         self.track, self.track_len = "F1 circuit", None
@@ -3834,6 +3953,20 @@ class F1Reader(_UDPReader):
         self.car_ahead, self.car_behind = None, None
         self._uid = None
         super().__init__(port, fallback)
+
+    _car_wait = None                 # when the first frame without the car's name came in
+
+    def read(self):
+        """The car's name comes in a packet sent every five seconds. Until it's here (joining a session already under
+        way) there are no frames, as the car is part of what the lap is saved under."""
+        f = super().read()
+        if f is None or f.car != "F1 car":
+            self._car_wait = None if f is not None else self._car_wait
+            return f
+        now = time.monotonic()
+        if self._car_wait is None:
+            self._car_wait = now
+        return f if now - self._car_wait > 6.0 else None
 
     @staticmethod
     def _forecast(d, st):
@@ -3866,6 +3999,7 @@ class F1Reader(_UDPReader):
         self.fuel, self.fuel_cap = 0.0, 0.0
         self.max_rpm, self.wheel_kmh = 0.0, None
         self.pos, self.right, self.wear, self.others, self.others_meta = None, None, None, None, None
+        self.around = None
         self.participants, self.car_positions = {}, {}
         self.car_ahead = self.car_behind = None
         self.fia_flag = self.sc = None
@@ -3888,7 +4022,7 @@ class F1Reader(_UDPReader):
                 self._new_session()
             self._uid = uid
         if pid == 0 and len(d) >= 29 + 22 * 60:
-            cars, meta = [], []
+            cars, meta, around = [], [], []
             o = 29 + me * 60
             mx, my, mz = self.pos = _U_3f(d, o)
             rx, _ry, rz = _U_3h(d, o + 30)
@@ -3900,13 +4034,15 @@ class F1Reader(_UDPReader):
                 x, y, z = _U_3f(d, o)
                 if x or y or z:
                     ddx, ddz = abs(x - mx), abs(z - mz)
+                    if ddx <= RADAR_BOX_M and ddz <= RADAR_BOX_M:
+                        around.append((x, y, z))
                     if ddx <= 10.0 and ddz <= 10.0:
                         cars.append((x, y, z))
                     if ddx <= 25.0 and ddz <= 25.0:
                         nm, tm = self.participants.get(k, (f"Car {k + 1}", "F1 car"))
                         cpos = self.car_positions.get(k, (0, 0.0))[0]
                         meta.append({"pos": (x, y, z), "name": nm, "position": cpos, "car": tm})
-            self.others = cars
+            self.others, self.around = cars, around
             self.others_meta = meta or None
             return None
         if pid == 1 and len(d) > 40:
@@ -4052,6 +4188,7 @@ class F1Reader(_UDPReader):
         if self.pens is not None:
             fr.penalty_s, fr.track_limits, fr.penalty_stops = self.pens[0], self.pens[1], self.pens[2:4]
         fr.pos, fr.right, fr.others, fr.others_meta = self.pos, self.right, self.others, self.others_meta
+        fr.around = self.around
         fr.race_over = self.race_over
         fr.car_ahead, fr.car_behind = self.car_ahead, self.car_behind
         fr.flag = self.sc or self.fia_flag
@@ -4909,7 +5046,8 @@ class Voice:
 
 BUTTON_ACTIONS = [("ptt", "Push-to-talk (hold)"), ("repeat", "Repeat last message"),
                   ("mute", "Mute / unmute coach"), ("tones", "Braking tones on / off"),
-                  ("overlay", "Show / hide overlay"), ("capture", "Start / stop a data capture"),
+                  ("overlay", "Show / hide the overlays"), ("radar", "Show / hide radar"),
+                  ("tyres", "Show / hide tyres"), ("capture", "Start / stop a data capture"),
                   ("sheet", "Show / hide the setup sheet")]
 
 
@@ -5336,6 +5474,19 @@ class Controls:
                 self.cfg["buttons"][action] = binding
             save_config(self.cfg)
 
+    _seen_ids = None
+
+    @staticmethod
+    def _ids(pygame):
+        """What's plugged in now. A wheel that drops out and comes back gets a new id, even when it does so between two
+        looks and the count is the same; its old object would read "not pressed" for ever."""
+        js = pygame.joystick
+        n = js.get_count()
+        try:
+            return [js.Joystick(i).get_instance_id() for i in range(n)]
+        except AttributeError:
+            return n
+
     def _scan(self, pygame):
         pygame.joystick.quit()
         pygame.joystick.init()
@@ -5348,6 +5499,7 @@ class Controls:
             seen[guid] = n + 1
             devs.append((j, j.get_name(), guid, n))
         self.devices = devs
+        self._seen_ids = self._ids(pygame)
         self.log("Controllers: " + (", ".join(d[1] for d in devs) or "none found"))
 
     def _find(self, b):
@@ -5381,7 +5533,7 @@ class Controls:
                 now = time.monotonic()
                 if now - last_scan > 3:
                     last_scan = now
-                    if pygame.joystick.get_count() != len(self.devices):
+                    if self._ids(pygame) != self._seen_ids:
                         self._scan(pygame)
                         prev, base = {}, None
                 if self._watch_axes:
@@ -5395,8 +5547,11 @@ class Controls:
                         base = {id(j): [j.get_button(k) for k in range(j.get_numbuttons())] for j, *_ in self.devices}
                     hit = None
                     for j, name, guid, idx in self.devices:
+                        was = base.setdefault(id(j), [0] * j.get_numbuttons())
                         for k in range(j.get_numbuttons()):
-                            if j.get_button(k) and not base.get(id(j), [0] * (k + 1))[k]:
+                            if not j.get_button(k):
+                                was[k] = 0          # a switch that was on is off now: on again counts as a press
+                            elif not was[k]:
                                 hit = {"device": name, "guid": guid, "index": idx, "button": k}
                                 break
                         if hit:
@@ -5485,7 +5640,8 @@ def _api_kind(hostapi_name):
 def _input_hostapis(sd, cfg):
     """Host API kinds to look at, best first: the chosen one when set, else every one (MME last)."""
     try:
-        kinds = {_api_kind(a["name"]) for a in sd.query_hostapis()} - {None}
+        with _SD_LOCK:
+            kinds = {_api_kind(a["name"]) for a in sd.query_hostapis()} - {None}
     except Exception:
         return []
     want = cfg.get("mic_api") or "auto"
@@ -5500,8 +5656,8 @@ def _input_devices(sd, cfg):
     rank = {k: i for i, k in enumerate(apis)}
     out = []
     try:
-        hosts = sd.query_hostapis()
-        devices = sd.query_devices()
+        with _SD_LOCK:
+            hosts, devices = sd.query_hostapis(), sd.query_devices()
         devices = [devices[i] for i in range(len(devices))] if isinstance(devices, dict) else devices
         for i, d in enumerate(devices):
             if d["max_input_channels"] > 0 and d["hostapi"] < len(hosts):
@@ -5534,11 +5690,28 @@ def _live_mic(name):
     -> "Headset Microphone (Astro A20 V"), so the saved short name is matched back to the real device."""
     try:
         import sounddevice as sd
-        names = [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0]
+        with _SD_LOCK:
+            names = [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0]
     except Exception:
         return name
     longer = [n for n in names if n.startswith(name)]
     return max(longer, key=len) if longer else name
+
+
+_SD_LOCK = threading.Lock()        # PortAudio is never restarted while another thread is reading its list
+
+
+def _refresh_inputs(sd):
+    """Look for microphones again: PortAudio only makes its list when it starts. Called with no stream open."""
+    try:
+        with _SD_LOCK:
+            try:
+                sd._terminate()
+            except Exception:                    # not running, because the last restart failed: only start it
+                pass
+            sd._initialize()
+    except Exception as e:
+        file_log(f"Couldn't look for microphones again: {type(e).__name__}: {e}")
 
 
 def _input_candidates(cfg, name):
@@ -5557,20 +5730,22 @@ def _input_candidates(cfg, name):
         return n == name or n.startswith(name) or name.startswith(n)
     best = [(i, k) for i, n, k in _input_devices(sd, cfg) if matches(n)]
     rest = [(i, k) for i, n, k in _input_devices(sd, every) if matches(n) and (i, k) not in best]
-    return best + rest or default
+    return best + rest + default             # Windows still lists a headset that has just been unplugged
 
 
-def open_input(cfg, device, callback, blocksize=1024):
-    """Open the microphone mono and return (stream, host API kind, sample rate). WASAPI is preferred, in shared
+def open_input(cfg, device, callback, blocksize=1024, only_chosen=False):
+    """Open the microphone mono and return (stream, host API kind, sample rate, whether another microphone than the
+    chosen one had to be used). WASAPI is preferred, in shared
     mode so it can never take the mic exclusively, and 16 kHz is tried first. The chosen mic is retried on the
     other host APIs before giving up, and a mic that has gone (an unplugged headset) falls back to the Windows
-    default instead of failing outright."""
+    default instead of failing outright (not with only_chosen)."""
     import sounddevice as sd
     errors = []
     tried_default = False
     for idx, kind in _input_candidates(cfg, device):
+        spare = bool(device) and idx is None
         if idx is None:
-            if tried_default:
+            if tried_default or (spare and only_chosen):
                 break
             tried_default = True
         for rate in ([SPEECH_RATE, 48000, 44100] if kind in ("wasapi", "directsound") else [None]):
@@ -5597,7 +5772,7 @@ def open_input(cfg, device, callback, blocksize=1024):
                         idx = None
                 stream = sd.InputStream(**kw)
                 stream.start()
-                return stream, kind, rate
+                return stream, kind, rate, spare
             except Exception as e:
                 errors.append(f"{kind or 'Windows default'} {rate or ''}: {e}")
     raise RuntimeError("; ".join(errors[-3:]) or "no input device")
@@ -5701,12 +5876,43 @@ class Listener:
     def _open_mic(self, sd, name):
         """Open the microphone; returns the host API kind for the radio check."""
         t_open = time.monotonic()
-        stream, kind, rate = open_input(self.cfg, name, self._on_audio)
+        self._use_stream(open_input(self.cfg, name, self._on_audio), name, t_open)
+        return self._api
+
+    _spare = False                               # another microphone is standing in for the chosen one
+    _chosen_at, _chosen_tries, _mic_said = 0.0, 0, None
+
+    def _use_stream(self, opened, name, t_open):
+        stream, kind, rate, self._spare = opened
+        self._chosen_at = time.monotonic() + 15.0
         self._stream, self._api, self._rate = stream, kind, rate
         self._preroll = deque(maxlen=max(1, int(rate * PREROLL_S / 1024)))
+        said = (name, self._spare)
+        if self._spare and said == self._mic_said:
+            return                               # looking for the chosen one again closed it for a moment
+        self._mic_said = said
         self.log(f"Microphone open: {kind or 'Windows default'} at {rate} Hz "
                  f"({time.monotonic() - t_open:.2f} s)")
-        return kind
+        if self._spare:
+            self.log(f"{name} can't be used right now, so SimCoach is listening on the Windows default microphone until it can.")
+
+    def _retry_chosen(self, sd):
+        """Another microphone is standing in: go back to the chosen one once it works (it was asleep, in use or
+        unplugged). Between presses only. A headset plugged back in is only found by restarting PortAudio, which needs
+        the stream closed, so that's done less often."""
+        name, t = self.cfg.get("mic") or "", time.monotonic()
+        self._chosen_at = t + 15.0
+        self._chosen_tries += 1
+        if self._chosen_tries % 4 == 0:
+            self._close_stream()
+            _refresh_inputs(sd)
+        try:
+            opened = open_input(self.cfg, name, self._on_audio, only_chosen=True)
+        except Exception:
+            return                               # still not there (a closed stream is opened again by the caller's loop)
+        self._close_stream()
+        self._use_stream(opened, name, t)
+        self._chosen_tries = 0
 
     def _close_stream(self):
         stream, self._stream = self._stream, None
@@ -5760,12 +5966,16 @@ class Listener:
                 if self._held(kb):
                     self._clip(np, sd, kb, online)
                 else:
+                    if self._spare and self._stream is not None and self._device_sig == (self.cfg.get("mic") or "") \
+                            and time.monotonic() >= self._chosen_at:
+                        self._retry_chosen(sd)
                     if self._stream is None and time.monotonic() >= mic_retry:
                         try:
                             self._ensure_stream(sd)
                             mic_err = None
                         except Exception as e:           # no microphone: say so once, and look again now and then
                             mic_retry = time.monotonic() + 15.0
+                            _refresh_inputs(sd)         # so one plugged in since then is found next time
                             msg = f"{type(e).__name__}: {e}"
                             if msg != mic_err:
                                 mic_err = msg
@@ -5810,7 +6020,7 @@ class Listener:
             return
         clip = np.concatenate(pre + chunks)
         audio = prep_speech(np, clip, self._rate or SPEECH_RATE, self.cfg.get("mic_gain", 1.0))
-        if audio is None or len(audio) < SPEECH_RATE * 0.25:
+        if audio is None or held < 0.25:              # the clip itself has silence added, so its length says nothing
             self._event(rc_fail=("mic", "Too short. Keep holding the button while you speak."))
             return
         if self.peak < MIN_PEAK:
@@ -5861,6 +6071,8 @@ class Listener:
                     break
                 if not text and argued:
                     break                                         # twice empty: nothing more to find
+        if tries and tries[0] and (not text or text.lower().strip(" .!?") in HALLUCINATIONS):
+            text = stt_fallback(tries[0])           # the second listen heard nothing: a short command was right the first time
         text = tidy_speech(text)
         if text.lower().strip(" .!?") in HALLUCINATIONS or (len(text) > 25 and text.strip() in WHISPER_PROMPT):
             self._event(rc_fail=("stt", "Didn't catch any words. Speak a little louder or closer."))
@@ -6226,7 +6438,8 @@ class PedalMeter:
     HOLD = 3
 
     def __init__(self, history=120):
-        self.hist = deque(maxlen=history)
+        self.hist = deque(maxlen=history)    # (throttle, brake, ref throttle, ref brake, steer, ref steer, ABS, TC)
+        self._aids = None
         self._shown = {"thr": "none", "brk": "none"}
         self._cand = {"thr": ("none", 0), "brk": ("none", 0)}
         self._last_frame = None
@@ -6243,8 +6456,10 @@ class PedalMeter:
             self._shown[key] = raw
         return self._shown[key]
 
-    def update(self, f, ref, track_len=None):
-        """Returns {'thr': {...}, 'brk': {...}} or None when there is no new frame."""
+    def update(self, f, ref, track_len=None, aids=None, ref_steer=False):
+        """Returns {'thr': {...}, 'brk': {...}} or None when there is no new frame. `aids`: how many frames so far had
+        ABS and TC cutting in (Coach.abs_n, .tc_n). `ref_steer`: the reference lap's steering is this driver's own
+        (another driver's wheel may be set to a different lock, so theirs isn't comparable)."""
         if f is None or f is self._last_frame:
             return None
         self._last_frame = f
@@ -6295,8 +6510,144 @@ class PedalMeter:
                 raw = "enough"
             out[key] = {"value": val, "band": band, "verdict": self._decide(key, raw, flag is not None),
                         "flag": flag}
-        self.hist.append((thr, brk, r_thr, r_brk))
+        st = f.steer
+        st = 0.0 if st != st else -1.0 if st < -1.0 else 1.0 if st > 1.0 else st
+        r_st = None
+        if ref and ref_steer:
+            arr = ref.get("steer")
+            if arr:
+                rv = arr[i]
+                r_st = max(-1.0, min(1.0, rv)) if rv == rv else None
+        a0, a1 = self._aids or aids or (0, 0), aids or (0, 0)
+        self._aids = aids
+        self.hist.append((thr, brk, r_thr, r_brk, st, r_st, bool(f.abs_on) or a1[0] > a0[0],
+                          bool(f.tc_on) or a1[1] > a0[1]))
         return out
+
+
+class RadarView:
+    """Where the cars around you are, seen from above with your car pointing up: for the overlay's radar.
+
+    Most sims share every car's position. Which way your car points comes from the sim (F1) or from the way you have
+    just moved, the same as the spotter works it out. iRacing shares no positions, only how far round the lap each
+    car is and which side a car is alongside, so there a car alongside is drawn on its side and any other car as a
+    bar across the track: SimCoach doesn't know which side it is on and doesn't pretend to."""
+    RANGE = 20.0            # metres shown ahead, behind and to each side
+    LEN, WID = 4.8, 2.0     # a car, metres
+    STEP2 = 0.5 * 0.5       # a new point on the car's trail every half metre
+
+    def __init__(self):
+        self.ahead = None       # +1 / -1: which way along the car the sim's own "right" direction makes forward
+        self.reset()
+
+    def reset(self):
+        self.trail = deque(maxlen=9)
+        self.fwd = None
+        self.way = 1.0          # -1 in reverse; neutral keeps the last one
+
+    def _heading(self, f, x, z):
+        """Update which way the car points (self.fwd): the way it has just moved, or the other way in reverse. With a
+        `right` from the sim (F1) forward is square to that, and the movement only tells which of the two ways it is."""
+        t, moved = self.trail, None
+        if t and (x - t[-1][0]) ** 2 + (z - t[-1][1]) ** 2 > 900.0:
+            self.reset()                        # back to the pits, a restart: the old trail means nothing
+            t = self.trail
+        way = -1.0 if f.gear < 0 else 1.0 if f.gear > 0 else self.way
+        if way != self.way:                     # the trail so far was driven the other way round
+            self.way = way
+            t.clear()
+        if not t or (x - t[-1][0]) ** 2 + (z - t[-1][1]) ** 2 >= self.STEP2:
+            t.append((x, z))
+            dx, dz = x - t[0][0], z - t[0][1]
+            n = math.hypot(dx, dz)
+            if n >= 1.0:
+                moved = (way * dx / n, way * dz / n)
+        if f.right is None:
+            self.fwd = moved or self.fwd
+            return
+        rx, rz = f.right
+        n = math.hypot(rx, rz)
+        if n <= 0.1:
+            return
+        px, pz = -rz / n, rx / n
+        if moved is not None and f.speed > 20:
+            along = moved[0] * px + moved[1] * pz
+            if abs(along) > 0.7:                # not while sliding sideways
+                self.ahead = 1.0 if along > 0 else -1.0
+        self.fwd = (px * self.ahead, pz * self.ahead) if self.ahead else None
+
+    def update(self, f, swap=False):
+        """{"cars": [(metres right, metres ahead)], "bars": [metres ahead], "left": bool, "right": bool, "near": metres
+        to the nearest car, None when there is none or the sim doesn't say}, nearest car first, or None when this sim doesn't say where the other cars are (or it isn't known yet which way is up)."""
+        if f is None:
+            return None
+        if f.pos is not None and f.around is not None:
+            x, y, z = f.pos
+            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                return None
+            self._heading(f, x, z)
+            if self.fwd is None:
+                return None
+            fx, fz = self.fwd
+            rx, rz = fz, -fx
+            if f.right is not None:             # the sim's own right, exactly as the spotter takes it
+                rx, rz = f.right
+                n = math.hypot(rx, rz) or 1.0
+                rx, rz = rx / n, rz / n
+            if swap:
+                rx, rz = -rx, -rz
+            cars, left, right = [], False, False
+            for o in f.around:
+                dx, dy, dz = o[0] - x, o[1] - y, o[2] - z
+                if not -4.0 < dy < 4.0:         # on the bridge above, or under it
+                    continue
+                lat, lon = dx * rx + dz * rz, dx * fx + dz * fz
+                if not (-self.RANGE <= lat <= self.RANGE and -self.RANGE <= lon <= self.RANGE):
+                    continue
+                if abs(lat) < 0.3 and abs(lon) < 0.3:       # the driver's own car, listed twice
+                    continue
+                cars.append((lat, lon))
+                if -self.LEN < lon < self.LEN and 0.8 < abs(lat) < 6.0:
+                    left, right = left or lat < 0, right or lat > 0
+            cars.sort(key=lambda c: c[0] * c[0] + c[1] * c[1])
+            return {"cars": cars, "bars": [], "left": left, "right": right, "near": math.hypot(*cars[0]) if cars else None}
+        if f.side_cars is not None or f.along is not None:
+            sides = f.side_cars or (False, False)
+            left, right = bool(sides[0]), bool(sides[1])
+            near = sorted((d for d in f.along or () if math.isfinite(d) and abs(d) <= self.RANGE), key=abs)
+            beside = []
+            while near and abs(near[0]) < self.LEN + 1.0 and len(beside) < left + right:
+                beside.append(near.pop(0))
+            # with a car on each side nobody says which is which, so both are drawn level with you
+            lon = beside[0] if len(beside) == 1 and not (left and right) else 0.0
+            cars = ([(-3.0, lon)] if left else []) + ([(3.0, lon)] if right else [])
+            return {"cars": cars, "bars": near, "left": left, "right": right,
+                    "near": abs(near[0]) if near and not cars else None}
+        return None
+
+
+# a tyre's colour: blue when cold, green in its window, amber close to too hot, red when too hot. The marks are the
+# sim's own when it gives them (RaceRoom), otherwise the ones the crew uses on the radio: 60 and 105 °C.
+TYRE_COLD_C = 60.0
+_TYRE_RAMP = ((-1.0, (59, 130, 246)), (0.0, (56, 189, 248)), (0.25, (52, 211, 153)), (0.75, (52, 211, 153)),
+              (0.92, (251, 191, 36)), (1.0, (248, 113, 113)), (1.4, (220, 38, 38)))
+
+
+def tyre_colour(temp, marks=None):
+    """The colour of a tyre at `temp` °C as '#rrggbb'."""
+    lo, hi = marks or (TYRE_COLD_C, TYRE_HOT_C)
+    x = (temp - lo) / ((hi - lo) or 1.0)
+    pts = _TYRE_RAMP
+    if x <= pts[0][0]:
+        c = pts[0][1]
+    elif x >= pts[-1][0]:
+        c = pts[-1][1]
+    else:
+        k = next(i for i in range(1, len(pts)) if x <= pts[i][0])
+        (x0, a), (x1, b) = pts[k - 1], pts[k]
+        t = (x - x0) / (x1 - x0)
+        c = tuple(round(p + (q - p) * t) for p, q in zip(a, b))
+    return "#%02x%02x%02x" % c
 
 
 
@@ -7345,6 +7696,8 @@ def benchmark_lap(game, car, cls, tid):
             continue
         if phrases is not None and not any(f" {ph}" in n for ph in phrases):
             continue
+        if phrases is None and cls == "proto" and _class_tier(cls, car) != CLASS_TIER["proto"]:
+            continue                                 # a Hypercar's time says nothing about an LMP2 or LMP3
         rank = (sim == game, phrases is not None)
         if best is None or rank > best[0]:
             best = (rank, float(secs), phrases is not None)
@@ -7645,9 +7998,9 @@ def raceroom_class(car):
     return hit[1] if hit else None
 
 
-def car_class(game, car):
+def car_class(game, car, f2=False):
     if game == "F1 25":
-        return "f1"
+        return "formula" if f2 else "f1"
     if game == "RaceRoom":
         return raceroom_class(car) or "gt3"
     n = _plain_name(car)
@@ -7929,7 +8282,7 @@ class RealLife:
                     + (layout if r["other_layout"] else self._versus(r["time"])))
         race = next((x for x in same if x["kind"] == "race"), None)
         return (f"In real life, the quickest {_REAL_CLASS[r['cls']]} lap I know of here is {fmt_time(r['time'])}, by {r['driver']} "
-                f"in a {r['car']}, {self._month(r['date'])}."
+                f"in {_a(r['car'])}, {self._month(r['date'])}."
                 + (f" In a race, it's {fmt_time(race['time'])}, by {race['driver']}." if race else "")
                 + (layout if r["other_layout"] else self._versus(r["time"])))
 
@@ -8023,7 +8376,7 @@ class RealLife:
         if got is None:
             return f"The real-life telemetry isn't clear enough at {c.turn(ci)}."
         old = lap.get("car")                     # not a Formula 1 car: what it was
-        who = (f"In real life, {lap['driver']} in a {old}, on track in {lap['year']}," if old else
+        who = (f"In real life, {lap['driver']} in {_a(old)}, on track in {lap['year']}," if old else
                f"In real life, {lap['driver']}'s Formula 1 car, qualifying in {lap['year']},")
         if got["how"] == "flat":
             line = f"{who} barely slowed at {c.turn(ci)}: about {got['min']} k p h."
@@ -8034,7 +8387,7 @@ class RealLife:
                 f", braking about {got['brake_m']} metres before its slowest point." if got["brake_m"] else ".")
         b = c.best_corner.get(ci, {})
         if ok(b.get("min_speed")):
-            whose = "The reference lap's" if c.ref_source == "library" else "The starter lap's" if c.ref_source == "starter" else "Your best"
+            whose = "The reference lap's" if c.ref_source == "library" else "The starter lap's" if c.ref_source == "starter" else "Your best lap's"
             line += f" {whose} slowest there is {b['min_speed']:.0f}."
         if old:
             line += " It's a very different car from most in the sim, so don't copy the speed or the braking point."
@@ -8665,6 +9018,17 @@ def _sane_frame(f, laps=0):
         if lst is not None and not (isinstance(lst, (list, tuple)) and len(lst) == 4
                                     and all(_sane_num(x) and lo_ < x < hi_ for x in lst)):
             setattr(f, name, None)
+    if f.steer_deg is not None and not (_sane_num(f.steer_deg) and abs(f.steer_deg) < 3000.0):
+        f.steer_deg = None
+    for name, n_el in (("tyre_zones", 3), ("tyre_marks", 2)):
+        rows = getattr(f, name, None)
+        if rows is not None and not (isinstance(rows, (list, tuple)) and len(rows) == 4 and all(
+                isinstance(q, (list, tuple)) and len(q) == n_el and all(_sane_num(x) for x in q) for q in rows)):
+            setattr(f, name, None)
+    if f.around is not None:
+        f.around = [o for o in f.around if len(o) == 3 and all(_sane_num(x) for x in o)]
+    if f.along is not None:
+        f.along = [d for d in f.along if _sane_num(d)]
     if f.pos is not None and not (isinstance(f.pos, (list, tuple)) and len(f.pos) == 3 and all(_sane_num(x) for x in f.pos)):
         f.pos = None
     if f.right is not None and not (isinstance(f.right, (list, tuple)) and len(f.right) == 2 and all(_sane_num(x) for x in f.right)):
@@ -9978,11 +10342,18 @@ class Rookie:
     _AID = {"tc": "traction control", "abs": "A B S"}
 
     def _suggest_aid(self, f):
-        got = self._pick_aid(f)
+        a = self.aid                         # asked again while they're still trying the last one: the same answer
+        now_ = {"tc": f.tc_level, "abs": f.abs_level}.get(a["aid"]) if a and f else None
+        if now_ == 0:
+            a = None                         # that one is off now: the other's turn, if it isn't off too
+        if a and a["from"] is not None and now_ is not None and now_ < a["from"]:
+            return f"You've just turned the {self._AID[a['aid']]} down. Get used to that for a few laps before you change anything else."
+        got = (a["aid"], a["from"]) if a else self._pick_aid(f)
         if got is None:
             return None
         aid, lvl = got
-        self.aid = {"aid": aid, "from": lvl, "laps": 0, "spins": 0, "ok": lvl is None}
+        if not a:
+            self.aid = {"aid": aid, "from": lvl, "laps": 0, "spins": 0, "ok": lvl is None}
         self.cfg["aid_last"] = aid
         self._save()
         name = self._AID[aid]
@@ -10153,6 +10524,7 @@ class Rookie:
             self.streak.append(lap_time)
         else:
             self.streak = []
+            self.next_aid_at = min(self.next_aid_at, 5)     # counted on the streak, which starts again
 
     def lap_line(self, kind, filled, lap_time, now, tip=None, drill=None, best=False):
         """What a new driver hears at the end of a lap. kind: "invalid", "messy" (the first lap, off the track), "first"
@@ -10239,8 +10611,9 @@ class Rookie:
         if f is not None and f.position:
             out.append(f"You finished {f.position}{_ordinal(f.position)}" + (f" out of {f.cars}." if f.cars else "."))
         if H:
-            out.append(f"{clean} of your {len(H)} laps were clean." if clean < len(H) else "Every lap you drove was clean, which is the hard part."
-                       if len(H) > 1 else "")
+            out.append(("" if clean else "That lap went off the track, and that's normal at the start.") if len(H) == 1 else
+                       "Every lap you drove was clean, which is the hard part." if clean == len(H) else
+                       f"{clean or 'None'} of your {len(H)} laps {'was' if clean == 1 else 'were'} clean.")
         worst = max(self.c.issue_counts.items(), key=lambda kv: sum(kv[1].values()), default=None)
         if worst and worst[1]:
             tip = plain_tip(max(worst[1].items(), key=lambda kv: kv[1])[0])
@@ -10302,6 +10675,7 @@ class Coach:
         self.history_reported = 0
         self.beeped = {}
         self.frame_mono = 0.0
+        self.abs_n = self.tc_n = 0       # frames so far with ABS / traction control cutting in (for the overlay)
         self.crew = getattr(self, "crew", None)
         self.ref_segs = {}
         self.key_zones = []
@@ -10381,9 +10755,46 @@ class Coach:
         except Exception as e:
             self.log(f"Couldn't move the old RaceRoom reference: {e}")
 
+    def _adopt_layout_legacy(self):
+        """Before 6.37 all layouts of a circuit shared one name in iRacing and AC EVO. A lap saved under that name moves
+        to this layout's when the distance it covers is this layout's length; otherwise it stays where it is. The old file
+        is kept, with a note of where its lap went, so nothing is lost if two layouts are nearly the same length."""
+        key = self.key
+        if not key or key[0] not in ("iRacing", "AC EVO") or not key[1].endswith(")") or " (" not in key[1]:
+            return
+        was = (key[0], key[1].rsplit(" (", 1)[0], key[2])
+        try:
+            if os.path.exists(self._path()):
+                return
+            old = ref_file_path(self.store_dir, was)
+            with open(old, encoding="utf-8") as fh:
+                d = json.load(fh)
+            if d.get("key") != list(was) or ref_problem(d) or key[1] in (d.get("moved_to") or ()):
+                return
+            if not self.track_len:
+                self.log(f"The lap saved for {was[1]} isn't used: the sim doesn't give this layout's length to match it with.")
+                return
+            v, t = d["ref"]["speed"], d["ref"]["t"]
+            dist = sum((t[i] - t[i - 1]) * (v[i] + v[i - 1]) / 7.2 for i in range(1, BINS))
+            if not abs(dist / self.track_len - 1.0) <= 0.015:
+                return
+            gone = list(d.pop("moved_to", None) or ()) + [key[1]]
+            write_file_atomic(old, json.dumps(dict(d, moved_to=gone), separators=(",", ":")))
+            write_file_atomic(self._path(), json.dumps(dict(d, key=list(key)), separators=(",", ":")))
+            olds, news = old.replace(".json", ".sessions.json"), self._sessions_path()
+            if os.path.exists(olds) and not os.path.exists(news):
+                with open(olds, encoding="utf-8") as fh:
+                    write_file_atomic(news, fh.read())
+            self.log(f"Saved lap moved to its own layout: {key[1]}")
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            self.log(f"Couldn't move the saved lap to its layout: {e}")
+
     def load(self):
         try:
             self._adopt_raceroom_legacy()
+            self._adopt_layout_legacy()
             self._ref_keep, self._ref_locked = None, False
             try:
                 for attempt in range(4):
@@ -10508,6 +10919,8 @@ class Coach:
                 eb.setdefault(b_idx, []).append(item)
         self._exit_bins = eb
         self._state_rev += 1
+        if self.drill:                          # and the drill, on the corner the driver is working on
+            self._move_drill()
         if getattr(self, "goals", None):        # corners re-mapped (new reference): keep goals on the same corners
             old_ci = {id(g): g["ci"] for g in self.goals}
             self.goals = remap_goals(self.goals, self.corners)
@@ -10515,6 +10928,19 @@ class Coach:
             self._goals_said = {moved[ci] for ci in getattr(self, "_goals_said", ()) if ci in moved}
             for g in self.goals:
                 g.pop("_src", None)
+
+    def _move_drill(self):
+        """The corners were mapped again: the drill follows its corner, and is measured against the new lap's time there.
+        If the numbers changed what counts, the laps so far start again; if the corner is gone, the drill ends."""
+        d = self.drill
+        if 0 <= d["ci"] < len(self.corners) and int(self.corners[d["ci"]][1]) == d["apex"]:
+            return
+        near = min(((abs(int(c[1]) - d["apex"]), ci) for ci, c in enumerate(self.corners)), default=None)
+        seg = (self.best_corner.get(near[1]) or {}).get("seg") if near and near[0] <= GOAL_APEX_TOL else None
+        if not ok(seg):
+            self.drill = None
+            return
+        d.update(ci=near[1], apex=int(self.corners[near[1]][1]), ref_seg=seg, base=None, results=[], done=0)
 
     def _big_stops(self, n):
         """The n corners with the biggest speed drop on the reference: where most lap time usually is.
@@ -10612,7 +11038,7 @@ class Coach:
                          if (h.get("corners") or {}).get(ci) and not h.get("pit")), None)
             tip = (self.diagnose(last, best, cue=True) if last else None) or \
                 "One thing at a time: hit your marker and carry speed to the apex."
-            self.drill = {"ci": ci, "laps": laps, "done": 0, "ref_seg": ref, "tip": tip, "results": [],
+            self.drill = {"ci": ci, "apex": int(self.corners[ci][1]), "laps": laps, "done": 0, "ref_seg": ref, "tip": tip, "results": [],
                           "base": (sum(base) / len(base)) if base else None}
             self._set_focus([(ci, tip)])
             self._state_rev += 1
@@ -11131,7 +11557,7 @@ class Coach:
         tid = starter_track(f.game, f.track, f.track_len)
         if tid is None:
             return False
-        cls = car_class(f.game, f.car)
+        cls = car_class(f.game, f.car, f.f2)
         grip, bench = starter_grip(tid, f.game, f.car, cls)
         st = starter_reference(tid, cls, grip=grip)
         if not st or len(st["corners"]) < 3:
@@ -11256,7 +11682,8 @@ class Coach:
         key, tl = self.key, self.track_len
         if not key:
             return None
-        sig = (key, tl, id(benchmarks()), len(starter_tracks()))
+        f2 = bool(self.last_frame is not None and self.last_frame.f2)
+        sig = (key, tl, id(benchmarks()), len(starter_tracks()), f2)
         if getattr(self, "_target_sig", None) != sig:
             hit = None
             try:
@@ -11265,7 +11692,7 @@ class Coach:
                 if tid is None:
                     bt = benchmark_track(game, track, tl)
                     tid = bt[0] if bt else None
-                cls = car_class(game, car)
+                cls = car_class(game, car, f2)
                 b = benchmark_lap(game, car, cls, tid) if tid else None
                 hit = (b[0], b[1], cls) if b else None
             except Exception:
@@ -11311,7 +11738,7 @@ class Coach:
         """Your best lap with every corner replaced by your best-ever run through that corner."""
         if not self.ref or self.best_time is None:
             return None
-        if self.ref_source == "library":         # the corners on file are the library driver's: use this session's laps
+        if self.ref_source in ("library", "starter"):     # the corners on file aren't this driver's: use this session's laps
             clean = [h for h in self.history if not h.get("pit") and not h.get("invalid") and h.get("corners")]
             if len(clean) < 2:
                 return None
@@ -11427,6 +11854,10 @@ class Coach:
                 self.crew.key = None
         self.frame_mono = time.monotonic()
         self.last_frame = f
+        if f.abs_on:                     # counted, so the overlay sees a pulse that came and went between two looks
+            self.abs_n += 1
+        if f.tc_on:
+            self.tc_n += 1
         try:
             self._race_start(f, now)
         except Exception as e:
@@ -11457,7 +11888,8 @@ class Coach:
                 extra = f" Last session you did {fmt_time(past[-1]['best'])}." if past else ""
                 self._past_best, self.pedal_laps = None, []
                 mine = self.own_best()
-                here = (f"your best here is {fmt_time(mine)}" if self.ref_source != "library" else
+                here = (f"your best here is {fmt_time(mine)}" if self.ref_source != "library" and mine else
+                        f"no clean lap here yet, so I'm working from your {fmt_time(self.best_time)}" if self.ref_source != "library" else
                         f"you're on a {fmt_time(self.best_time)} reference lap {'you imported' if self.ref_imported else 'from the library'}"
                         + (f", and your own best here is {fmt_time(mine)}" if mine else ""))
                 self.goals = carry_goals(past, self.corners)
@@ -11465,12 +11897,12 @@ class Coach:
                 self.overlay.post(goal=goal_text(self))
                 self.say(self.rookie.greeting("back", name, f) if self.rookie.on else
                          f"Radio check, {name}. {f.track}, {here}.{extra} "
-                         f"{len(self.corners)} corners mapped, coaching is live.{self._goal_line()}", now, force=True)
+                         f"{len(self.corners)} corner{'s' if len(self.corners) != 1 else ''} mapped, coaching is live.{self._goal_line()}", now, force=True)
             elif not self._try_starter(f, now, name):
                 target = ""
                 bt = benchmark_track(f.game, f.track, f.track_len) if self.cfg.get("starter_laps", True) else None
                 if bt:
-                    cls = car_class(f.game, f.car)
+                    cls = car_class(f.game, f.car, f.f2)
                     target = self._target_line(benchmark_lap(f.game, f.car, cls, bt[0]), cls, f"at {bt[1]}")
                 self.say(self.rookie.greeting("new", name, f) if self.rookie.on else
                          f"Radio check, {name}.{target} Give me a clean lap and I'll map the corners.", now, force=True)
@@ -11552,6 +11984,8 @@ class Coach:
             restart = True
         self._prev_pct, self._prev_cur = f.pct, f.cur_time
         if restart:
+            if f.session == "race" and f.laps_done == 0 and f.game not in RALLY_GAMES:
+                self._rs = self._new_start_state()          # a new start: grid reminder and start review again
             self.lap = Lap()
             self._crossing_frames.clear()
             self.spoken_exit.clear()
@@ -12048,7 +12482,8 @@ class Coach:
                     items += [("Tyres", "Hot pressures", "27.0 to 27.4 psi on slicks"),
                               ("Brakes", "Brake ducts", "Balanced")]
 
-            grid_txt = f"starting P{f.position} of {f.cars}, " if (f and f.position and f.cars) else (f"starting P{f.position}, " if (f and f.position) else "")
+            grid = f.position if f and f.session not in ("practice", "qualifying") else 0      # there it's the timing screen's place
+            grid_txt = f"starting P{grid} of {f.cars}, " if grid and f.cars else f"starting P{grid}, " if grid else ""
             target_fuel = math.ceil((race_laps + 1.2) * fpl) if race_laps > 0 else None
             cap = f.fuel_cap if (f and f.fuel_cap and f.fuel_cap > 0) else 120.0
             stop_plan = "no-stop"
@@ -12213,7 +12648,7 @@ class Coach:
             else:
                 race_txt = "Race"
             sheet = {"title": f"{track} · {car}", "sim": sim_name, "race": race_txt, "conditions": cond_txt.capitalize(),
-                     "grid": f"Start P{f.position}" + (f" of {f.cars}" if f.cars else "") if (f and f.position) else "",
+                     "grid": f"Start P{grid}" + (f" of {f.cars}" if f.cars else "") if grid else "",
                      "items": items, "strategist": strat_line, "coach": coach_line, "source": "Built-in advisor",
                      "made": time.strftime("%d %b %H:%M"), "key": (self.key, self.session_id)}
             api_key = ai_key(self.cfg, ai_provider(self.cfg, "setup")) if ai_any_key(self.cfg) else ""
@@ -12578,7 +13013,7 @@ class Coach:
                         tip = self.diagnose(per[ci], self.best_corner[ci], cue=True)
                         if tip:
                             focus_inv.append((loss_c, ci, tip))
-            if focus_inv and not self.rookie.lessons_on():
+            if focus_inv and not self.drill and not self.rookie.lessons_on():
                 self._set_focus([(ci, tip) for _, ci, tip in sorted(focus_inv, reverse=True)[:2]])
             self._state_rev += 1
             if corner_pb:
@@ -12619,7 +13054,7 @@ class Coach:
             self._keep_filled()
             self._ref_changed()
             self.save()
-            self._set_focus(self.starter_focus())
+            self._set_focus([(self.drill["ci"], self.drill["tip"])] if self.drill else self.starter_focus())
             first = f" First up, {self.turn(self.focus[0][0])}: {self.focus[0][1]}" if self.focus else ""
             if was_starter:
                 msg = (f"{fmt_time(lap_time)}. That's your own reference now, {len(self.corners)} corners, so I'll coach "
@@ -12803,8 +13238,9 @@ class Coach:
         if aid_line:
             parts.append(aid_line)
         if f and f.game not in RALLY_GAMES and fuel_used > 0.2 and f.fuel / fuel_used < 2.5 and not crew_eng:
-            n_fl = max(1, int(f.fuel / fuel_used))
-            parts.append(f"Fuel for about {'one more lap' if n_fl == 1 else f'{n_fl} more laps'}.")
+            n_fl = int(f.fuel / fuel_used)
+            parts.append("Not enough fuel for another lap. Box now." if n_fl == 0 else
+                         f"Fuel for about {'one more lap' if n_fl == 1 else f'{n_fl} more laps'}.")
         self.say(" ".join(parts), now, force=True)
         self._set_focus(self.focus)
 
@@ -13118,6 +13554,11 @@ SPOT_PHRASES = ["Car left.", "Car right.", "Three wide, you're in the middle.", 
 
 def _say_laps(n):
     return "one lap" if n == 1 else f"{n} laps"
+
+
+def _a(name):
+    """The name with "a" or "an" in front."""
+    return f"{'an' if name[:1].upper() in 'AEIOU' else 'a'} {name}" if name else "a car"
 
 
 def _laps_left(x):
@@ -13771,6 +14212,9 @@ class Crew:
         self.temps = {"base": {}, "lap": {}, "said": {}, "hot_t": {}}
         self.tl = {"last": None, "t": -99.0, "pen": None, "stops": None}
         self.lap_times = []
+        self.green_laps, self._lap_flag = [], False       # laps in a row of this stint with no caution or yellow in them
+        self._lap_end = None                 # the finished lap's clock, while the sim still shows it on the new lap
+        self._last_mid, self._lap_hi, self._lap_step = None, 0.0, 0.0     # _lap_step: the lap clock's step between frames
         self.best_lap = None
         self.lap_pit = False
         self.lap_invalid = False
@@ -13973,6 +14417,12 @@ class Crew:
         if self.lap_times:
             d["last_lap"] = fmt_time(self.lap_times[-1]).replace(" ", ":")
         return d
+
+    @staticmethod
+    def _rivals(f):
+        """Who is ahead and who is behind (the name, else the driver's own place), so gaps to two different cars are
+        never compared."""
+        return tuple(((c or {}).get("name") or "").strip() or f.position for c in (f.car_ahead, f.car_behind))
 
     def _nearest_car_desc(self, f: Frame, which: str) -> str:
         """Format the nearest car ahead or behind with driver name, position, car driven, and distance in metres."""
@@ -14364,6 +14814,9 @@ class Crew:
         if (f.restart or (self.last_laps == f.laps_done and self._prev_pct is not None
                 and abs(f.pct - self._prev_pct) > 0.2 and f.cur_time < self._prev_cur - 2.0
                 and not (self._prev_pct > 0.88 and f.pct < 0.12))):
+            if f.session == "race" and f.laps_done == 0 and f.game not in RALLY_GAMES and not self.race_finished:
+                self._new_race(f)                   # the race was restarted on its first lap
+            self._lap_flag, self._lap_hi, self._last_mid, self._lap_end = False, 0.0, None, None
             self.fuel_at_line = f.fuel if (f.fuel > 0 and f.pct < 0.08) else None
             self.energy_at_line = f.energy if (f.energy is not None and f.energy > 0 and f.pct < 0.08) else None
             self.lap_pit = f.in_pit and moving
@@ -14373,6 +14826,15 @@ class Crew:
             self.fuel_at_line = f.fuel
         if self.energy_at_line is None and f.energy is not None and f.energy > 0 and f.pct < 0.08:
             self.energy_at_line = f.energy
+        if f.flag in self.CAUTION_FLAGS or f.flag == "yellow":
+            self._lap_flag = True
+        if self._lap_end is not None and f.cur_time < self._lap_end - 5.0:
+            self._lap_end = None
+        if same_lap and self.last_laps is not None and self._lap_end is None:
+            if f.cur_time > self._lap_hi:
+                self._lap_step, self._lap_hi = min(1.5, f.cur_time - self._lap_hi), f.cur_time
+            if f.cur_time > 5.0:
+                self._last_mid = f.last_time
         self._track_stops(f, now, moving)
         if f.energy is not None and self.energy_at_line is not None and f.energy > self.energy_at_line + 0.05:
             self.energy_at_line = None
@@ -14387,6 +14849,7 @@ class Crew:
                 self.lap_invalid = bool(f.off_track or f.lap_invalid)
                 self.report_due = None
             self.last_laps = f.laps_done
+            self._lap_flag, self._lap_hi, self._last_mid, self._lap_end = False, 0.0, None, None
         elif self.last_laps is None:
             self.last_laps = f.laps_done
         if line:
@@ -14403,13 +14866,27 @@ class Crew:
                     self.energy_laps.append(ea - f.energy)
                 self.energy_at_line = f.energy
             self._temps_lap(f)
-            if f.last_time > 10 and not self.lap_pit:
+            # the sim's last-lap time can lag a moment behind its lap counter (see Coach.finish_lap): it still shows the
+            # lap before, so this lap's own clock is used
+            last, own = f.last_time, self._lap_hi
+            if own > 10 and f.cur_time > own - 5.0:     # the lap clock is late too: it still shows the finished lap
+                own = f.cur_time if own < f.cur_time < own + 2.0 else own
+                self._lap_end = own
+            if own > 10 and self._last_mid is not None and abs(last - self._last_mid) < 1e-4 \
+                    and abs(last - own) > 0.05 + self._lap_step:
+                last = own
+            if last > 10 and not self.lap_pit:
                 if not self.lap_invalid:
-                    if self.best_lap is not None and f.last_time < self.best_lap - 0.05:
+                    if self.best_lap is not None and last < self.best_lap - 0.05:
                         self.chatter("engineer", "pb", self.facts(f), now, reaction=True)
-                    if self.best_lap is None or f.last_time < self.best_lap:
-                        self.best_lap = f.last_time
-                self.lap_times.append(f.last_time)
+                    if self.best_lap is None or last < self.best_lap:
+                        self.best_lap = last
+                self.lap_times.append(last)
+                self.green_laps = [] if self._lap_flag else self.green_laps + ([] if self.lap_invalid else [last])
+            elif self.lap_pit:
+                self.green_laps = []
+            self._lap_flag = False
+            self._lap_hi = f.cur_time if self._lap_end is None else 0.0
             self.lap_pit = f.in_pit and moving
             self.lap_invalid = bool(f.off_track or f.lap_invalid)
             self.report_due = now + 4.0
@@ -14506,7 +14983,7 @@ class Crew:
                 self.coach.collaborate_race_setup(f, now, speak=False, use_openai=False, session_start=True)
                 if mode != "off":
                     sh = self.coach.last_setup_sheet or {}
-                    fuel = next((f"{st.lower()} {ch}" for ar, st, ch in sh.get("items") or [] if ar == "Fuel" and st), None)
+                    fuel = next((f"{st.lower()} " + (ch if ch[:1].isdigit() else f"is {ch[:1].lower()}{ch[1:]}") for ar, st, ch in sh.get("items") or [] if ar == "Fuel" and st), None)
                     where = "on your screen" if self.cfg.get("sheet_autopop", True) else "on the overlay's setup button"
                     line = (f"Same plan as your earlier session here{f', {fuel}' if fuel else ''}. "
                             f"Setup sheet's {where}. Say full briefing for the rest.")
@@ -14675,7 +15152,7 @@ class Crew:
                 g = S["gaps"]
                 trend = ""
                 cur_line_gap = g[-1][0] if (g and g[-1][0] is not None) else f.gap_ahead
-                if cur_line_gap is not None and len(g) >= 2 and g[-2][0] is not None:
+                if cur_line_gap is not None and len(g) >= 2 and g[-2][0] is not None and g[-2][2] == self._rivals(f)[0]:
                     rate = g[-2][0] - cur_line_gap
                     trend = (f", you're taking {rate:.1f} a lap" if rate > 0.05 else
                              f", he's pulling {-rate:.1f} a lap" if rate < -0.05 else ", holding steady")
@@ -14788,19 +15265,23 @@ class Crew:
                 if (left is None and f.session == "race" and not f.race_laps and f.time_left is None
                         and "last" in self.strat["said"]):
                     left = 1.0              # timed race, clock run out: this is the last lap
+                box = self._box_mark(f)
                 for mark, text, urgent in () if (f.session == "race" and left is not None
-                                                 and laps_fuel >= left - 0.05) else ((1.15, "Box this lap or you'll run dry.", True),
-                                           (2.0, "Two laps of fuel left. Box soon.", False),
-                                           (3.0, "Fuel for three more laps.", False)):
+                                                 and laps_fuel >= left - 0.05) else (
+                        # these are said on the line: with less than two laps in the tank this lap's pit entry is the
+                        # last one the car can reach
+                        (box, "Box this lap or you'll run dry.", True), (3.05, "Two laps of fuel left. Box soon.", False),
+                        (4.05, "Fuel for three more laps.", False)):
                     if laps_fuel < mark and f"fuel{mark}{self.stint}" not in E["said"]:
-                        E["said"].update(f"fuel{m}{self.stint}" for m in (1.15, 2.0, 3.0) if m >= mark)
+                        E["said"].update(f"fuel{m}{self.stint}" for m in (box, 3.05, 4.05) if m >= mark)
                         self.say("engineer", text, now, urgent)
                         break
             elif fpl:
                 laps_fuel = f.fuel / fpl
                 plan = self.strat.get("plan")
                 covered = plan is not None and plan[0] == "stop" and f.laps_done + 1 >= plan[2]
-                if laps_fuel < 1.15 and laps_fuel < togo - 0.05 and not covered and f"dry{self.stint}" not in E["said"]:
+                if (laps_fuel < (1.15 if f.game in NO_REFUEL_GAMES else 2.0) and laps_fuel < togo - 0.05 and not covered
+                        and f"dry{self.stint}" not in E["said"]):
                     E["said"].add(f"dry{self.stint}")
                     self.say("engineer", "Fuel's critical. Lift and coast hard or we won't make the flag."
                              if f.game in NO_REFUEL_GAMES else "Box this lap or you'll run dry.", now, True)
@@ -14813,6 +15294,12 @@ class Crew:
             self._temps(f, now)
             self._track_limits(f, now)
             self._penalties(f, now)
+
+    @staticmethod
+    def _box_mark(f):
+        """Laps left on the line below which this lap's pit entry is the last one the car can reach. Two laps in the tank
+        outside a race is a flying lap and the lap in, so that's not cut short."""
+        return 2.0 if f.session == "race" else 1.95
 
     def _energy_calls(self, f, now):
         """Virtual energy (LMU Hypercar / GT3, RaceRoom classes that use it): in those classes it, not the tank, usually
@@ -14832,7 +15319,7 @@ class Crew:
         if togo is not None and laps_e >= togo - 0.05:
             return
         st = self.stint
-        if laps_f is not None and laps_e >= 3.0 and f"elimit{st}" not in E["said"]:
+        if laps_f is not None and laps_e >= 4.05 and f"elimit{st}" not in E["said"]:
             E["said"].add(f"elimit{st}")
             self.say("engineer", f"Energy's the limit this stint, not fuel. About {_laps_left(laps_e)} of energy.", now)
         if f.session == "race" and togo is not None and togo - laps_e < 0.6 and togo <= 8:
@@ -14840,11 +15327,12 @@ class Crew:
                 E["said"].add(f"eshort{st}")
                 self.say("engineer", "We're a touch short on energy to the flag. Lift and coast into the big stops.", now)
             return
-        for mark, text, urgent in ((1.15, "Box this lap or you'll run out of energy.", True),
-                                   (2.0, "Two laps of energy left. Box soon.", False),
-                                   (3.0, "Energy for three more laps.", False)):
+        box = self._box_mark(f)
+        for mark, text, urgent in ((box, "Box this lap or you'll run out of energy.", True),
+                                   (3.05, "Two laps of energy left. Box soon.", False),
+                                   (4.05, "Energy for three more laps.", False)):
             if laps_e < mark and f"energy{mark}{st}" not in E["said"]:
-                E["said"].update(f"energy{m}{st}" for m in (1.15, 2.0, 3.0) if m >= mark)
+                E["said"].update(f"energy{m}{st}" for m in (box, 3.05, 4.05) if m >= mark)
                 self.say("engineer", text, now, urgent)
                 break
 
@@ -14924,6 +15412,11 @@ class Crew:
             count = f" That's {n} now." if 1 < n < 50 else ""
             self.say("engineer", f"Track limits strike.{count} Keep it inside the white lines.", now)
 
+    def _no_more_stops(self, f):
+        """A rally stage, or a race so nearly over that a stop only loses places."""
+        togo = self.laps_to_go(f)
+        return f.game in RALLY_GAMES or (togo is not None and togo < 1.5)
+
     def _wear_check(self, f, now):
         E = self.eng
         wear = self._wear_pct(f)
@@ -14939,7 +15432,7 @@ class Crew:
                 if wear[worst] >= mark > E["wear_mark"]:
                     E["wear_mark"] = mark
                     self.say("engineer", (f"{WHEELS[worst].capitalize()} is nearly gone, {mark} percent worn."
-                                          + ("" if f.game in RALLY_GAMES else " Think about a stop."))
+                                          + ("" if self._no_more_stops(f) else " Think about a stop."))
                              if mark == 85 else f"{WHEELS[worst].capitalize()} is at {mark} percent wear.", now, urgent=mark == 85)
                     break
 
@@ -14960,7 +15453,7 @@ class Crew:
             base = E["dmg"]
             if lvl >= 0.5 and not E["heavy"]:
                 E["dmg"], E["heavy"], E["dmg_t"] = lvl, True, now
-                self.say("engineer", "Heavy damage. Nurse the car to the finish." if f.game in RALLY_GAMES
+                self.say("engineer", "Heavy damage. Nurse the car to the finish." if self._no_more_stops(f)
                          else "Heavy damage. Box and get it fixed.", now, urgent=True)
             elif (base < 0.05 <= lvl or lvl >= base + 0.15) and now - E["dmg_t"] > 20:
                 first = base < 0.05
@@ -15025,7 +15518,7 @@ class Crew:
                 self._check_pit_opportunity(f, now, f.laps_done + 1)
             return
         lap_no = f.laps_done + 1
-        S["gaps"].append((f.gap_ahead, f.gap_behind))
+        S["gaps"].append((f.gap_ahead, f.gap_behind, *self._rivals(f)))
         n_rep = self.every()
         if not n_rep or f.laps_done % n_rep:
             plan = self.fuel_plan(f)
@@ -15042,7 +15535,8 @@ class Crew:
             if lap and f.time_left < lap and "last" not in S["said"]:
                 S["said"].add("last")
                 self.say("strategist", "Clock's about to run out. This should be your last lap.", now, urgent=True)
-        if f.gap_behind is not None and len(S["gaps"]) >= 2 and S["gaps"][-2][1] is not None:
+        if f.gap_behind is not None and len(S["gaps"]) >= 2 and S["gaps"][-2][1] is not None \
+                and S["gaps"][-2][3] == S["gaps"][-1][3]:
             other_class = f.car_behind and class_gap(f.game, f.car, f.car_behind.get("car"))[0] == -1
             if f.gap_behind < 1.0 and S["gaps"][-2][1] - f.gap_behind > 0.15 and not other_class:
                 desc = self._nearest_car_desc(f, "behind")
@@ -15137,7 +15631,8 @@ class Crew:
         if togo is None or togo >= 2.0:
             wear = self._wear_pct(f)
             max_wear = max(wear) if wear else 0.0
-            pace_drop = (self.lap_times[-1] - self.best_lap) if (len(self.lap_times) >= 2 and self.best_lap) else 0.0
+            # two green laps in a row, so one behind a safety car or in traffic isn't taken for worn tyres
+            pace_drop = (min(self.green_laps[-2:]) - self.best_lap) if (len(self.green_laps) >= 2 and self.best_lap) else 0.0
             if max_wear >= 65 and f"pit_tyre_{self.stint}" not in S["said"]:
                 S["said"].add(f"pit_tyre_{self.stint}")
                 w_idx = max(range(4), key=lambda k: wear[k])
@@ -15426,9 +15921,9 @@ class Crew:
             plan = self.race_plan(f)
             if plan is not None and plan.stops:
                 if "pit_wet" in new_rain:
-                    self.say("strategist", "Make it our stop for wets and fuel. " + self._stop_now_fuel(f, plan), now)
+                    self.say("strategist", f"Make it our stop for wets{' and fuel' if plan.short > 0 else ''}. " + self._stop_now_fuel(f, plan), now)
                 elif "pit_dry" in new_rain:
-                    self.say("strategist", "Make it our stop for slicks and fuel. " + self._stop_now_fuel(f, plan), now)
+                    self.say("strategist", f"Make it our stop for slicks{' and fuel' if plan.short > 0 else ''}. " + self._stop_now_fuel(f, plan), now)
                 else:
                     lap = self.avg_lap()
                     if lap:
@@ -16282,7 +16777,7 @@ def write_report(coach, sessions, existing_path=None):
     times = [h["time"] for h in coach.history]
     clean_times = [h["time"] for h in coach.history if not h.get("pit") and not h.get("invalid")]
     ref_times = clean_times or [h["time"] for h in coach.history if not h.get("pit")] or times
-    best_t = (coach.own_best() if coach.ref_source == "library" else coach.best_time) or min(ref_times)
+    best_t = (coach.own_best() if coach.ref_source in ("library", "starter") else coach.best_time) or min(ref_times)
     tb = coach.theoretical_best()
     rows = corner_rows(coach)
     rows_sorted = sorted(rows, key=lambda r: -(r[1] or 0))
@@ -16533,6 +17028,7 @@ def parse_setup_sheet(raw):
 # --- AI providers (OpenAI, Google Gemini, DeepSeek) -----------------------------------------------------------
 # Gemini and DeepSeek both serve OpenAI-compatible chat endpoints, so the OpenAI client covers all three.
 # Anthropic (Claude) has its own Messages API, so it goes through the official anthropic SDK instead.
+CLAUDE_CREDITS_URL = "https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers"
 AI_PROVIDERS = OrderedDict((
     ("openai", {"name": "OpenAI", "label": "OpenAI (GPT)", "base_url": None, "env": "OPENAI_API_KEY",
                 "models": OPENAI_MODELS, "key_url": "https://platform.openai.com/api-keys",
@@ -19814,6 +20310,11 @@ class Conversation:
     _RE_CHATTY = re.compile(r"\b(talk more|more feedback|more coaching|be chatty)\b")
     _RE_NORMAL = re.compile(r"\b(talk less|less feedback|normal coaching|unmute|radio on|(?:radio|coach|coaching|feedback|talking|talk) back on|come back on)\b|^(?:please )?(?:turn (?:yourself )?)?back on(?: please)?$")
     _RE_LAST_LAP = re.compile(r"\b(last lap|lap time)\b")
+    # "lap time" in a question about something other than the lap just done
+    _RE_LAP_ASK = re.compile(r"(?=.*\blap time\b).*\b(should|good|improve|better|faster|quicker|target|ahead|behind|his|her|their|leader'?s?)\b")
+    # ... and one about the driver's own last lap after all
+    _RE_LAP_MINE = re.compile(r"^(?:(?:coach|ok|okay|so|hey),? )*(?:was|is|did)\b(?!.*\b(?:target|ahead|behind|his|her|their|leader'?s?|than)\b)"
+                              r".*\b(?:that|my)\b.*\blap time\b")
     _RE_BEST_LAP = re.compile(r"\bbest (lap|time)\b")
     _RE_CAPTURE = re.compile(
         r"^((ok|okay|right|coach|please),? )*(can you |could you )?(please )?"
@@ -19895,6 +20396,15 @@ class Conversation:
     _RE_BRIEF_SKIP = re.compile(r"\b(?:skip|stop|cancel|cut|enough of)\s+(?:the\s+|that\s+|this\s+)?(?:setup\s+)?briefing\b")
     _RE_BRIEF_FULL = re.compile(r"\b(?:full|whole|complete)\s+(?:setup\s+)?briefing\b|\b(?:repeat|replay)\s+the\s+(?:setup\s+)?briefing\b")
     _RE_DRILL_STOP = re.compile(r"\b(?:stop|end|cancel|finish|quit)\s+(?:the\s+|this\s+|my\s+)?(?:drill|practice drill)\b")
+
+    _RE_POLITE_END = re.compile(r"[ ,]*(?:please|now|coach|mate)?[ .?!]*")
+    _RE_ASKS_ABOUT = re.compile(r"^(?!(?:how|what) about\b)(?!do (?:a |the |some )?drill\b)"
+                                r"(?!(?:is|are) (?:it|that|you) (?:ok|okay|all ?right|fine|cool) (?:if|to|with)\b)"
+                                r"(?:should|shall|how|why|what|when (?:do|does|did|should|shall|will|can|could|is|are|was)|which|is|are|"
+                                r"am|do|does|did|was|were|who)\b")
+    # "don't work on ...", but not "I never get it right, work on ..."
+    _RE_DRILL_NO = re.compile(r"\b(?:don'?t|do not|not|never|no need)\b(?:\s+(?:to|want|wanna|need|have|going|gonna|really|"
+                              r"feel|like|make|let|me|us|i|we|you|start|do|the|a|another|that|this|any|more))*\s*$")
 
     def _num(self, w):
         if w is None:
@@ -20092,7 +20602,10 @@ class Conversation:
         if self._RE_DRILL_STOP.search(t):
             return c.stop_drill()
         m_dr = self._RE_DRILL.search(t)
-        if m_dr and self._num(m_dr.group(1)):
+        if m_dr and m_dr.group(1) in ("to", "too", "for") and not (m_dr.group(2) or self._RE_POLITE_END.fullmatch(t[m_dr.end():])):
+            m_dr = None                          # "focus on turn to apex" isn't turn two
+        if m_dr and self._num(m_dr.group(1)) and not self._RE_DRILL_NO.search(t[:m_dr.start()]) \
+                and not self._RE_ASKS_ABOUT.search(t):
             return c.start_drill(self._num(m_dr.group(1)) - 1, self._num(m_dr.group(2)) or 5)
         if self._RE_RADIO.search(t):
             return f"Loud and clear, {self.cfg.get('driver_name') or 'driver'}."
@@ -20127,6 +20640,10 @@ class Conversation:
                     return f"Requested for your next pit stop: {said}. Nothing changes on the car until you stop."
                 if not changes:
                     return "Setup's already applied, nothing to change."
+                if pit is not None:
+                    why = pit["status"].replace(" psi", " P S I").replace(" kPa", "")
+                    return ("Nothing sent. In iRacing I can only ask the pit crew for fuel and tyre pressures; set the rest "
+                            "in the garage." + (f" {why}." if why else ""))
                 said = ", ".join(f"{lbl.split(' FL/')[0].lower()} {a}" for lbl, _b, a in changes[:3])
                 said = said.replace(" L", " litres").replace("%", " percent").replace(" Nm", " newton metres")
                 more = f", and {len(changes) - 3} more on the sheet" if len(changes) > 3 else ""
@@ -20169,7 +20686,10 @@ class Conversation:
                         f". {p['tip'].rstrip('.')}" if p.get("tip") else "")
                 lines.append(f"{c.turn(p['ci'])}: {how}.")
             return "Today's goal. " + " ".join(lines)
-        if self._RE_TARGET.search(t):
+        lap_ask = bool(self._RE_LAP_ASK.search(t)) and not self._RE_LAST_LAP_ONLY.search(t) \
+            and not self._RE_LAP_MINE.search(t)
+        if (self._RE_TARGET.search(t) or (lap_ask and re.search(r"\b(should|good|target)\b", t))) \
+                and not re.search(r"\b(pressures?|temps?|temperatures?|tyres?|tires?|speed|fuel|ahead|behind)\b", t):
             tg = c.target()
             if not tg:
                 return "I don't have a target time for this car and track."
@@ -20201,7 +20721,7 @@ class Conversation:
             spread = f", laps within {tenths(stdev(clean))}" if len(clean) >= 3 else ""
             return f"Averaging {fmt_time(avg)} over the last {len(clean)} clean laps{spread}. Best of those {fmt_time(min(clean))}."
         ask_best = bool(self._RE_BEST_LAP.search(t)) and not self._RE_LAST_LAP_ONLY.search(t)
-        if self._RE_LAST_LAP.search(t) and hist and not ask_best:
+        if self._RE_LAST_LAP.search(t) and hist and not ask_best and not lap_ask:
             last = hist[-1]
             h, best = last["time"], self._clean_best()
             tag = "a pit lap" if last.get("pit") else "invalid, so it doesn't count" if last.get("invalid") else None
@@ -20287,6 +20807,9 @@ class Conversation:
             fpl = (sum(used) / len(used)) if used else (c.crew.fuel_per_lap() if c.crew else None)
             extra = self._energy_answer(c.last_frame)
             extra = f" {extra}" if extra else ""
+            if re.search(r"\b(per lap|a lap|each lap|every lap|using|burning)\b", t):
+                return (f"About {fpl:.1f} {fuel_unit(c.last_frame.game)} a lap. {amt} {u} left.{extra}" if fpl else
+                        f"I need a full lap to measure that. {amt} {u} in the tank.{extra}")
             if fpl:
                 return f"{amt} {u}, about {_laps_left(c.last_frame.fuel / fpl)}.{extra}"
             return f"{amt} {u} in the tank.{extra}"
@@ -22047,9 +22570,12 @@ def github_device_poll(client_id, start, cancelled=lambda: False, sleep=time.sle
     deadline = time.monotonic() + int(start.get("expires_in") or 900)
     while time.monotonic() < deadline and not cancelled():
         sleep(interval)
-        d = _gh_call("POST", f"{GITHUB_WEB}/login/oauth/access_token",
-                     form={"client_id": client_id, "device_code": start["device_code"],
-                           "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+        try:
+            d = _gh_call("POST", f"{GITHUB_WEB}/login/oauth/access_token",
+                         form={"client_id": client_id, "device_code": start["device_code"],
+                               "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+        except OSError:                          # a dropped connection while the driver types the code: ask again
+            continue
         if d.get("access_token"):
             return d["access_token"]
         err = d.get("error")
@@ -22328,6 +22854,287 @@ class SecondScreen:
                 pass
 
 
+class FloatOverlay:
+    """A see-through overlay of its own over the race screen: no panel, only what's drawn. Placed, sized and closed
+    separately from the main one. `app` is the App: its helpers keep all of them alike (on top, locked together)."""
+    KEY, NAME, ALPHA, EVERY = "", "", 0.85, 33
+    SCALE = {"small": 1.0, "medium": 1.4, "large": 2.0}
+    AT = (0.5, 0.62)             # where its middle and top go on the main screen until the driver moves it
+    INK = "#0b0f14"              # the dark edge that keeps it readable over bright tarmac
+    HANDLE = 18                  # room at the top for the handle
+
+    def __init__(self, app):
+        self.app, self.win, self.cv, self.after = app, None, None, None
+        self.seen, self.idle, self.said = None, False, ("", 0.0)
+        self.grab, self.moved = (0, 0), False
+
+    def toggle(self):
+        if self.win is not None:
+            self.close()
+            return
+        self.win = self.app._ov_window("SimCoach " + self.NAME.lower(), self.close, self.ALPHA)
+        self.reset()
+        self.build()
+        self.tick()
+        if self.app.cfg.get("overlay_locked"):
+            self.app.root.after(60, self.app._ov_apply_lock)
+
+    def close(self):
+        if self.after is not None:
+            try:
+                self.app.root.after_cancel(self.after)
+            except Exception:
+                pass
+            self.after = None
+        if self.win is not None:
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+        self.win = self.cv = None
+
+    def place(self):
+        """Where the driver left it, all of it on that monitor; or its first place on the main screen."""
+        a, (W, H) = self.app, self.size
+        pos = a.cfg.get(self.KEY + "_pos")
+        if pos:
+            x, y = a._ov_onscreen(*pos[:2], W, H)
+            left, top, right, bottom = a._ov_monitor(x, y)
+            area = (left, top - self.HANDLE - 4, right, bottom)       # the empty strip on top may hang over the edge
+        else:
+            area = (0, 0, a.root.winfo_screenwidth(), a.root.winfo_screenheight())
+            x, y = int(area[2] * self.AT[0] - W / 2), int(area[3] * self.AT[1])
+        x, y = a._ov_fit(x, y, W, H, area)
+        self.win.geometry(f"{W}x{H}+{x}+{y}")
+
+    def build(self):
+        a, z = self.app, self.SCALE.get(self.app.cfg.get(self.KEY + "_size"), 1.4)
+        if self.cv is not None:
+            self.cv.destroy()
+        W, H = self.size = self.measure(z)
+        cv = self.cv = a.tk.Canvas(self.win, width=W, height=H, bg=a.OV_KEY, highlightthickness=0, bd=0)
+        cv.pack()
+        self.sig = None
+        self.paint(cv, z, W, H)
+        # Windows passes clicks on see-through parts to the game, so there's a handle to hold until it's locked
+        cv.create_rectangle(1, 1, W - 2, H - 2, outline=C["mut"], dash=(3, 4), tags=("handle",))
+        a._round_rect(cv, 1, 1, W - 1, self.HANDLE, 6, fill=C["panel2"], outline=C["mut"], tags=("handle",))
+        cv.create_text(W / 2, self.HANDLE / 2 + 1, text=self.NAME, fill=C["fg"], font=a._font(7, True), tags=("handle",))
+        self.show_handle()
+        cv.bind("<ButtonPress-1>", self.press)
+        cv.bind("<B1-Motion>", self.drag)
+        cv.bind("<ButtonRelease-1>", self.release)
+        cv.bind("<Button-3>", self.menu)
+        self.place()
+
+    def show_handle(self):
+        if self.cv is not None:
+            self.cv.itemconfigure("handle", state="hidden" if self.app.cfg.get("overlay_locked") else "normal")
+
+    def text(self, tag, x, y, size, **kw):
+        """Text with a dark edge. Every copy carries `tag`, so one itemconfigure changes the words."""
+        font = self.app._font(size, True)
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            self.cv.create_text(x + dx, y + dy, text="", fill=self.INK, font=font, tags=(tag,), **kw)
+        self.cv.create_text(x, y, text="", fill="#ffffff", font=font, tags=(tag,), **kw)
+
+    def say(self, why):
+        """A note about what this sim doesn't share: there for ten seconds, then out of the way of the race."""
+        now = time.monotonic()
+        if why != self.said[0]:
+            self.said = (why, now)
+        text = why if now - self.said[1] < 10.0 else ""
+        if self.cv.itemcget("msg", "text") != text:
+            self.cv.itemconfigure("msg", text=text)
+
+    def tick(self):
+        if self.win is None:
+            return
+        a = self.app
+        try:
+            f, live = a.coach.last_frame, a.coach.live()
+            self.idle = f is None or not live
+            if self.idle:
+                self.reset()
+                self.seen = None
+                self.draw(None)
+                self.say("")
+            elif f is not self.seen:
+                self.seen = f
+                self.frame(f)
+                self.say(self.why(f))
+        except Exception as e:
+            a.log(f"{self.NAME.capitalize()} overlay error: {e}")
+        self.after = a.root.after(max(100, self.EVERY) if self.idle else self.EVERY, self.tick)
+
+    def reset(self):
+        pass
+
+    def press(self, e):
+        self.grab, self.moved = (e.x_root - self.win.winfo_x(), e.y_root - self.win.winfo_y()), False
+
+    def drag(self, e):
+        self.moved = True
+        self.win.geometry(f"+{e.x_root - self.grab[0]}+{e.y_root - self.grab[1]}")
+
+    def release(self, _e):
+        if self.moved:
+            self.moved = False
+            self.save("_pos", [self.win.winfo_x(), self.win.winfo_y()])
+
+    def save(self, what, value):
+        self.app.cfg[self.KEY + what] = value
+        save_config(self.app.cfg)
+
+    def resize(self, size):
+        self.save("_size", size)
+        self.build()
+
+    def reset_pos(self):
+        self.save("_pos", None)
+        self.place()
+
+    def menu(self, e):
+        a = self.app
+        m = a.tk.Menu(self.win, tearoff=0, bg=C["panel2"], fg=C["fg"], activebackground=C["acc"],
+                      activeforeground="#ffffff", bd=0)
+        now = a.cfg.get(self.KEY + "_size")
+        for size in self.SCALE:
+            m.add_command(label=f"Size: {size}" + ("  ✓" if size == now else ""), command=lambda size=size: self.resize(size))
+        m.add_command(label="Reset position", command=self.reset_pos)
+        a._ov_menu_common(m)
+        m.tk_popup(e.x_root, e.y_root)
+
+
+class RadarOverlay(FloatOverlay):
+    """The proximity radar: rings at 10 and 20 metres, your car in the middle, the others around it."""
+    KEY, NAME = "radar", "RADAR"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.view = RadarView()
+
+    def reset(self):
+        self.view.reset()
+
+    def measure(self, z):
+        return round(164 * z), round(160 * z) + self.HANDLE
+
+    def paint(self, cv, z, W, H):
+        top, bottom = self.HANDLE + 4, H - 4
+        self.cx, self.cy = cx, cy = W / 2, (top + bottom) / 2
+        k = self.k = (bottom - top) / (2 * RadarView.RANGE + RadarView.LEN)          # pixels in a metre
+        for m_ in (10, 20):
+            for col, wide in ((self.INK, 3), ("#c5ced8", 1)):
+                cv.create_oval(cx - m_ * k, cy - m_ * k, cx + m_ * k, cy + m_ * k, outline=col, width=wide)
+        g = 5 * z
+        self.glow = {side: cv.create_rectangle(gx, cy - 30 * z, gx + g, cy + 30 * z, fill=C["bad"], outline=self.INK,
+                                               state="hidden") for side, gx in (("left", 3), ("right", W - 4 - g))}
+        self.half = hw, hl = RadarView.WID * k / 2, RadarView.LEN * k / 2
+        cv.create_rectangle(cx - hw, cy - hl, cx + hw, cy + hl, fill="#ffffff", outline=self.INK)
+        cv.create_line(cx - hw, cy - hl * 0.45, cx + hw, cy - hl * 0.45, fill=self.INK, width=max(1, round(z)))
+        self.text("near", W - 6, top + 8, round(8 + 2 * z), anchor="e")
+        self.text("msg", cx, cy + 15 * k, 8, width=W - 24, justify="center")
+        self.cars, self.bars = [], []
+
+    @staticmethod
+    def why(f):
+        """What to say when there is nothing to show."""
+        if f.around is not None or f.side_cars is not None or f.along is not None:
+            return ""
+        if f.game in RALLY_GAMES:
+            return "A rally stage: no other cars"
+        if f.game == "AC":
+            return "Needs Custom Shaders Patch or the CrewChiefEx app"
+        return "Waiting for the other cars' positions"
+
+    def frame(self, f):
+        swap = self.app.cfg.get("spotter_swap") or []
+        self.draw(self.view.update(f, swap is True or (isinstance(swap, list) and f.game in swap)))
+
+    def draw(self, view):
+        cv = self.cv
+        cars, bars = (view["cars"][:12], view["bars"][:6]) if view else ([], [])
+        sig = (tuple((round(p, 1), round(q, 1)) for p, q in cars), tuple(round(q, 1) for q in bars),
+               view and view["left"], view and view["right"])
+        if sig == self.sig:
+            return
+        self.sig = sig
+        cx, cy, k, (hw, hl) = self.cx, self.cy, self.k, self.half
+        for pool, want in ((self.cars, cars), (self.bars, bars)):
+            while len(pool) < len(want):
+                pool.append(cv.create_rectangle(0, 0, 0, 0, fill=C["warn"], outline=self.INK, state="hidden"))
+            for item in pool[len(want):]:
+                cv.itemconfigure(item, state="hidden")
+        for item, (lat, lon) in zip(self.cars, cars):
+            x, y = cx + lat * k, cy - lon * k
+            beside = abs(lon) < RadarView.LEN and 0.8 < abs(lat) < 6.0
+            cv.coords(item, x - hw, y - hl, x + hw, y + hl)
+            cv.itemconfigure(item, state="normal", fill=C["bad"] if beside else C["warn"])
+        for item, lon in zip(self.bars, bars):
+            y = cy - lon * k
+            cv.coords(item, cx - 6 * k, y - 0.9 * k, cx + 6 * k, y + 0.9 * k)
+            cv.itemconfigure(item, state="normal")
+        for side, item in self.glow.items():
+            cv.itemconfigure(item, state="normal" if view and view[side] else "hidden")
+        near = view["near"] if view else None
+        cv.itemconfigure("near", text=f"{near:.0f} m" if near is not None else "")
+
+
+class TyreOverlay(FloatOverlay):
+    """The four tyres, front pair at the top: colour and number for the temperature, the pressure under it."""
+    KEY, NAME, EVERY, AT = "tyres", "TYRES  ·  °C / PSI", 250, (0.68, 0.62)
+
+    def measure(self, z):
+        return round(130 * z), round(122 * z) + self.HANDLE
+
+    def paint(self, cv, z, W, H):
+        self.cells, w, h, top = [], 18 * z, 54 * z, self.HANDLE + 4
+        for k in range(4):
+            x0 = 5 * z if k % 2 == 0 else W - 5 * z - 3 * w
+            y0 = top if k < 2 else H - 4 - h
+            strips = [cv.create_rectangle(x0 + q * w, y0, x0 + (q + 1) * w, y0 + h, fill=C["panel2"], outline="") for q in range(3)]
+            edge = cv.create_rectangle(x0, y0, x0 + 3 * w, y0 + h, outline=self.INK, width=2)
+            temp = cv.create_text(x0 + 1.5 * w, y0 + h * 0.36, text="—", fill=C["mut"], font=self.app._font(round(11 * z), True))
+            psi = cv.create_text(x0 + 1.5 * w, y0 + h * 0.76, text="", fill=C["mut"], font=self.app._font(round(8 * z), True))
+            self.cells.append({"strips": strips, "edge": edge, "temp": temp, "psi": psi})
+        self.text("msg", W / 2, (top + H) / 2, 8, width=W - 16, justify="center")
+
+    @staticmethod
+    def values(f):
+        """(temperatures, pressures) of the four tyres, each None when the sim doesn't give all four."""
+        if f is None:
+            return None, None
+        return tuple(v if v and all(_sane_num(t) for t in v) else None for v in (f.tyre_temps, f.tyre_press))
+
+    @classmethod
+    def why(cls, f):
+        return "" if any(cls.values(f)) else f"{f.game} doesn't share live tyre temperatures or pressures"
+
+    def frame(self, f):
+        self.draw(f)
+
+    def draw(self, f):
+        cv = self.cv
+        temps, press = self.values(f)
+        zones, marks = (f.tyre_zones, f.tyre_marks) if temps else (None, None)
+        sig = (temps and tuple(round(t) for t in temps), press and tuple(round(t, 1) for t in press),
+               zones and tuple(round(t) for z in zones for t in z), f is None)
+        if sig == self.sig:
+            return
+        self.sig = sig
+        state = "hidden" if f is not None and not temps and not press else "normal"
+        for w, cell in enumerate(self.cells):
+            for q, item in enumerate(cell["strips"]):
+                cv.itemconfigure(item, state=state, fill=tyre_colour(zones[w][q] if zones else temps[w], marks[w] if marks else None)
+                                 if temps else C["panel2"])
+            cv.itemconfigure(cell["edge"], state=state)
+            ink = self.INK if temps else C["fg"]
+            cv.itemconfigure(cell["temp"], text=f"{temps[w]:.0f}°" if temps else "—" if f is None else "",
+                             fill=ink if temps else C["mut"])
+            cv.itemconfigure(cell["psi"], text=f"{press[w]:.1f}" if press else "", fill=ink)
+
+
 class App:
     """Main window. Also implements post(**kw) so the Coach can push live updates to it."""
 
@@ -22343,6 +23150,7 @@ class App:
         self.readers = None
         self._readers_stale = False
         self.listener = None
+        self.radar, self.tyres = RadarOverlay(self), TyreOverlay(self)
         self.overlay_win = None
         self._font_fams = None
         self._last_mic_ui = None
@@ -22375,6 +23183,8 @@ class App:
         self.controls.on("mute", self._btn_mute)
         self.controls.on("tones", self._btn_tones)
         self.controls.on("overlay", lambda: self.post(ov_cmd="toggle"))
+        self.controls.on("radar", lambda: self.post(ov_cmd="radar"))
+        self.controls.on("tyres", lambda: self.post(ov_cmd="tyres"))
         self.controls.on("capture", self._btn_capture)
         self.controls.on("sheet", lambda: self.post(setup_toggle=True))
         self.sheet_win = None
@@ -23034,7 +23844,7 @@ class App:
         self.start_btn = ttk.Button(top, text="Start coaching", style="Accent.TButton", command=self.toggle)
         self.start_btn.pack(side="right")
         tk.Frame(top, width=1, height=22, bg=C["line2"]).pack(side="right", padx=(14, 14))
-        ttk.Button(top, text="Overlay", style="Outline.TButton", command=self.toggle_overlay).pack(side="right")
+        ttk.Button(top, text="Overlay", style="Outline.TButton", command=self.toggle_overlays).pack(side="right")
         ttk.Button(top, text="Phone screen", style="Outline.TButton",
                    command=self.phone_screen_dialog).pack(side="right", padx=8)
         self.ov_lock_btn = ttk.Button(top, text="Unlock overlay" if self.cfg.get("overlay_locked") else "Lock overlay",
@@ -23454,6 +24264,10 @@ class App:
             self._combo_fit(self.model_combo)
             if hasattr(self, "key_lbl"):
                 self.key_lbl.configure(text="")
+                if pid == "anthropic":
+                    self.claude_plan.pack(fill="x", pady=(8, 0))
+                else:
+                    self.claude_plan.pack_forget()
         prov_combo.bind("<<ComboboxSelected>>", on_provider)
         self.vars["ai_fallback"] = tk.BooleanVar(value=bool(self.cfg.get("ai_fallback", True)))
         w_ = ttk.Checkbutton(cv, text="If the provider is down or busy, try my other keys",
@@ -23484,6 +24298,13 @@ class App:
         ttk.Button(kb, text="Test key", command=self.test_key).pack(side="left", padx=8)
         self.key_lbl = ttk.Label(kb, text="", style="Mut.TLabel", wraplength=300)
         self.key_lbl.pack(side="left")
+        # Anthropic doesn't let other apps sign in with a Claude plan, but these plans come with credits for API keys
+        pf = self.claude_plan = ttk.Frame(cv, style="Card.TFrame")
+        ttk.Label(pf, text="On a Claude Max, Ultra or Team plan? It includes monthly API credits. Claim them on claude.ai "
+                           "(Settings > Billing, or Organization settings > Billing on Team), then make a key in the "
+                           "organization you linked.", style="Mut.TLabel", wraplength=420, justify="left").pack(anchor="w")
+        ttk.Button(pf, text="How the credits work", style="Small.TButton",
+                   command=lambda: self._open(CLAUDE_CREDITS_URL)).pack(anchor="w", pady=(4, 0))
         on_provider()
 
         w = self._card(right, fill="x", pady=(0, 8))
@@ -24095,7 +24916,7 @@ class App:
             parts.append(f"{added} added to the library (everyone gets {'them' if added > 1 else 'it'} at their "
                          f"next library check)")
         if sent:
-            parts.append(f"{sent} sent: checked and added to the library automatically in a minute or two")
+            parts.append(f"{sent} sent: checked and added to the library automatically, usually within the hour")
         for n, r in refused.items():
             parts.append(f"{n[:-5].replace('__', ' · ')} not added: {r['url']}")
         for name, msg, st in errors:
@@ -24273,8 +25094,8 @@ class App:
         ttk.Button(bar, text="Write report now", command=self.write_report_now).pack(side="left")
         ttk.Button(bar, text="Delete selected", command=self.delete_report).pack(side="left", padx=8)
         ttk.Button(bar, text="Refresh", command=self.load_reports).pack(side="left")
-        self.rep_status = ttk.Label(bar, text="", foreground=C["mut"])
-        self.rep_status.pack(side="left", padx=12)
+        self.rep_status = ttk.Label(t, text="", style="BgMut.TLabel")     # its own line: the folder's path can be long
+        self._wrap(self.rep_status).pack(anchor="w", pady=(2, 4))
         self.rep_tv = self._tree(t, [("date", "Date"), ("name", "Session")], (160, 820), 16)
         self.rep_tv.bind("<Double-1>", lambda e: self.open_report())
         self.rep_tv.bind("<Delete>", lambda e: self.delete_report())
@@ -24455,7 +25276,7 @@ class App:
             self._ptt(arg == "down")
             return
         if action == "overlay":
-            self.toggle_overlay()
+            self.toggle_overlays()
             return
         if action == "sheet":
             self.post(setup_toggle=True)
@@ -25024,6 +25845,7 @@ class App:
             self.talk_pref = max(1, self.talk_pref)
             self.cfg["talk_level"] = self.talk_pref
             self.vars["talk_level"].set(self.talk_pref)
+        save_config_async(self.cfg)
 
     def bind_action(self, action):
         self.bind_lbls[action].configure(text="Press the wheel button now…")
@@ -25215,27 +26037,63 @@ class App:
     _VERDICT = {"much": ("TOO MUCH", "bad"), "little": ("TOO LITTLE", "warn"), "enough": ("ENOUGH", "good"),
                 "idle": ("OFF", "mut"), "none": ("NO REF", "mut")}
 
-    def toggle_overlay(self):
-        if self.overlay_win is not None:
-            self._ov_close()
-            return
-        tk = self.tk
-        w = self.overlay_win = tk.Toplevel(self.root)
-        w.title("SimCoach overlay")
-        w.protocol("WM_DELETE_WINDOW", self._ov_close)
+    def toggle_overlays(self):
+        """The Overlay button: every overlay the driver uses goes onto the race screen, or all of them come off."""
+        wins = {"main": self.overlay_win, "radar": self.radar.win, "tyres": self.tyres.win}
+        if any(w is not None for w in wins.values()):
+            show = ()
+        else:
+            show = [k for k in wins if self.cfg.get("overlay_" + k, True)] or list(wins)
+        for k, w in wins.items():
+            if (w is not None) != (k in show):
+                self._ov_toggle_one(k)
+
+    def _ov_toggle_one(self, which):
+        {"main": self.toggle_overlay, "radar": self.radar.toggle, "tyres": self.tyres.toggle}[which]()
+
+    def _ov_is_open(self, which):
+        return {"main": self.overlay_win, "radar": self.radar.win, "tyres": self.tyres.win}[which] is not None
+
+    def overlay_switch(self, which):
+        """Show or hide one overlay ("main", "radar" or "tyres") and remember it for the Overlay button."""
+        self._ov_toggle_one(which)
+        self.cfg["overlay_" + which] = self._ov_is_open(which)
+        save_config(self.cfg)
+
+    def _ov_menu_common(self, m):
+        """The entries every overlay's right-click menu ends with."""
+        m.add_separator()
+        for which, what in (("main", "pedals & telemetry"), ("radar", "radar"), ("tyres", "tyres")):
+            m.add_command(label=("Hide " if self._ov_is_open(which) else "Show ") + what,
+                          command=lambda which=which: self.overlay_switch(which))
+        if sys.platform == "win32":
+            m.add_command(label="Lock (clicks go through to the game)", command=self.toggle_overlay_lock)
+        m.add_command(label="Close all overlays", command=self.toggle_overlays)
+
+    def _ov_window(self, title, close, alpha=0.93):
+        """A see-through, borderless window that stays on top of the game."""
+        w = self.tk.Toplevel(self.root)
+        w.title(title)
+        w.protocol("WM_DELETE_WINDOW", close)
         w.overrideredirect(True)
         w.attributes("-topmost", True)
         w.configure(bg=self.OV_KEY)
-        for attr, val in (("-transparentcolor", self.OV_KEY), ("-alpha", 0.93)):
+        for attr, val in (("-transparentcolor", self.OV_KEY), ("-alpha", alpha)):
             try:
                 w.attributes(attr, val)
             except Exception:
                 pass
+        return w
+
+    def toggle_overlay(self):
+        if self.overlay_win is not None:
+            self._ov_close()
+            return
+        self.overlay_win = self._ov_window("SimCoach overlay", self._ov_close)
         self.ov_meter = PedalMeter()
         self._ov_idle = False
         self._ov_build()
-        x, y = self._ov_onscreen(*(self.cfg.get("overlay_pos") or [40, 40])[:2])
-        w.geometry(f"+{x}+{y}")
+        self._ov_place()
         self.ov_cv.bind("<ButtonPress-1>", self._ov_drag_start)
         self.ov_cv.bind("<B1-Motion>", self._ov_drag)
         self.ov_cv.bind("<ButtonRelease-1>", self._ov_drag_end)
@@ -25250,19 +26108,23 @@ class App:
         locked = self.cfg["overlay_locked"] = not bool(self.cfg.get("overlay_locked"))
         save_config(self.cfg)
         self._ov_apply_lock()
+        for o in (self.radar, self.tyres):
+            o.show_handle()
         try:
             self.ov_lock_btn.configure(text="Unlock overlay" if locked else "Lock overlay")
         except Exception:
             pass
-        self.log("Overlay locked: clicks go through to the game. Unlock it with the button up top."
-                 if locked else "Overlay unlocked: drag it anywhere, right-click it for options.")
+        self.log("Overlays locked: clicks go through to the game. Unlock them with the button up top."
+                 if locked else "Overlays unlocked: drag them anywhere, right-click them for options.")
 
     def _ov_apply_lock(self, user32=None):
         """Windows: WS_EX_TRANSPARENT (+ WS_EX_LAYERED, which Tk already sets for the see-through corners) passes
         clicks through; WS_EX_NOACTIVATE keeps the game focused. Its own user32 handle, so the argtypes set here
-        don't touch any other ctypes caller."""
-        if self.overlay_win is None:
-            return False
+        don't touch any other ctypes caller. All the overlays are locked together."""
+        wins = [w for w in (self.overlay_win, self.radar.win, self.tyres.win) if w is not None]
+        return bool(wins) and all([self._ov_lock_win(w, user32) for w in wins])
+
+    def _ov_lock_win(self, win, user32=None):
         ct = ctypes
         if user32 is None:
             if sys.platform != "win32" or ct is None:
@@ -25278,7 +26140,7 @@ class App:
             vp, ssz = ct.c_void_p, ct.c_ssize_t
             anc = user32.GetAncestor
             anc.restype, anc.argtypes = vp, (vp, ct.c_uint)
-            hwnd = anc(self.overlay_win.winfo_id(), 2)
+            hwnd = anc(win.winfo_id(), 2)
             if not hwnd:
                 return False
             get = getattr(user32, "GetWindowLongPtrW", None) or user32.GetWindowLongW
@@ -25299,26 +26161,66 @@ class App:
             self.log(f"Couldn't {'lock' if locked else 'unlock'} the overlay: {e}")
             return False
 
-    def _ov_onscreen(self, x, y):
-        """The saved spot, if it's still on a monitor (the overlay has no title bar to drag it back);
+    def _ov_place(self):
+        """Put the overlay where the driver left it, moved in just enough that all of it is on that monitor (it can
+        have grown since). The saved spot itself isn't changed."""
+        W, H = self.ov_size
+        x, y = self._ov_onscreen(*(self.cfg.get("overlay_pos") or [40, 40])[:2], W, H)
+        x, y = self._ov_fit(x, y, W, H, self._ov_monitor(x, y))
+        self.overlay_win.geometry(f"{W}x{H}+{x}+{y}")
+
+    @staticmethod
+    def _ov_fit(x, y, w, h, area):
+        left, top, right, bottom = area
+        if x + w > right:
+            x = max(left, right - w)
+        if y + h > bottom:
+            y = max(top, bottom - h)
+        return max(left, x), max(top, y)
+
+    def _ov_monitor(self, x, y):
+        """(left, top, right, bottom) of the monitor the overlay's top-left corner is on."""
+        if sys.platform == "win32" and ctypes is not None:
+            try:
+                class _PT(ctypes.Structure):
+                    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+                class _MI(ctypes.Structure):
+                    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                                ("dwFlags", wintypes.DWORD)]
+                u = ctypes.WinDLL("user32")
+                u.MonitorFromPoint.restype, u.MonitorFromPoint.argtypes = ctypes.c_void_p, (_PT, wintypes.DWORD)
+                u.GetMonitorInfoW.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+                mi = _MI()
+                mi.cbSize = ctypes.sizeof(_MI)
+                if u.GetMonitorInfoW(u.MonitorFromPoint(_PT(x + 40, y + 20), 2), ctypes.byref(mi)):
+                    q = mi.rcMonitor
+                    return q.left, q.top, q.right, q.bottom
+            except Exception:
+                pass
+        return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+
+    def _ov_onscreen(self, x, y, w=80, h=40):
+        """The saved spot, if any of the overlay is still on a monitor there (the overlay has no title bar to drag it back);
         otherwise the top-left corner of the main screen."""
         try:
             x, y = int(x), int(y)
         except (TypeError, ValueError):
             return 40, 40
+        spots = [(x + 40, y + 20), (x + w // 2, y + h // 2), (x + w - 20, y + 20), (x + 20, y + h - 10), (x + w - 20, y + h - 10)]
         if sys.platform == "win32" and ctypes is not None:
             try:
                 class _PT(ctypes.Structure):
                     _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
                 mfp = ctypes.windll.user32.MonitorFromPoint
                 mfp.restype = ctypes.c_void_p
-                if mfp(_PT(x + 40, y + 20), 0):
+                if any(mfp(_PT(*q), 0) for q in spots):
                     return x, y
                 return 40, 40
             except Exception:
                 pass
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        return (x, y) if (-20 <= x <= sw - 80 and -20 <= y <= sh - 40) else (40, 40)
+        return (x, y) if any(0 <= px < sw and 0 <= py < sh for px, py in spots) else (40, 40)
 
     def _ov_close(self):
         ov_after = getattr(self, "_ov_after", None)
@@ -25345,8 +26247,12 @@ class App:
     def _ov_build(self):
         tk = self.tk
         self._ov_idle = False
-        pedals = bool(self.cfg.get("overlay_pedals", True))
-        W, H = (620, 248) if pedals else (380, 150)
+        pedals, steer = (bool(self.cfg.get(k, True)) for k in ("overlay_pedals", "overlay_steer"))
+        W, H = (606, 248) if pedals else (380, 142)
+        steer_y = H - 8 if pedals else H
+        if steer:
+            H = steer_y + 66
+        self.ov_size = (W, H)
         if getattr(self, "ov_cv", None) is not None and self.ov_cv.winfo_exists():
             self.ov_cv.destroy()
         cv = self.ov_cv = tk.Canvas(self.overlay_win, width=W, height=H, bg=self.OV_KEY, highlightthickness=0, bd=0)
@@ -25361,13 +26267,24 @@ class App:
         tip0 = self.tip_lbl.cget("text")
         self.ov_tip = cv.create_text(18, 84, text="" if tip0 == "—" else tip0, anchor="nw", fill=C["tip"],
                                      font=self._font(11), width=344)
-        self.ov_g = {}
+        self._ov_fit_tip("" if tip0 == "—" else tip0)
+        self.ov_g, self.ov_lines, self._ov_hidden = {}, {}, set()
+        self._ov_xs, self._ov_xs_key = [], None
+        self.ov_steer = None
+        if steer:
+            self._ov_build_steer(cv, 18, steer_y, 362 if not pedals else W - 16, steer_y + 58)
         if not pedals:
             return
         tx0, ty0, tx1, ty1 = 18, 150, 362, 232
         self._round_rect(cv, tx0, ty0, tx1, ty1, 10, fill=C["panel"], outline=C["line"])
-        cv.create_text(tx0 + 10, ty0 + 10, text="PEDAL TRACE  ·  dashed = reference lap", anchor="w",
+        cv.create_text(tx0 + 10, ty0 + 10, text="PEDALS  ·  dashed = reference lap", anchor="w",
                        fill=C["mut"], font=self._font(7, True))
+        self.ov_aid = {}
+        for k, (key, label) in enumerate((("tc", "TC"), ("abs", "ABS"))):      # lamps: lit while the system cuts in
+            ax = tx1 - 6 - k * 34
+            box = self._round_rect(cv, ax - 30, ty0 + 3, ax, ty0 + 17, 6, fill=C["panel2"], outline="")
+            txt = cv.create_text(ax - 15, ty0 + 10, text=label, fill=C["faint"], font=self._font(7, True))
+            self.ov_aid[key] = {"box": box, "txt": txt, "state": None, "segs": []}
         self._ov_trace_box = (tx0 + 8, ty0 + 20, tx1 - 8, ty1 - 8)
         self.ov_lines = {
             "ref_thr": cv.create_line(0, 0, 0, 0, fill="#1f6f5a", width=2, dash=(4, 3), state="hidden"),
@@ -25375,8 +26292,7 @@ class App:
             "thr": cv.create_line(0, 0, 0, 0, fill=C["good"], width=2, state="hidden"),
             "brk": cv.create_line(0, 0, 0, 0, fill=C["bad"], width=2, state="hidden"),
         }
-        self._ov_hidden = set(self.ov_lines.values())
-        self._ov_xs_key = None
+        self._ov_hidden |= set(self.ov_lines.values())
         for k, (key, label) in enumerate((("brk", "BRAKE"), ("thr", "THROTTLE"))):
             gx = 392 + k * 112
             gy0, gy1 = 34, 178
@@ -25397,6 +26313,121 @@ class App:
                               "fill": fill, "men": meniscus, "arrow": arrow, "pct": pct, "pill": pill, "ptxt": ptxt,
                               "sig": None}
 
+    AID_COL = {"abs": "#fbbf24", "tc": "#c084fc"}      # ABS amber on the brake line, traction control violet on the throttle
+
+    def _ov_build_steer(self, cv, x0, y0, x1, y1):
+        self._round_rect(cv, x0, y0, x1, y1, 10, fill=C["panel"], outline=C["line"])
+        cv.create_text(x0 + 10, y0 + 10, text="STEERING", anchor="w", fill=C["mut"], font=self._font(7, True))
+        val = cv.create_text(x1 - 10, y0 + 10, text="", anchor="e", fill=C["fg"], font=self._font(8, True))
+        bx0, by0, bx1, by1 = x0 + 20, y0 + 18, x1 - 8, y1 - 5
+        mid = (by0 + by1) / 2
+        cv.create_line(bx0, mid, bx1, mid, fill=C["line2"])
+        cv.create_text(x0 + 11, by0 + 5, text="L", fill=C["faint"], font=self._font(7, True))
+        cv.create_text(x0 + 11, by1 - 5, text="R", fill=C["faint"], font=self._font(7, True))
+        self.ov_steer = {"box": (bx0, by0, bx1, by1), "val": val, "text": "", "scale": 0.25, "xs": None, "key": None,
+                         "ref": cv.create_line(0, 0, 0, 0, fill=C["faint"], width=2, dash=(4, 3), state="hidden"),
+                         "line": cv.create_line(0, 0, 0, 0, fill=C["acc_hi"], width=2, state="hidden")}
+        self._ov_hidden |= {self.ov_steer["ref"], self.ov_steer["line"]}
+
+    def _ov_steer_trace(self, f):
+        """The steering of the last few seconds, left upwards. The scale steps up when the wheel is turned further."""
+        S, cv, h = self.ov_steer, self.ov_cv, self.ov_meter.hist
+        nh = len(h)
+        if nh < 2:
+            return
+        x0, y0, x1, y1 = S["box"]
+        if S["key"] != nh:
+            n = h.maxlen or nh
+            dx = (x1 - x0) / (n - 1)
+            S["xs"], S["key"] = [x1 - dx * (nh - 1 - k) for k in range(nh)], nh
+        mine = [q[4] for q in h]
+        ref = [(x, q[5]) for x, q in zip(S["xs"], h) if q[5] is not None]
+        top = max(max(mine), -min(mine))
+        if ref:
+            top = max(top, max(v for _x, v in ref), -min(v for _x, v in ref))
+        S["scale"] = next((v for v in (0.125, 0.25, 0.375, 0.5, 0.75) if top <= v), 1.0)
+        mid, half = (y0 + y1) / 2, (y1 - y0) / 2 / S["scale"]
+        self._ov_line(S["ref"], [q for x, v in ref for q in (x, mid + v * half)])
+        self._ov_line(S["line"], [q for x, v in zip(S["xs"], mine) for q in (x, mid + v * half)])
+        deg = f.steer_deg
+        v = abs(deg) if deg is not None else abs(h[-1][4]) * 100.0
+        side = deg if deg is not None else h[-1][4]
+        word = "" if round(v) == 0 else ("  L" if side < 0 else "  R")
+        text = f"{v:.0f}{'°' if deg is not None else '%'}{word}"
+        if text != S["text"]:
+            S["text"] = text
+            cv.itemconfigure(S["val"], text=text)
+
+    def _ov_line(self, item, pts):
+        """Draw a line through the points, or hide it when there aren't two of them."""
+        if len(pts) >= 4:
+            self.ov_cv.coords(item, pts)
+            if item in self._ov_hidden:
+                self.ov_cv.itemconfigure(item, state="normal")
+                self._ov_hidden.discard(item)
+        elif item not in self._ov_hidden:
+            self.ov_cv.itemconfigure(item, state="hidden")
+            self._ov_hidden.add(item)
+
+    def _ov_lamp(self, key, state):
+        """The ABS or TC lamp: "on", "off", or "none" when nobody says."""
+        A = self.ov_aid[key]
+        if state != A["state"]:
+            A["state"] = state
+            self.ov_cv.itemconfigure(A["box"], fill=self.AID_COL[key] if state == "on" else C["panel2"])
+            self.ov_cv.itemconfigure(A["txt"], fill={"on": "#0b0f14", "off": C["mut"]}.get(state, C["line2"]))
+
+    def _ov_aids(self, f):
+        """ABS and TC: the lamps in the corner, and the stretches of the brake and throttle lines where they cut in."""
+        cv, h = self.ov_cv, self.ov_meter.hist
+        x0, y0, x1, y1 = self._ov_trace_box
+        smp, xs, span = list(h), self._ov_xs, y1 - y0
+        if len(smp) < 2 or len(xs) != len(smp):
+            return
+        for key, known, line, on in (("abs", f.abs_on is not None, 1, 6), ("tc", f.tc_on is not None, 0, 7)):
+            A, col = self.ov_aid[key], self.AID_COL[key]
+            state = "on" if any(q[on] for q in smp[-3:]) else ("off" if known else "none")
+            self._ov_lamp(key, state)
+            runs, k, n = [], 0, len(smp)
+            while k < n:
+                if not smp[k][on]:
+                    k += 1
+                    continue
+                a = k
+                while k < n and (smp[k][on] or (k + 1 < n and smp[k + 1][on])):     # a one-sample gap is the same burst
+                    k += 1
+                runs.append((max(0, a - 1), k - 1))
+            while len(A["segs"]) < len(runs):
+                item = cv.create_line(0, 0, 0, 0, fill=col, width=4, capstyle="round", state="hidden")
+                self._ov_hidden.add(item)
+                A["segs"].append(item)
+            for i, item in enumerate(A["segs"]):
+                pts = []
+                if i < len(runs):
+                    a, b = runs[i]
+                    if a == b:
+                        a, b = (a, b + 1) if b + 1 < n else (a - 1, b)
+                    for j in range(a, b + 1):
+                        pts += (xs[j], y1 - smp[j][line] * span)
+                self._ov_line(item, pts)
+
+    def _ov_fit_tip(self, tip):
+        """The tip, cut at the last word that fits above what's drawn under it."""
+        cv, item, words = self.ov_cv, self.ov_tip, tip.split()
+        cv.itemconfigure(item, text=tip)
+
+        def tall():
+            box = cv.bbox(item)
+            return box is not None and box[3] - 84 > 64
+        if not tall():
+            return
+        lo, hi = 1, len(words)
+        while lo < hi:                              # the most words that fit
+            mid = (lo + hi + 1) // 2
+            cv.itemconfigure(item, text=" ".join(words[:mid]) + "…")
+            lo, hi = (lo, mid - 1) if tall() else (mid, hi)
+        cv.itemconfigure(item, text=" ".join(words[:lo]) + "…")
+
     def _ov_set_text(self, delta=None, color=None, tip=None):
         if self.overlay_win is None:
             return
@@ -25404,34 +26435,45 @@ class App:
             if delta is not None:
                 self.ov_cv.itemconfigure(self.ov_delta, text=delta, fill=color or C["fg"])
             if tip is not None:
-                self.ov_cv.itemconfigure(self.ov_tip, text=tip)
+                self._ov_fit_tip(tip)
         except Exception:
             pass
 
     def _ov_tick(self):
         if self.overlay_win is None:
             return
+        moving = bool(self.ov_g or self.ov_steer)
         try:
-            if self.ov_g:
-                c = self.coach
-                st = None
-                if c.last_frame is not None and not c.live():
-                    if not self._ov_idle:
-                        self._ov_idle = True
-                        for key in ("brk", "thr"):
-                            self._ov_gauge(key, {"value": 0.0, "band": None, "verdict": "idle", "flag": None}, False)
-                        self.ov_meter._last_frame = None
-                else:
-                    self._ov_idle = False
-                    st = self.ov_meter.update(c.last_frame, c.ref, c.track_len)
+            c = self.coach
+            f = c.last_frame
+            if f is not None and not c.live():
+                if not self._ov_idle:
+                    self._ov_idle = True
+                    for key in self.ov_g:
+                        self._ov_gauge(key, {"value": 0.0, "band": None, "verdict": "idle", "flag": None}, False)
+                    self.ov_meter._last_frame = None
+                    if self.ov_g:
+                        for key in self.ov_aid:
+                            self._ov_lamp(key, "none")
+                    if self.ov_steer:
+                        self.ov_steer["text"] = ""
+                        self.ov_cv.itemconfigure(self.ov_steer["val"], text="")
+            elif f is not None:
+                self._ov_idle = False
+                own = c.ref_source not in ("library", "starter") and not c.ref_provisional
+                st = self.ov_meter.update(f, c.ref, c.track_len, (c.abs_n, c.tc_n), own) if moving else None
                 if st is not None:
                     flash = int(time.monotonic() * 7) % 2 == 0
-                    for key in ("brk", "thr"):
+                    for key in self.ov_g:
                         self._ov_gauge(key, st[key], flash)
-                    self._ov_trace()
+                    if self.ov_g:
+                        self._ov_trace()
+                        self._ov_aids(f)
+                    if self.ov_steer:
+                        self._ov_steer_trace(f)
         except Exception as e:
             self.log(f"Overlay error: {e}")
-        delay = 100 if (getattr(self, "_ov_idle", False) or not self.ov_g) else 33
+        delay = 100 if (getattr(self, "_ov_idle", False) or not moving) else 33
         self._ov_after = self.root.after(delay, self._ov_tick)
 
     def _ov_gauge(self, key, g, flash):
@@ -25486,7 +26528,7 @@ class App:
         nh = len(h)
         if nh < 2:
             return
-        cv, L = self.ov_cv, self.ov_lines
+        L = self.ov_lines
         x0, y0, x1, y1 = self._ov_trace_box
         key = (nh, x0, x1)
         if getattr(self, "_ov_xs_key", None) != key:
@@ -25498,25 +26540,9 @@ class App:
         smp = list(h)
         has_ref = self.coach.ref is not None
         for idx, name in ((0, "thr"), (1, "brk"), (2, "ref_thr"), (3, "ref_brk")):
-            if idx >= 2 and not has_ref:
-                if L[name] not in self._ov_hidden:
-                    cv.itemconfigure(L[name], state="hidden")
-                    self._ov_hidden.add(L[name])
-                continue
-            pts = []
-            for x, s_ in zip(xs, smp):
-                v = s_[idx]
-                if v is not None:
-                    pts.append(x)
-                    pts.append(y1 - v * span)
-            if len(pts) >= 4:
-                cv.coords(L[name], pts)
-                if L[name] in self._ov_hidden:
-                    cv.itemconfigure(L[name], state="normal")
-                    self._ov_hidden.discard(L[name])
-            elif L[name] not in self._ov_hidden:
-                cv.itemconfigure(L[name], state="hidden")
-                self._ov_hidden.add(L[name])
+            pts = [q for x, s_ in zip(xs, smp) if s_[idx] is not None for q in (x, y1 - s_[idx] * span)] if (
+                idx < 2 or has_ref) else ()
+            self._ov_line(L[name], pts)
 
     def _ov_drag_start(self, e):
         self._ov_drag0 = (e.x_root - self.overlay_win.winfo_x(), e.y_root - self.overlay_win.winfo_y())
@@ -25525,9 +26551,11 @@ class App:
         except Exception:
             hit = False
         self._ov_press = (e.x_root, e.y_root) if hit else None
+        self._ov_moved = False
 
     def _ov_drag(self, e):
         dx, dy = getattr(self, "_ov_drag0", (0, 0))
+        self._ov_moved = True
         self.overlay_win.geometry(f"+{e.x_root - dx}+{e.y_root - dy}")
 
     def _ov_drag_end(self, e):
@@ -25535,6 +26563,8 @@ class App:
         if press is not None and e is not None and abs(e.x_root - press[0]) + abs(e.y_root - press[1]) < 6:
             self.post(setup_toggle=True)       # a tap on SETUP (a drag that starts on it still moves the overlay)
             return
+        if not getattr(self, "_ov_moved", False):
+            return                             # only a click: where it is now can be a nudge from _ov_place
         self.cfg["overlay_pos"] = [self.overlay_win.winfo_x(), self.overlay_win.winfo_y()]
         save_config(self.cfg)
 
@@ -25551,17 +26581,21 @@ class App:
         on = bool(self.cfg.get("overlay_pedals", True))
         m.add_command(label="Show / hide setup sheet", command=lambda: self.post(setup_toggle=True))
         m.add_command(label=("Hide" if on else "Show") + " pedal gauges", command=self._ov_toggle_pedals)
+        m.add_command(label=("Hide" if self.cfg.get("overlay_steer", True) else "Show") + " steering trace",
+                      command=lambda: self._ov_toggle_part("overlay_steer"))
         m.add_command(label="Reset position", command=self._ov_reset_pos)
-        if sys.platform == "win32":
-            m.add_command(label="Lock (clicks go through to the game)", command=self.toggle_overlay_lock)
-        m.add_separator()
-        m.add_command(label="Close overlay", command=self._ov_close)
+        self._ov_menu_common(m)
         m.tk_popup(e.x_root, e.y_root)
 
     def _ov_toggle_pedals(self):
-        self.cfg["overlay_pedals"] = not bool(self.cfg.get("overlay_pedals", True))
+        self._ov_toggle_part("overlay_pedals")
+
+    def _ov_toggle_part(self, key):
+        """Show or hide one part of the main overlay: overlay_pedals or overlay_steer."""
+        self.cfg[key] = not bool(self.cfg.get(key, True))
         save_config(self.cfg)
         self._ov_build()
+        self._ov_place()
         self.ov_meter._last_frame = None
         self.ov_cv.bind("<ButtonPress-1>", self._ov_drag_start)
         self.ov_cv.bind("<B1-Motion>", self._ov_drag)
@@ -25580,6 +26614,10 @@ class App:
         if self.running:
             self.stop_coach()
         self._close_readers()
+        try:
+            save_config(self.cfg)
+        except Exception as e:
+            file_log(f"Couldn't save the settings: {type(e).__name__}: {e}")
         self.root.destroy()
 
     def _close_readers(self):
@@ -25680,8 +26718,12 @@ class App:
                 lbl = _LABEL_BY_PERSONALITY.get(merged["persona"])
                 if lbl:
                     self.vars["coach_personality"].set(lbl)
+            if any(k in merged for k in ("mute", "talk", "tones", "splits", "persona")):
+                save_config_async(self.cfg)         # changed by voice, wheel button or SimHub: it lasts past a restart
             if merged.get("ov_cmd") == "toggle":
-                self.toggle_overlay()
+                self.toggle_overlays()
+            elif merged.get("ov_cmd") in ("radar", "tyres"):
+                self.overlay_switch(merged["ov_cmd"])
             if "bindings" in merged:
                 for a, lbl in self.bind_lbls.items():
                     lbl.configure(text=self.controls.describe(a))
@@ -25910,6 +26952,8 @@ class SimReader(Reader):
                               "distance_m": round(gap_a * 32), "gap_s": gap_a},
                    car_behind={"name": "Lando Norris", "position": 3, "car": "McLaren MCL39",
                                "distance_m": round(gap_b * 32), "gap_s": gap_b})
+        fr.abs_on, fr.tc_on, fr.steer_deg = b > 0.7, 0.3 < th < 0.6, st * 270.0
+        fr.along = [gap_a * 32, -gap_b * 32]             # the demo's two rivals, for the overlay's radar
         return fr
 
 

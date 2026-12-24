@@ -69,23 +69,25 @@ def block():
     floats = lambda t: struct.pack("<64f", *[float(t[i]) for i in range(64)])       # noqa: E731
     text = lambda t: bytes(int(t[i]) for i in range(3072))                          # noqa: E731
     return (struct.pack("<4i", int(m.version), int(m.seq), int(m.count), int(m.focus)) + ints(m.state) + ints(m.place)
-            + ints(m.laps) + floats(m.spline) + floats(m.x) + floats(m.y) + floats(m.z) + text(m.names) + text(m.cars))
+            + ints(m.laps) + floats(m.spline) + floats(m.x) + floats(m.y) + floats(m.z) + text(m.names) + text(m.cars)
+            + struct.pack("<i", int(m.aids)))
 
 
 class Mem:
     def __init__(self, data):
         self.data = data
 
-    def __getitem__(self, key):
-        return self.data[key]
+    def __getitem__(self, key):                          # like SharedMem: past the end reads as zeros
+        got = self.data[key]
+        return got + bytes(key.stop - key.start - len(got)) if isinstance(key, slice) and key.stop else got
 
     def close(self):
         pass
 
 
 data = block()
-check(len(data) == 7952 and struct.unpack_from("<4i", data, 0)[0] == 1 and struct.unpack_from("<4i", data, 0)[1] % 2 == 0,
-      "the helper shares a complete block: 7952 bytes, version 1, an even sequence number")
+check(len(data) == 7956 and struct.unpack_from("<4i", data, 0)[0] == 1 and struct.unpack_from("<4i", data, 0)[1] % 2 == 0,
+      "the helper shares a complete block: 7956 bytes, version 1, an even sequence number")
 
 rd = sc.ACReader.__new__(sc.ACReader)
 rd.ccx, rd._ccx_retry = None, 1e18                       # no CrewChiefEx
@@ -110,6 +112,23 @@ check(f.car_ahead and f.car_ahead["name"] == "Ahead Arno" and f.car_ahead["posit
 check(f.car_behind and f.car_behind["name"] == "Alongside Annie" and abs(f.gap_behind - 0.001 * 140.0) < 0.01,
       f"gap to the car behind: {f.gap_behind and round(f.gap_behind, 2)} s")
 check(f.pos is not None and f.pos[0] == 0.0, "the driver's own position comes from the helper too")
+
+check(f.abs_on is None and f.tc_on is None, "a car that doesn't say whether ABS or TC cut in: unknown")
+check(f.around is not None and len(f.around) == 1, "the radar gets the car alongside")
+for ab, tc in ((True, False), (False, True), (False, False)):
+    G.cars[1].absInAction, G.cars[1].tractionControlInAction = ab, tc
+    G.script.update(0.016)
+    rd.cspc = Mem(block())
+    f = frame()
+    rd._crewchief(f, 140_000, 141_000)
+    check((f.abs_on, f.tc_on) == (ab, tc), f"Custom Shaders Patch says ABS {ab}, TC {tc}")
+G.cars[1].absInAction, G.cars[1].tractionControlInAction = None, None
+G.script.update(0.016)
+rd.cspc = Mem(block()[:7952])                            # the block of a helper from before 1.4
+f = frame()
+rd._crewchief(f, 140_000, 141_000)
+check(f.others is not None and f.abs_on is None and f.tc_on is None, "an older helper's shorter block still gives the cars")
+rd.cspc = Mem(data)
 
 # a long name is cut at 47 bytes without spilling into the next driver's
 rd2 = rd._csp_cars()
