@@ -2,6 +2,36 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.34
+* **iRacing spotter and pit requests:** "Car left", "Car right" and "Clear" now work in iRacing. Ticking a fuel or
+  tyre pressure row on the setup sheet asks iRacing's pit crew for it at your next stop; nothing changes on the car
+  until you pit. A pressure row also orders new tyres, and unticking clears that whole request, including anything
+  you set in iRacing's own pit menu.
+* **AC EVO gaps:** gaps to the cars ahead and behind in a race, so the crew's gap calls work there. Tyre wear and
+  damage are still not available.
+* **Tyre and brake heat by corner:** when a tyre or the brakes run hot lap after lap, the engineer says which
+  corners it comes from and what you are doing there: "Front left is overheating. Most of it comes from turn 3:
+  you're carrying a lot of steering on the throttle there." Brake temperatures are now read in Assetto Corsa, ACC,
+  AC Rally, AC EVO, LMU, rFactor 2, AMS2, RaceRoom, F1 25 and DiRT Rally 2.0. Ask "how are the brakes?".
+* **The race plan follows the race:** under a safety car or full-course yellow the Strategist tells you whether to
+  stop, with what the stop costs when it is known ("a stop now costs about 12 seconds instead of 31"), and waits for
+  the pit lane to open in iRacing, rFactor 2 and LMU. It says the new plan once when fuel use changes it, ties the
+  stop you still owe to rain or damage, and plans on virtual energy when that runs out before fuel. Ask "what's the
+  plan?".
+* **Setup advice from your own laps:** after four clean laps SimCoach reads understeer, oversteer, wheelspin and
+  lock-ups from your driving. A problem at several corners becomes one or two unticked rows on the setup sheet under
+  "From your laps"; a problem at one corner becomes a driving tip instead. It speaks when you stop in the pits in
+  practice or qualifying. Ask "how's the balance?".
+* **You against a friend:** add a friend's exported lap on the References tab, say whose it is, and the Coach Report
+  gets a "You vs" section: both times, both speed traces, and corner by corner where the gap is. Or say "compare me
+  with" and the name. The name stays on your PC.
+* **Rally stages:** from your second run of a stage, split calls against your best run ("Split 3, 4 tenths up"), the
+  section that cost you most at the finish, and warnings learned from your own earlier runs ("Heavy braking in 150",
+  "Care here, you came to a stop last time"). The games send no pace notes, so SimCoach cannot read those out.
+* **Known limits:** none of this release has been run in a real game; it was tested on simulated data. The marks for
+  hot tyres and brakes and for car balance are first settings and may speak too often or too rarely. Rally coaching
+  in AC Rally is unconfirmed. Balance reading is weaker in iRacing and AC EVO, which send no wheel speeds.
+
 ## What's new in 6.33
 * **TC, ABS and rear wing levels:** "Set TC to 4", "Put the ABS on 3" and "Rear wing | 6" now set that level instead
   of being kept as a note; in Assetto Corsa the level goes onto the car. Changes in clicks ("TC up two", "Wing +2")
