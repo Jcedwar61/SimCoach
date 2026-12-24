@@ -112,6 +112,8 @@ DEFAULT_CONFIG = {
     "coach_personality": "mansell",
     "brake_callouts": "focus",
     "split_callouts": False,
+    "stage_splits": True,                 # rally stages: splits against your best run, and the section that cost most
+    "stage_hazards": True,                # rally stages: warnings learned from your earlier runs of the stage
     "auto_start": True,
     "f1_port": 20777,
     "dr2_port": 20779,
@@ -9293,7 +9295,8 @@ class Coach:
                 self.overlay.post(head=head)
         if not self.race_finished:
             if delta is not None and self.prev_i is not None and not f.in_pit and \
-                    (self.cfg.get("split_callouts") or self.cfg.get("talk_level", 1) >= 2):
+                    (self.cfg.get("split_callouts") or self.cfg.get("talk_level", 1) >= 2) and \
+                    not stage_splits_on(self.cfg, f.game):
                 for mark in (BINS // 3, 2 * BINS // 3):
                     if self.prev_i < mark <= i:
                         self.say("Matching your best." if abs(delta) < 0.05 else
@@ -9308,6 +9311,8 @@ class Coach:
                     self.cue_focus(f, i, now)
                     self.exit_feedback(i, now)
                     self.brake_countdown(f, i)
+        if f.game in RALLY_GAMES:
+            stage_coach_step(self, f, i, now)
         self.prev_i = i
         if self.crew is not None:
             self.crew.update(f, now)
@@ -10331,6 +10336,8 @@ class Coach:
                     )
                 elif f is not None and f.wheel_kmh is not None:
                     parts.append("Pedal discipline was clean with zero lock-ups or wheelspin logged.")
+            if rally:
+                parts += stage_debrief_parts(self)
             if f and f.fuel > 0 and not rally:
                 parts.append(f"You boxed with {f.fuel:.1f} {fuel_unit(f.game)} of fuel remaining.")
             path = self.end_session(ai_speak=speak)
@@ -10552,6 +10559,464 @@ CANNED_SALTY = {
               "strategist": ["Pace is damn good, {driver}. Keep stacking them.", "Hell of a rhythm. Keep it rolling."],
               "spotter": ["Bugger all around you, mate. Enjoy the view.", "Nobody about. Just you and the bloody track."]},
 }
+
+
+# --- rally stages: splits against your best run, and hazard calls learned from your earlier runs ----------------
+# The rally sims send no pace notes, so nothing here reads the game's own. Everything comes from the driver's
+# telemetry: the best run's clock (the reference), and where earlier runs of the same stage braked hard from
+# speed, stopped, went off, lost seconds or ended. Those are kept per sim / stage / car next to the reference,
+# in <name>-<code>.stage (not .json: the References tab lists every .json there as a lap).
+STAGE_RUNS_KEPT = 8
+STAGE_MAX_HAZARDS = 6
+STAGE_CHUNKS = 100                      # a run's clock is kept at every 1 % of the stage, to find where time went
+
+
+def stage_sections(track_len):
+    """How many sections a stage is cut into: one about every 1.5 km, four to eight (five when the length is unknown)."""
+    if not track_len:
+        return 5
+    return max(4, min(8, int(round(track_len / 1500.0))))
+
+
+def stage_splits_on(cfg, game):
+    return game in RALLY_GAMES and bool(cfg.get("stage_splits", True))
+
+
+def stage_gap_words(d):
+    """'4 tenths up' (quicker than the best run), '1.2 down', or 'level'."""
+    a = abs(d)
+    if a < 0.05:
+        return "level"
+    n = round(a * 10)
+    amt = f"{a:.1f}" if a >= 0.95 else ("a tenth" if n <= 1 else f"{n} tenths")
+    return f"{amt} {'up' if d < 0 else 'down'}"
+
+
+def stage_notes_path(store, key):
+    import hashlib
+    code = hashlib.sha1("\x00".join(str(x) for x in key).encode("utf-8")).hexdigest()[:8]
+    return os.path.join(store, re.sub(r"[^A-Za-z0-9_.-]+", "_", "__".join(str(x) for x in key)) + f"-{code}.stage")
+
+
+def stage_hazards(runs, track_len=None, limit=STAGE_MAX_HAZARDS):
+    """The few places worth a warning on the next run, from the stored runs (oldest first) of one stage:
+    [(bin, kind, text)], in stage order. kind 'brake': heavy braking from speed at the same place on two or more
+    runs. Otherwise trouble on an earlier run ('off', 'stop', 'loss', 'end'), dropped once the two latest runs
+    through there were clean."""
+    near = max(int(0.015 * BINS), int(60.0 * BINS / track_len) if track_len else 0)
+    apart = max(int(0.02 * BINS), int(200.0 * BINS / track_len) if track_len else 0)
+    first = int(0.015 * BINS)
+    trouble = []
+    for ri, r in enumerate(runs):
+        for b, kind, loss in r.get("inc", ()):
+            if b < first:
+                continue
+            later = [x for x in runs[ri + 1:] if x.get("end", 0) >= b + near]
+            again = [x for x in later if any(abs(e[0] - b) <= near for e in x.get("inc", ()))]
+            if again or len(later) >= 2:
+                continue                # a later run has it too (counted there), or it has been clean twice since
+            n = 1 + sum(1 for x in runs[:ri] if any(abs(e[0] - b) <= near for e in x.get("inc", ())))
+            rank = {"off": 3, "stop": 3, "end": 2, "loss": 1}.get(kind, 0)
+            trouble.append(((0 if later else 100) + 10 * n + 5 * rank + min(float(loss or 0), 9.0), b, kind, loss, not later))
+    events = sorted((e[0], e[1], e[2], ri) for ri, r in enumerate(runs) for e in r.get("brakes", ()) if e[0] >= first)
+    groups = []
+    for e in events:
+        if groups and e[0] - groups[-1][-1][0] <= near:
+            groups[-1].append(e)
+        else:
+            groups.append([e])
+    brakes = []
+    for g in groups:
+        if len({e[3] for e in g}) >= 2:
+            drop = sum(e[2] for e in g) / len(g)
+            brakes.append((drop + 0.3 * sum(e[1] for e in g) / len(g), min(e[0] for e in g)))
+    picked = []
+
+    def take(b, kind, text):
+        if len(picked) < limit and all(abs(b - p[0]) >= apart for p in picked):
+            picked.append((b, kind, text))
+    said = {"off": ("you went off last time", "you've gone off here before"),
+            "stop": ("you came to a stop last time", "you've stopped here before"),
+            "end": ("your last run ended here", "a run ended here before")}
+    for _score, b, kind, loss, last in sorted(trouble, reverse=True)[:3]:
+        if kind == "loss":
+            secs = int(round(loss or 0))
+            words = (f"you lost {secs} seconds last time" if last and secs >= 2 else
+                     "you lost time last time" if last else "you've lost time here before")
+        else:
+            words = said.get(kind, said["stop"])[0 if last else 1]
+        take(b, kind, f"Care here, {words}.")
+    for _score, b in sorted(brakes, reverse=True):
+        take(b, "brake", None)
+    return sorted(picked)
+
+
+class StageCoach:
+    """One per Coach, stepped once a frame on a rally stage (see stage_coach_step)."""
+
+    def __init__(self, coach):
+        self.c = coach
+        self.key = None
+        self._new_stage(None)
+
+    def _new_stage(self, f):
+        self.path = stage_notes_path(self.c.store_dir, self.key) if self.key else None
+        self.runs = self._load() if self.key else []
+        self.hazards = []
+        self.run = None
+        self.laps = f.laps_done if f is not None else None
+        self.last = None                # the last finished run: time, best before it, sections
+        self.finished = 0
+        self._hist_n = len(self.c.history)
+
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                d = json.load(fh)
+            runs = d.get("runs") if isinstance(d, dict) else None
+            good = []
+            for r in runs if isinstance(runs, list) else ():
+                if isinstance(r, dict):
+                    good.append({"d": str(r.get("d", "")), "time": r.get("time") if _sane_num(r.get("time")) else None,
+                                 "end": int(r.get("end", 0)),
+                                 "brakes": [[int(e[0]), float(e[1]), float(e[2])] for e in r.get("brakes", ())],
+                                 "inc": [[int(e[0]), str(e[1]), float(e[2])] for e in r.get("inc", ())]})
+            return good[-STAGE_RUNS_KEPT:]
+        except FileNotFoundError:
+            return []
+        except Exception as e:
+            file_log(f"Stage notes not read ({type(e).__name__}: {e})")
+            return []
+
+    def _save(self):
+        try:
+            os.makedirs(self.c.store_dir, exist_ok=True)
+            write_file_atomic(self.path, json.dumps({"v": 1, "key": list(self.key), "runs": self.runs},
+                                                    separators=(",", ":")))
+        except Exception as e:
+            self.c.log(f"Couldn't save the stage notes: {e}")
+
+    # --- one run -------------------------------------------------------------------------------------------
+    def _best(self, n):
+        """The best run's clock at the split marks and at every 1 % of the stage (None before there is one)."""
+        c = self.c
+        ref = c.ref
+        if ref is None or c.ref_source == "starter" or not c.best_time:
+            return None
+        t = ref.get("t")
+        if not isinstance(t, list) or len(t) != BINS:
+            return None
+        T = float(c.best_time)
+        marks = [0.0] + [t[k * BINS // n] for k in range(1, n)] + [T]
+        chunks = [0.0] + [t[k * BINS // STAGE_CHUNKS] for k in range(1, STAGE_CHUNKS)] + [T]
+        if any(x != x for x in marks) or any(x != x for x in chunks):
+            return None
+        return {"time": T, "marks": marks, "chunks": chunks}
+
+    def _new_run(self, f, i):
+        n = stage_sections(f.track_len or self.c.track_len)
+        self.hazards = stage_hazards(self.runs, f.track_len or self.c.track_len)
+        for d in (100, 150, 200, 250):
+            if any(h[1] == "brake" for h in self.hazards):
+                self.c.voice.prefetch(f"Heavy braking in {d}.")
+        for h in self.hazards:
+            if h[2]:
+                self.c.voice.prefetch(h[2])
+        return {"n": n, "i": i, "t": f.cur_time, "hi": i, "done": False, "best": None,
+                "marks": [0.0] + [None] * n, "chunks": [0.0] + [None] * STAGE_CHUNKS,
+                "pending": None, "called": set(), "bz": None, "fast": None, "brakes": [], "inc": [],
+                "off": False, "off_n": 0, "frames": 0}
+
+    def _advance(self, r, f, i):
+        """Clock at the marks just passed, and what this frame says about braking and trouble. Returns the
+        split marks crossed on this frame."""
+        prev, t0, t1 = r["i"], r["t"], f.cur_time
+        crossed = []
+        if prev < i <= prev + BINS // 10 and t1 >= t0:
+            span = i - prev
+            for arr, parts in ((r["marks"], r["n"]), (r["chunks"], STAGE_CHUNKS)):
+                k = prev * parts // BINS + 1
+                while k < parts and k * BINS // parts <= i:
+                    b = k * BINS // parts
+                    if b > prev and arr[k] is None:
+                        arr[k] = t0 + (t1 - t0) * (b - prev) / span
+                        if arr is r["marks"]:
+                            crossed.append(k)
+                    k += 1
+        r["i"], r["t"] = i, t1
+        if i > r["hi"]:
+            r["hi"] = i
+        r["frames"] += 1
+        bz = r["bz"]
+        if bz is None:
+            if f.brake > 0.15 and f.speed >= 90:
+                r["bz"] = [i, f.speed, f.speed, f.brake, t1]
+        else:
+            if f.speed < bz[2]:
+                bz[2] = f.speed
+            if f.brake > bz[3]:
+                bz[3] = f.brake
+            if f.brake < 0.08 or t1 - bz[4] > 8.0:
+                if bz[3] >= 0.6 and bz[1] - bz[2] >= 40:
+                    r["brakes"].append([bz[0], round(bz[1]), round(bz[1] - bz[2])])
+                r["bz"] = None
+        if f.speed >= 60:
+            r["fast"] = (i, t1)
+        elif f.speed < 8 and r["fast"] is not None and int(0.01 * BINS) < i < int(0.985 * BINS):
+            if t1 - r["fast"][1] < 6.0:
+                r["inc"].append([r["fast"][0], "stop", 0.0])
+            r["fast"] = None
+        if f.off_track:
+            r["off_n"] += 1
+            if not r["off"]:
+                r["off"] = True
+                r["inc"].append([i, "off", 0.0])
+        else:
+            r["off"] = False
+        return crossed
+
+    def _close(self, r, total=None):
+        """Put a run (finished, or given up part-way) into the stage notes."""
+        given_up = total is None
+        if given_up and r["hi"] < int(0.03 * BINS):
+            return                      # restarted off the line: nothing learned
+        near = int(0.02 * BINS)
+        inc = [e for e in r["inc"] if e[1] != "off"]
+        if r["off_n"] <= 0.15 * max(1, r["frames"]):         # 'off' most of the run: the sim's flag means nothing here
+            inc += [e for e in r["inc"] if e[1] == "off"]
+        best = r["best"]
+        if best is not None:
+            ch = list(r["chunks"])
+            if not given_up:
+                ch[STAGE_CHUNKS] = total
+            bc = best["chunks"]
+            loss = [(ch[k + 1] - ch[k]) - (bc[k + 1] - bc[k]) if ch[k] is not None and ch[k + 1] is not None else 0.0
+                    for k in range(STAGE_CHUNKS)]
+            k = 0
+            while k < STAGE_CHUNKS:
+                two = loss[k] + (loss[k + 1] if k + 1 < STAGE_CHUNKS else 0.0)
+                if loss[k] >= 2.0 or two >= 2.5:
+                    b = k * BINS // STAGE_CHUNKS
+                    hit = [e for e in inc if -near <= e[0] - b <= 2 * near]
+                    if hit:
+                        hit[0][2] = round(max(two, loss[k]), 1)
+                    else:
+                        inc.append([b, "loss", round(max(two, loss[k]), 1)])
+                    k += 3
+                else:
+                    k += 1
+        if given_up and r["hi"] < int(0.97 * BINS) and not any(r["hi"] - 2 * near <= e[0] for e in inc):
+            inc.append([max(0, r["hi"] - near // 2), "end", 0.0])
+        kept, last_b = [], {}
+        for e in sorted(inc):
+            if e[0] - last_b.get(e[1], -BINS) >= near:
+                kept.append(e)
+                last_b[e[1]] = e[0]
+        self.runs.append({"d": time.strftime("%Y-%m-%d %H:%M"), "time": round(total, 3) if total else None,
+                          "end": r["hi"] if given_up else BINS - 1, "brakes": r["brakes"], "inc": kept})
+        self.runs = self.runs[-STAGE_RUNS_KEPT:]
+        self._save()
+
+    def _finish(self, r, f, now, heard):
+        c = self.c
+        total = f.last_time if f.last_time > 10 else r["t"]
+        r["done"] = True
+        if total <= 10:
+            return
+        before = len(stage_hazards(self.runs, f.track_len or c.track_len))
+        self._close(r, total)
+        self.finished += 1
+        best, n = r["best"], r["n"]
+        mk = r["marks"][:n] + [total]
+        rows = []
+        for k in range(n):
+            t = mk[k + 1] - mk[k] if mk[k] is not None and mk[k + 1] is not None else None
+            bt = best["marks"][k + 1] - best["marks"][k] if best is not None else None
+            rows.append((t, bt, t - bt if t is not None and bt is not None else None))
+        self.last = {"time": total, "best": best["time"] if best else None, "sections": rows, "run": self.finished,
+                     "len": f.track_len or c.track_len}
+        if not stage_splits_on(c.cfg, f.game):
+            return
+        parts = []
+        if not heard:
+            parts.append(f"Stage time {fmt_time(total)}" + (f", {stage_gap_words(total - best['time'])}"
+                                                           + ("" if abs(total - best["time"]) < 0.05 else " on your best")
+                                                           if best else "") + ".")
+        line = self.section_line()
+        if line:
+            parts.append(line)
+        elif best is None:
+            parts.append("Stage splits start on your next run.")
+        after = len(stage_hazards(self.runs, f.track_len or c.track_len))
+        if after > before and c.cfg.get("stage_hazards", True):
+            parts.append(f"{after} hazard {'call' if after == 1 else 'calls'} ready for the next run.")
+        if parts:
+            c.say(" ".join(parts), now, force=True)
+
+    def section_line(self):
+        """The one section of the last run that cost the most (or, on a quicker run, gained the most)."""
+        d = self.last
+        if not d or d["best"] is None:
+            return None
+        gaps = [(g, k + 1) for k, (_t, _bt, g) in enumerate(d["sections"]) if g is not None]
+        if not gaps:
+            return None
+        if d["time"] < d["best"]:
+            g, k = min(gaps)
+            return f"Biggest gain, section {k}, {tenths(g)}." if g <= -0.05 else None
+        g, k = max(gaps)
+        return f"Section {k} cost you most, {tenths(g)}." if g >= 0.05 else None
+
+    # --- every frame ---------------------------------------------------------------------------------------
+    def step(self, f, i, now):
+        c = self.c
+        if c.key != self.key:
+            if self.key is not None and self.run is not None and not self.run["done"]:
+                self._close(self.run)   # left for another stage part-way: still worth remembering
+            self.key = c.key
+            self._new_stage(f)
+        r = self.run
+        heard = False
+        if len(c.history) > self._hist_n:
+            h = c.history[-1]
+            heard = not (h.get("partial") or h.get("pit") or h.get("invalid"))
+        self._hist_n = len(c.history)
+        back = r is not None and (f.cur_time < r["t"] - 1.0 or i < r["i"] - BINS // 5)
+        if self.laps is None:
+            self.laps = f.laps_done
+        if f.laps_done > self.laps:
+            if r is not None and not r["done"]:
+                if not back and not f.restart:
+                    self._advance(r, f, i)
+                self._finish(r, f, now, heard)
+        elif f.laps_done < self.laps:
+            back = True
+        self.laps = f.laps_done
+        if r is None or back or f.restart:
+            if r is not None and not r["done"]:
+                self._close(r)
+            r = self.run = self._new_run(f, i)
+        if r["done"]:
+            return
+        if r["best"] is None:
+            r["best"] = self._best(r["n"])
+        crossed = self._advance(r, f, i)
+        if f.in_pit:
+            return
+        cfg = c.cfg
+        to_hazard = None
+        if self.hazards and cfg.get("stage_hazards", True) and f.speed > 30:
+            to_hazard = self._call_hazards(r, f, i, now)
+        if stage_splits_on(cfg, f.game):
+            best = r["best"]
+            for k in crossed:
+                if best is not None and f.cur_time > 1:
+                    r["pending"] = (f"Split {k}, {stage_gap_words(r['marks'][k] - best['marks'][k])}.", now)
+            p = r["pending"]
+            if p is not None:
+                # not while the driver has their hands full (waits up to 4 s), and never over a hazard call
+                age = now - p[1]
+                busy = (f.brake > 0.5 or abs(f.steer) > 0.35) and age < 4.0
+                if age > 10.0:
+                    r["pending"] = None             # too old to mean anything
+                elif not busy and (to_hazard is None or to_hazard > 10.0) and c.say(p[0], now):
+                    r["pending"] = None
+
+    def _call_hazards(self, r, f, i, now):
+        """Say the warning for a hazard coming up. Returns the seconds to the next one not yet called (or None)."""
+        c = self.c
+        L = f.track_len or c.track_len
+        v = f.speed / 3.6
+        called = r["called"]
+        for hz in self.hazards:
+            b, kind, text = hz
+            if b in called:
+                continue
+            if b <= i:
+                called.add(b)
+                continue
+            lead = 4.5 if kind == "brake" else 5.0
+            if L:
+                dist = (b - i) * L / BINS
+                secs = dist / v
+            else:                               # no stage length: time it from the best run's clock
+                best = r["best"]
+                if best is None:
+                    continue
+                t = c.ref["t"] if c.ref is not None else None
+                if not t or len(t) != BINS:
+                    continue
+                dist, secs = None, t[b] - t[i]
+            if secs > lead + 1.0:
+                return secs                     # hazards are in stage order: the rest are further away
+            if kind == "brake":
+                lat = c.voice.latency("Heavy braking in 150.")
+                if dist is None:
+                    text = "Heavy braking ahead."
+                else:
+                    text = f"Heavy braking in {max(50, int(round((dist - v * (lat + 0.4)) / 50.0)) * 50)}."
+            else:
+                lat = c.voice.latency(text)
+            if secs < 1.5 + lat:
+                called.add(b)                   # too late to be any use
+            elif secs <= lead + lat and c.say(text, now, kind="cue"):
+                called.add(b)
+            else:
+                return secs
+        return None
+
+
+def stage_coach_step(coach, f, i, now):
+    """Coach hook, once a frame on a rally stage."""
+    try:
+        sc_ = getattr(coach, "_stage", None)
+        if sc_ is None:
+            sc_ = coach._stage = StageCoach(coach)
+        sc_.step(f, i, now)
+    except Exception as e:
+        if getattr(coach, "_stage_err", None) != str(e):
+            coach._stage_err = str(e)
+            file_log("Stage coaching: " + traceback.format_exc())
+
+
+def stage_debrief_parts(coach):
+    """Sentences for the spoken stage debrief: the last run's sections against the best run before it."""
+    s = getattr(coach, "_stage", None)
+    d = s.last if s is not None and s.key == coach.key else None
+    if not d or d["best"] is None:
+        return []
+    gaps = [(g, k + 1) for k, (_t, _bt, g) in enumerate(d["sections"]) if g is not None]
+    if not gaps:
+        return []
+    out = []
+    (lo, k_lo), (hi, k_hi) = min(gaps), max(gaps)
+    if hi >= 0.05:
+        out.append(f"On your last run, section {k_hi} of {len(d['sections'])} cost you most, {tenths(hi)} against your best run.")
+    if lo <= -0.05:
+        out.append(f"Section {k_lo} was your strongest, {tenths(lo)} quicker.")
+    n = len(stage_hazards(s.runs, d.get("len"))) if coach.cfg.get("stage_hazards", True) else 0
+    if n:
+        out.append(f"I have {n} hazard {'call' if n == 1 else 'calls'} for your next run here.")
+    return out
+
+
+def stage_sections_html(coach):
+    """Coach Report, rally stages: the last finished run section by section."""
+    import html
+    s = getattr(coach, "_stage", None)
+    d = s.last if s is not None and s.key == coach.key else None
+    if not d:
+        return ""
+    n, L = len(d["sections"]), d.get("len")
+    rows = []
+    for k, (t, _bt, g) in enumerate(d["sections"]):
+        where = f" <span style=\"color:var(--mut)\">{k * L / n / 1000:.1f}–{(k + 1) * L / n / 1000:.1f} km</span>" if L else ""
+        rows.append(f"<tr><td>Section {k + 1}{where}</td><td>{'—' if t is None else fmt_time(t).replace(' ', ':')}</td>"
+                    f"<td>{'—' if g is None else f'{g:+.2f}'}</td></tr>")
+    gap = "" if d["best"] is None else f", {d['time'] - d['best']:+.2f} against your best before it"
+    note = html.escape(f"Run {d['run']}: {fmt_time(d['time']).replace(' ', ':')}{gap}.")
+    return (f"<h2>Stage sections</h2><p class=\"sub\">{note}</p><div class=\"wrap\"><table><tr><th>Section</th><th>Time</th>"
+            f"<th>Gap to best</th></tr>{''.join(rows)}</table></div>")
 
 
 _RE_NAME_SPLIT = re.compile(r"[_\s]+")
@@ -12935,6 +13400,7 @@ def write_report(coach, sessions, existing_path=None):
                    f"<td>{x['laps']}</td><td>{_pct(x.get('pace_pct'), '{:.1f}%')}</td>"
                    f"<td>{_pct(x.get('consistency'), '±{:.2f}s')}</td></tr>" for x in sessions[-10:])
     svg = _svg_trace(coach.ref, coach.last_filled, coach.corners)
+    stage_html = stage_sections_html(coach) if game in RALLY_GAMES else ""
     crew = getattr(coach, "crew", None)
     try:
         measured_fpl = crew.fuel_per_lap() if crew is not None else None
@@ -12999,7 +13465,7 @@ svg{{width:100%;height:auto;border:1px solid var(--line);border-radius:10px}} .b
 {goals_html}<p><strong>Next focus:</strong> {focus}.</p>{heat_html}{_AI_MARK[0]}{analysis_html(getattr(coach, "ai_analysis", None))}{_AI_MARK[1]}{setup_sheet_html(sheet_with_measured_fuel(getattr(coach, "last_setup_sheet", None), measured_fpl, game))}{f'<p><strong>Pre-race setup (Strategist &amp; Coach):</strong> {html.escape(coach.last_setup_briefing["strategist"].replace("k p h", "km/h"))} {html.escape(coach.last_setup_briefing["coach"].replace("k p h", "km/h"))}</p>' if getattr(coach, "last_setup_briefing", None) else ''}
 {drills_html}<h2>Speed trace</h2><div class="legend"><span><i style="background:var(--acc)"></i>Best lap</span><span><i style="background:var(--acc2)"></i>Last lap</span></div>{svg}
 <h2>Turn by turn</h2><div class="wrap"><table><tr><th>Corner</th><th>Avg loss vs your best</th><th>Variation</th><th>Best min speed (km/h)</th><th>Lock-ups</th><th>Wheelspin</th><th>Most common issue</th></tr>{trows}</table></div>
-<h2>Laps</h2><div class="wrap"><table><tr><th>Lap</th><th>Time</th><th>Gap to best</th></tr>{lrows}</table></div>
+{stage_html}<h2>Laps</h2><div class="wrap"><table><tr><th>Lap</th><th>Time</th><th>Gap to best</th></tr>{lrows}</table></div>
 <h2>Progress</h2><div class="wrap"><table><tr><th>Session</th><th>Best</th><th>Laps</th><th>Pace vs target</th><th>Consistency</th></tr>{prog}</table></div>
 </main></body></html>"""
     try:
@@ -19883,6 +20349,16 @@ class App:
                              variable=self.vars["split_callouts"])
         w_.pack(anchor="w", pady=2)
         self._adv(w_)
+        self.vars["stage_splits"] = tk.BooleanVar(value=bool(self.cfg.get("stage_splits", True)))
+        w_ = ttk.Checkbutton(c, text="Rally stages: split times against your best run",
+                             variable=self.vars["stage_splits"])
+        w_.pack(anchor="w", pady=2)
+        self._adv(w_)
+        self.vars["stage_hazards"] = tk.BooleanVar(value=bool(self.cfg.get("stage_hazards", True)))
+        w_ = ttk.Checkbutton(c, text="Rally stages: warn before heavy braking and places that caught you out before",
+                             variable=self.vars["stage_hazards"])
+        w_.pack(anchor="w", pady=2)
+        self._adv(w_)
         self.vars["auto_start"] = tk.BooleanVar(value=bool(self.cfg.get("auto_start")))
         ttk.Checkbutton(c, text="Start coaching automatically when SimCoach opens",
                         variable=self.vars["auto_start"]).pack(anchor="w", pady=2)
@@ -21410,6 +21886,8 @@ class App:
         self.cfg["coach_personality"] = _PERSONALITY_BY_LABEL.get(v["coach_personality"].get(), DEFAULT_CONFIG["coach_personality"])
         self.cfg["brake_callouts"] = v["brake_callouts"].get()
         self.cfg["split_callouts"] = bool(v["split_callouts"].get())
+        self.cfg["stage_splits"] = bool(v["stage_splits"].get())
+        self.cfg["stage_hazards"] = bool(v["stage_hazards"].get())
         self.cfg["auto_start"] = bool(v["auto_start"].get())
         self.cfg["starter_laps"] = bool(v["starter_laps"].get())
         self.cfg["shared_refs"] = bool(v["shared_refs"].get())
