@@ -43,6 +43,11 @@ through every tab.
 | ![Phone screen with live delta, lap, fuel and focus](docs/media/phone-screen.png) | ![Session report](docs/media/reports.png) |
 | **Phone screen**: live delta, lap, fuel and focus on a phone or tablet on the same Wi-Fi. | **Reports**: a written report for each session. |
 
+![In-game overlay: delta, coach's tip, pedal trace with ABS in amber and traction control in violet, steering, pedal gauges, radar and tyre grid](docs/media/overlay.png)
+
+**In-game overlay** (simulated data): delta and the coach's tip, the pedal trace with ABS (amber) and traction control
+(violet), steering, pedal gauges, radar and tyres.
+
 ## SimHub dashboard
 
 ![SimCoach's SimHub dashboard: live delta, the coach's last call, focus corners, lap times, gaps and fuel](simhub/screenshots/coach.jpg)
@@ -125,7 +130,9 @@ with SimHub. iRacing has no tyre calls, and the rally games have no spotter (see
 - **Real drivers' laps:** what real racing drivers have done at the same circuit, past and present: lap times by
   class from WEC, IMSA and Le Mans Series timing, Formula 1 pole laps since 1994, and real Formula 1 corner speeds.
 - **Overlay and phone screen:** a click-through overlay with your delta and live pedals: brake and throttle gauges
-  with target bands, and a scrolling trace of both over your best lap (dashed). SimCoach's built-in overlay solves
+  with target bands, and a scrolling trace of both over your best lap (dashed). The trace marks where ABS and
+  traction control cut in, and under it runs your steering. Beside it are a proximity radar and a live tyre
+  temperature and pressure grid. Each part can be switched off. SimCoach's built-in overlay solves
   your live pedal telemetry needs, so you do not need a separate input trace app just to see your braking and
   throttle curves. There's also a live page for a phone or tablet on the same Wi-Fi.
 - **SimHub dashboard:** the coaching on any SimHub screen, installed with one click; see
@@ -140,6 +147,40 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in the next release
+
+Not in the download yet.
+
+- **ABS and traction control on the pedal trace:** where ABS cuts in, the brake line turns amber; where traction
+  control cuts in, the throttle line turns violet. ABS and TC lamps above the trace light up at the same moment.
+- **Steering trace:** the last few seconds of your steering, with the wheel's angle, over your best lap's (dashed)
+  when that lap is your own.
+- **Proximity radar:** the cars within 20 metres, seen from above with your car pointing up. A car alongside turns
+  red and lights up that side.
+- **Tyre grid:** each tyre's temperature and pressure, live. Blue is cold, green is in the window, red is too hot,
+  and where the sim shares them you see the left, middle and right of the tread. The colours use RaceRoom's own
+  cold and hot marks there, and 60 and 105 °C in every other sim.
+- **Switch any part off** in the overlay's right-click menu. If you had hidden the pedal gauges, the new parts start
+  hidden too.
+- **Only what your sim shares:** the overlay says so when a sim doesn't share something.
+
+| Sim | ABS | Traction control | Steering | Radar | Tyres |
+|---|---|---|---|---|---|
+| Assetto Corsa | With Custom Shaders Patch | With Custom Shaders Patch | % | With Custom Shaders Patch or CrewChiefEx | Yes, with tread |
+| ACC | Yes | Yes | % | Yes | Yes |
+| AC EVO | Yes | Yes | Degrees | Yes | Yes |
+| Le Mans Ultimate | Yes | Yes | Degrees | Yes | Yes, with tread |
+| rFactor 2 | No | No | Degrees | Yes | Yes, with tread |
+| RaceRoom | Yes | Yes | Degrees | Yes | Yes, with tread |
+| Automobilista 2 | Yes | No | % | Yes | Yes |
+| iRacing | Yes | No | Degrees | Part: cars alongside on their side, others as a bar ahead or behind | No |
+| F1 25 | No | No | % | Yes | Yes |
+| AC Rally | No | No | % | Rally stage | Yes |
+| EA WRC, DiRT Rally 2.0 | No | No | % | Rally stage | No |
+
+"No" means SimCoach has no confirmed source for it in that sim. All of this has been tested with simulated data,
+not yet in the games themselves.
 
 ### What's new in 6.36
 

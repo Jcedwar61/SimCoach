@@ -69,6 +69,16 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Overlay: ABS and traction control, steering, radar, tyres (next release):
+    * ABS and traction control on the pedal trace: ACC, AC EVO, Le Mans Ultimate, RaceRoom, and Assetto
+      Corsa with Custom Shaders Patch. ABS only: iRacing and Automobilista 2.
+    * Steering trace: every sim. In degrees in AC EVO, Le Mans Ultimate, rFactor 2, RaceRoom and iRacing, as a
+      percentage in the others.
+    * Radar: every circuit sim. Assetto Corsa needs Custom Shaders Patch or CrewChiefEx.
+    * Tyre temperature and pressure grid: every sim except iRacing, EA WRC and DiRT Rally 2.0. The left,
+      middle and right of the tread in Assetto Corsa, Le Mans Ultimate, rFactor 2 and RaceRoom.
+    * The overlay says so when a sim doesn't share something. All of this has been tested with simulated data,
+      not yet in the games themselves.
   - Real racing drivers' laps, expert reference laps (6.36):
     * Expert reference laps: six laps recorded in Assetto Corsa by quick human drivers are now in
       the library: the BMW Z4 GT3 and the Dallara F317 at Barcelona, the Red Bull Ring and Monza.
@@ -446,13 +456,22 @@ Race crew (Engineer, Strategist & Spotter)
 In-game overlay (Overlay button, top right)
 -------------------------------------------
   - Borderless, always-on-top panel. Drag it anywhere (position is saved). Right-click to show/hide pedal
-    gauges, reset position, lock it, or close it.
+    gauges, the steering trace, the radar and the tyre grid, reset position, lock it, or close it.
   - Lock overlay (the "Lock overlay" button on the main window, or "Lock (clicks go through to the game)"
     in the right-click menu; Windows only): makes the overlay click-through so mouse clicks pass straight
     to the sim and it never steals focus.
   - Displays live delta to your best lap, the latest coach/crew message, live BRAKE and THROTTLE pressure
     gauges with target bands from your reference lap (TOO MUCH / ENOUGH / TOO LITTLE, plus LOCK-UP and
     WHEELSPIN flash alerts), and a scrolling pedal trace of about four seconds against your best lap.
+  - ABS and traction control: the brake line turns amber where ABS cuts in, the throttle line turns violet
+    where traction control does, and the ABS / TC lamps light up. A dimmed lamp: this sim doesn't say.
+  - Steering trace: the wheel's angle over the last few seconds, over your best lap's (dashed) when that lap is
+    your own.
+  - Radar: the cars within 20 metres, seen from above with your car pointing up. A car alongside turns red and
+    lights up that side. In iRacing, which shares no positions, a car that isn't alongside is a bar ahead or
+    behind. If left and right are swapped, the spotter's swap setting turns the radar too.
+  - Tyre grid: each tyre's temperature (°C) and pressure (psi): blue cold, green in the window, red too hot.
+  - Hide or show each part from the right-click menu.
   - SimCoach's built-in overlay solves your live pedal telemetry needs, so you do not need a separate input
     trace app just to see your braking and throttle curves.
 

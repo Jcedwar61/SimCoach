@@ -239,6 +239,64 @@ def run():
         app._ov_menu(types.SimpleNamespace(x_root=0, y_root=0))
         app.tk.Menu = real
         check("Show / hide setup sheet" in labels, "overlay menu has the setup sheet item")
+        check({"Hide steering trace", "Hide radar", "Hide tyre grid"} <= set(labels), "and one for each new part")
+        # overlay: steering, radar, tyre grid, ABS / TC marks, and switching each part
+        check(app.ov_steer and app.ov_rad and app.ov_ty and app.ov_g, "the overlay opens with every part")
+        co = app.coach
+
+        def show(n, game="ACC", **k):
+            for i in range(n):
+                f = sc.Frame(game, "t", "c", 0, 0.5, 100.0, 0.5, 0.8, -0.3, 3, 5000.0, 10.0, 0.0, False, False)
+                for name, v in k.items():
+                    setattr(f, name, v)
+                f.pos = (0.0, 0.0, 2.0 * i)
+                if f.around is not None:
+                    f.around = [(x, 0.0, z + 2.0 * i) for x, z in f.around]
+                co.last_frame, co.frame_mono = f, time.monotonic()
+                pump(0.05)
+
+        def shown(item):
+            return cv.itemcget(item, "state") != "hidden"
+        errs = []
+        real_log, app.log = app.log, lambda m: (errs.append(m) if "Overlay error" in str(m) else None, real_log(m))
+        show(12, around=[(3.0, 0.0), (0.0, 12.0)], abs_on=True, tc_on=False, steer_deg=-81.0,
+             tyre_temps=[90, 80, 40, 120], tyre_press=[27.0, 27.1, 26.0, 28.0])
+        cv = app.ov_cv
+        check(shown(app.ov_rad["glow"]["right"]) and not shown(app.ov_rad["glow"]["left"])
+              and sum(shown(i) for i in app.ov_rad["cars"]) == 2, "radar: two cars, one on the right")
+        check(any(shown(i) for i in app.ov_aid["abs"]["segs"]) and not any(shown(i) for i in app.ov_aid["tc"]["segs"])
+              and app.ov_aid["abs"]["state"] == "on" and app.ov_aid["tc"]["state"] == "off", "ABS drawn on the brake line, TC off")
+        check(cv.itemcget(app.ov_steer["val"], "text") == "81°  L" and shown(app.ov_steer["line"]), "steering trace with degrees")
+        T = [(cv.itemcget(q["temp"], "text"), cv.itemcget(q["psi"], "text")) for q in app.ov_ty["cells"]]
+        check(T == [("90°", "27.0"), ("80°", "27.1"), ("40°", "26.0"), ("120°", "28.0")], f"tyre grid ({T})")
+        time.sleep(0.3)
+        show(8, "EA WRC")
+        check(app.ov_aid["abs"]["state"] == "none", "ABS unknown for this sim")
+        check("doesn't share" in cv.itemcget(app.ov_ty["msg"], "text") and "EA WRC" in cv.itemcget(app.ov_ty["msg"], "text")
+              and "rally" in cv.itemcget(app.ov_rad["msg"], "text").lower(), "says what this sim doesn't share")
+        for key in ("overlay_steer", "overlay_radar", "overlay_tyres", "overlay_pedals"):
+            app._ov_toggle_part(key)
+            show(3)
+        check(not (app.ov_steer or app.ov_rad or app.ov_ty or app.ov_g) and app.overlay_win.winfo_width() == 380,
+              f"every part can be hidden: back to the small delta box ({app.overlay_win.winfo_width()})")
+        for key in ("overlay_pedals", "overlay_tyres", "overlay_radar", "overlay_steer"):
+            app._ov_toggle_part(key)
+            show(3, around=[], tyre_temps=[90, 80, 40, 120])
+        app.cfg["overlay_pos"] = [1150, 700]
+        app._ov_place()
+        pump(0.2)
+        o_ = app.overlay_win
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        check(o_.winfo_x() + o_.winfo_width() <= sw and o_.winfo_y() + o_.winfo_height() <= sh
+              and app.cfg["overlay_pos"] == [1150, 700], "parked by the screen's edge, all of it still shows")
+        check(sc.App._ov_fit(-500, 900, 776, 326, (-1920, 0, 0, 1080)) == (-776, 754)
+              and sc.App._ov_fit(100, 50, 776, 326, (0, 0, 1920, 1080)) == (100, 50), "on its own monitor; untouched when it fits")
+        app.cfg["overlay_pos"] = [40, 40]
+        app._ov_place()
+        co.frame_mono = -1e9
+        pump(0.4)
+        check(app._ov_idle and not errs, f"no sim: idle, and no overlay errors ({errs[:2]})")
+        app.log = real_log
         # phone page
         url = "http://127.0.0.1:8799/" + app.screen.url().split(":8799/", 1)[1]
         check(b"<title>SimCoach live</title>" in opener.open(url, timeout=5).read(), "phone page served at the secret address")
