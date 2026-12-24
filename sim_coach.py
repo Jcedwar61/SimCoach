@@ -42,6 +42,7 @@ import time
 import traceback
 from bisect import bisect_left
 from collections import OrderedDict, deque
+import dataclasses
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -70,7 +71,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.33"
+APP_VERSION = "6.34"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -102,6 +103,8 @@ DEFAULT_CONFIG = {
     "anthropic_model": "claude-opus-5-5",
     "ai_tasks": {},
     "pit_loss": {},                       # measured time a pit stop costs, per "sim|track" (seconds)
+    "pit_loss_caution": {},               # the same for a stop made under safety car / full-course yellow
+    "pit_lane_frac": {},                  # share of the lap the pit lane bypasses, per "sim|track" (from timed stops)
     "ai_reports": True,
     "ai_commands": True,
     "talk_level": 1,
@@ -111,6 +114,8 @@ DEFAULT_CONFIG = {
     "coach_personality": "mansell",
     "brake_callouts": "focus",
     "split_callouts": False,
+    "stage_splits": True,                 # rally stages: splits against your best run, and the section that cost most
+    "stage_hazards": True,                # rally stages: warnings learned from your earlier runs of the stage
     "auto_start": True,
     "f1_port": 20777,
     "dr2_port": 20779,
@@ -574,6 +579,10 @@ def load_config():
     pl = cfg.get("pit_loss") if isinstance(cfg.get("pit_loss"), dict) else {}
     cfg["pit_loss"] = {str(k): float(v) for k, v in pl.items()
                        if isinstance(v, (int, float)) and not isinstance(v, bool) and 5.0 < v < 180.0}
+    for name, lo, hi in (("pit_loss_caution", -60.0, 180.0), ("pit_lane_frac", 0.0, 0.6)):
+        pl = cfg.get(name) if isinstance(cfg.get(name), dict) else {}
+        cfg[name] = {str(k): float(v) for k, v in pl.items()
+                     if isinstance(v, (int, float)) and not isinstance(v, bool) and lo < v < hi}
     try:
         ver = int(cfg.get("config_version", 1))
     except (TypeError, ValueError, OverflowError):
@@ -710,6 +719,11 @@ class Frame:
     track_limits: Optional[int] = None
     penalty_s: Optional[int] = None        # time penalties still to be added or served, seconds
     penalty_stops: Optional[tuple] = None  # (drive-throughs, stop-go penalties) still to serve
+    side_cars: Optional[tuple] = None      # (car on the left, car on the right) when the sim itself says who is alongside
+    pit_press_kpa: Optional[list] = None   # cold pressures set for the next pit stop, kPa (LF RF LR RR)
+    pit_open: Optional[bool] = None        # is the pit lane open to this car? None: the sim doesn't say
+    brake_temps: Optional[list] = None     # brake disc temperatures, °C (LF RF LR RR)
+    brake_hot: Optional[list] = None       # the sim's own "too hot" mark for each brake, °C, when it gives one
 
 
 class Reader:
@@ -772,6 +786,19 @@ _U_3d = struct.Struct("<3d").unpack_from
 _U_3h = struct.Struct("<3h").unpack_from
 _U_II = struct.Struct("<II").unpack_from
 _U_Hfff = struct.Struct("<Hfff").unpack_from
+_U_4H = struct.Struct("<4H").unpack_from
+
+
+def _brake_c(vals, kelvin=False):
+    """Four brake temperatures as a sim gives them (front left, front right, rear left, rear right) in °C, or None
+    when the sim has not filled them in (zeros, -1 for "not available") or they are not temperatures at all."""
+    try:
+        out = [float(v) - 273.15 if kelvin else float(v) for v in vals]
+    except (TypeError, ValueError):
+        return None
+    if len(out) != 4 or not all(math.isfinite(v) and -60.0 < v < 2000.0 for v in out) or not any(v > 1.0 for v in out):
+        return None
+    return out
 _U_F1_HDR = struct.Struct("<HBBBBB").unpack_from
 _ZERO8 = bytes(8)
 _U_DR2 = struct.Struct("<66f").unpack_from
@@ -902,6 +929,12 @@ class ACReader(Reader):
                    in_pit, tyres_out > 2, fuel, spline if 500 < spline < 40000 else None,
                    temps if any(t > 1 for t in temps) else None, float(max_rpm),
                    wheel_kmh, press if any(x > 5 for x in press) else None)
+        # SPageFilePhysics.brakeTemp[4] at 348, °C. AC Rally writes this page's temperatures in kelvin (its tyre
+        # cores read about 315), so there the brakes are converted too, and only while the tyres show kelvin.
+        if game != "AC Rally":
+            fr.brake_temps = _brake_c(_U_4f(p, 348))
+        elif any(t > 200 for t in _U_4f(p, 152)):
+            fr.brake_temps = _brake_c(_U_4f(p, 348), kelvin=True)
         if game != "AC Rally":
             fr.session = {0: "practice", 1: "qualifying", 2: "race", 3: "practice", 4: "practice", 7: "practice",
                           8: "qualifying"}.get(_i(g, 8))
@@ -2196,6 +2229,7 @@ class ACEvoReader(Reader):
         self._left_ms = None                    # the clock at the last look
         self._zero_lap = None                   # the lap the clock ran out on (timed race)
         self._chk_lap, self._laps_seen, self._laps_changed = None, None, -99.0
+        self._gaps = None                       # the cars' trails, for the gaps (_EvoGaps)
 
     def close(self):
         if self.m:
@@ -2242,6 +2276,8 @@ class ACEvoReader(Reader):
                      bool(g[3120]), False, _f(p, 12), tl if 500 < tl < 40000 else None,
                      temps if any(t > 1 for t in temps) else None, 0.0, None,
                      press if any(x > 5 for x in press) else None, lap_invalid=not bool(g[3121]))
+        if not any(t > 200 for t in _U_4f(p, 152)):     # brakeTemp[4] at 348, °C, as in Assetto Corsa's page
+            fr.brake_temps = _brake_c(_U_4f(p, 348))
         self._race_state(fr, g, st)
         return fr
 
@@ -2346,6 +2382,257 @@ class ACEvoReader(Reader):
             if (ox or oy or oz) and abs(ox - mx) <= 10.0 and abs(oz - mz) <= 10.0:
                 others.append((ox, oy, oz))
         fr.others = others
+        self._evo_gaps(fr, g, n, mine)
+
+    def _evo_gaps(self, fr, g, n, mine):
+        """Gaps to the cars ahead and behind in the race. The game shares no gap, lap count or place for the other
+        cars, only where each one is, so the gaps are timed from that (see _EvoGaps)."""
+        length = fr.track_len
+        if fr.session != "race" or not length:
+            self._gaps = None
+            return
+        now, cars = self._clock(), {}
+        for k in range(n):
+            if k == mine:
+                continue
+            cid = _U_2Q(g, 3940 + 16 * k)
+            ox, oy, oz = _U_3f(g, 3124 + 12 * k)
+            if cid != (0, 0) and (ox or oy or oz) and math.isfinite(ox) and math.isfinite(oz):
+                cars[cid] = (ox, oz)
+        tk = self._gaps
+        for _ in range(2):
+            if tk is None or tk.length != length or now - tk.t > 3.0 or now < tk.t:
+                tk = self._gaps = _EvoGaps(length, fr.laps_done == 0)
+            if tk.update(now, fr.pos[0], fr.pos[2], cars, fr):
+                break
+            tk = None                               # the driver's own car jumped (back to the pits, a restart)
+        tk.fill(fr)
+
+
+class _EvoGaps:
+    """Time gaps for AC EVO, which shares every car's world position and nothing else about the other cars.
+
+    Each car leaves a trail of (metres driven, when, x, z). When the driver reaches a spot another car has been, the
+    time since that car was there is the gap to it, and the metres it has driven since are how far ahead it is; the
+    driver's own trail gives the same for the cars behind. Between such fixes the distance is carried on from how
+    far each car moves, and a new fix only corrects it within the lap, so a car that laps the driver (or is lapped)
+    stays a lap away and is never taken for the next car in the order.
+
+    Followed from the first lap of a race the order is exact. Picked up later, every car is taken to be within half
+    a lap of the driver, and nothing is said until that agrees with the driver's place for three seconds. Cars
+    standing still (the grid, a pit box, a retirement) are not counted as the car ahead or behind."""
+    LAT2, WIN = 20.0 * 20.0, 80.0
+
+    def __init__(self, length, fresh):
+        self.length, self.ok, self.t, self.p = float(length), bool(fresh), -1e9, None
+        self.me, self.cars, self.tick, self.slot, self.streak = [], {}, 0, 0, 0
+        self.sm, self.out = {}, ((None, None), (None, None))
+
+    @staticmethod
+    def _add(tr, now, x, z, dt):
+        if not tr:
+            tr.append((0.0, now, x, z))
+            return
+        s, t, lx, lz = tr[-1]
+        d = math.hypot(x - lx, z - lz)
+        if d >= 1.0:
+            if now - t > 1.0:
+                tr[-1] = (s, now - dt, lx, lz)      # it stood here until just now
+            tr.append((s + d, now, x, z))
+
+    @staticmethod
+    def _heading(tr):
+        if len(tr) < 2:
+            return None
+        a, b = tr[-2], tr[-1]
+        d = b[0] - a[0]
+        return (b[2] - a[2]) / d, (b[3] - a[3]) / d
+
+    def _locate(self, tr, px, pz, h, lo, hi):
+        """Where along a trail the point (px, pz) is, heading h: (metres driven, when) there, or None when the trail
+        doesn't pass within 20 m going the same way, or the point is past the trail's end or short of its start."""
+        n = len(tr)
+        if n < 2 or h is None:
+            return None
+        hx, hz = h
+        best, bd = -1, self.LAT2
+        for i in range(max(lo, 0), min(hi, n)):
+            q = tr[i]
+            dx, dz = px - q[2], pz - q[3]
+            d2 = dx * dx + dz * dz
+            if d2 < bd:
+                a, b = (q, tr[i + 1]) if i + 1 < n else (tr[i - 1], q)
+                if (b[2] - a[2]) * hx + (b[3] - a[3]) * hz > 0.5 * (b[0] - a[0]):
+                    best, bd = i, d2
+        if best < 0:
+            return None
+        i = best
+
+        def along(a, b):
+            sx, sz = b[2] - a[2], b[3] - a[3]
+            return ((px - a[2]) * sx + (pz - a[3]) * sz) / (sx * sx + sz * sz)
+        if i + 1 < n:
+            a, b = tr[i], tr[i + 1]
+            u = along(a, b)
+            if u < 0.0:
+                if i == 0:
+                    return None
+                a, b = tr[i - 1], tr[i]
+                u = along(a, b)
+        else:
+            a, b = tr[i - 1], tr[i]
+            u = along(a, b)
+            if (u - 1.0) * (b[0] - a[0]) > 1.0:
+                return None
+        u = max(0.0, min(1.0, u))
+        return a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1])
+
+    def _measure(self, c, mh, mx, mz, x, z, now):
+        length, tr, me, rel = self.length, c["tr"], self.me, c["R"]
+        ch = self._heading(tr)
+        a = b = None
+        full = now >= c["scan"]
+        if rel is not None:
+            r = (rel + length / 2.0) % length - length / 2.0        # how far ahead on the road, within half a lap
+            if abs(r) >= 400.0 and self.tick % 10 != c["slot"]:
+                return
+            for kind in ("AB" if r >= 0.0 else "BA"):
+                if kind == "A":
+                    tgt = tr[-1][0] - max(0.0, r)
+                    a = self._locate(tr, mx, mz, mh, bisect_left(tr, (tgt - self.WIN,)), bisect_left(tr, (tgt + self.WIN,)) + 1)
+                    if a:
+                        break
+                else:
+                    tgt = me[-1][0] - max(0.0, -r)
+                    b = self._locate(me, x, z, ch, bisect_left(me, (tgt - self.WIN,)), bisect_left(me, (tgt + self.WIN,)) + 1)
+                    if b:
+                        break
+            if a or b:
+                full = False
+        if full:                                    # not found where expected, or not found yet: look everywhere
+            c["scan"] = now + 1.0
+            a = self._locate(tr, mx, mz, mh, 0, len(tr))
+            b = self._locate(me, x, z, ch, 0, len(me))
+            if a and b:
+                if tr[-1][0] - a[0] <= me[-1][0] - b[0]:
+                    b = None
+                else:
+                    a = None
+        if a:
+            d = tr[-1][0] - a[0]                    # the car has driven this far since it was where the driver is
+            c["R"] = d + (round((rel - d) / length) * length if rel is not None else 0.0)
+            c["m"] = ("A", now - a[1], now)
+        elif b:
+            d = me[-1][0] - b[0]
+            c["R"] = -d + (round((rel + d) / length) * length if rel is not None else 0.0)
+            c["m"] = ("B", now - b[1], now)
+
+    def _gap(self, key, cid, c, sign, lap_ref, now):
+        """The smoothed time gap to the car chosen as ahead (sign 1) or behind (-1), held for two seconds when a
+        fix is missed; None when there is nothing to go on."""
+        dist, m, g = c["R"] * sign, c["m"], None
+        if m and now - m[2] < 1.25:
+            if m[0] == ("A" if sign > 0 else "B"):
+                if dist < 0.6 * self.length:
+                    g = m[1]
+            elif lap_ref and dist < self.length:
+                g = lap_ref - m[1]                  # more than half a lap away: a lap less the time the other way
+        if g is not None and not 0.0 < g < 600.0:
+            g = None
+        st = self.sm.get(key)
+        if g is None:
+            if st and st[0] == cid and now - st[2] < 2.0:
+                return st[1]
+            self.sm.pop(key, None)
+            return None
+        if st and st[0] == cid and abs(g - st[1]) < 1.0:
+            g = st[1] + 0.4 * (g - st[1])
+        self.sm[key] = (cid, g, now)
+        return g
+
+    def update(self, now, mx, mz, cars, fr):
+        """Take in where every car is now. False when the driver's own car jumped: the trails mean nothing then."""
+        dt = now - self.t
+        if dt < 0.09:
+            return True
+        if self.p is not None and math.hypot(mx - self.p[0], mz - self.p[1]) > 12.0 + 130.0 * dt:
+            return False
+        first = self.p is None
+        self.p, self.t = (mx, mz), now
+        self.tick += 1
+        if first:
+            dt = 0.0
+        me, length = self.me, self.length
+        s0 = me[-1][0] if me else 0.0
+        self._add(me, now, mx, mz, dt)
+        dme = me[-1][0] - s0
+        mh = self._heading(me)
+        for cid in [k for k in self.cars if k not in cars]:
+            del self.cars[cid]
+        for cid, (x, z) in cars.items():
+            c = self.cars.get(cid)
+            if c is None or math.hypot(x - c["p"][0], z - c["p"][1]) > 12.0 + 130.0 * dt:
+                # new, or it jumped (to the pits): where it stands in the race has to be found again
+                c = self.cars[cid] = {"tr": [], "R": None, "m": None, "p": (x, z), "slot": self.slot % 10,
+                                      "scan": now + 0.1 * (self.slot % 10)}
+                self.slot += 1
+            tr = c["tr"]
+            s0 = tr[-1][0] if tr else 0.0
+            self._add(tr, now, x, z, dt)
+            c["p"] = (x, z)
+            if c["R"] is not None:
+                c["R"] += (tr[-1][0] - s0) - dme
+            self._measure(c, mh, mx, mz, x, z, now)
+        if self.tick % 100 == 0:
+            for tr in [me] + [c["tr"] for c in self.cars.values()]:
+                k = bisect_left(tr, (tr[-1][0] - 0.6 * length,))
+                if k > 0:
+                    del tr[:k]
+        ahead = behind = None
+        n_ahead = unknown = unknown_moving = 0
+        for cid, c in self.cars.items():
+            tr, rel = c["tr"], c["R"]
+            moving = len(tr) >= 2 and now - tr[-1][1] < 3.0
+            if rel is None:
+                unknown += 1
+                unknown_moving += moving
+            elif rel > 0.0:
+                n_ahead += 1
+                if moving and (ahead is None or rel < ahead[1]["R"]):
+                    ahead = (cid, c)
+            elif moving and (behind is None or rel > behind[1]["R"]):
+                behind = (cid, c)
+        pos = fr.position
+        if not self.ok:
+            agrees = (pos >= 1 and self.cars and fr.cars == len(self.cars) + 1 and not unknown_moving
+                      and n_ahead <= pos - 1 <= n_ahead + unknown)
+            self.streak = self.streak + 1 if agrees else 0
+            self.ok = self.streak >= 30
+        out = [(None, None), (None, None)]
+        if self.ok:
+            lap_ref = fr.last_time if fr.last_time > 10.0 else None
+            agree = unknown == 0 and pos in (0, n_ahead + 1)
+            for j, (key, pick, sign) in enumerate((("a", ahead, 1.0), ("b", behind, -1.0))):
+                if pick is None or (j == 0 and pos == 1):
+                    self.sm.pop(key, None)
+                    continue
+                cid, c = pick
+                gap = self._gap(key, cid, c, sign, lap_ref, now)
+                if gap is None:
+                    continue
+                if agree:
+                    place = 1 + sum(1 for o in self.cars.values() if o["R"] > c["R"]) + (1 if c["R"] <= 0.0 else 0)
+                else:
+                    place = (pos - 1 if pos > 1 else 0) if j == 0 else (pos + 1 if pos else 0)
+                out[j] = (gap, {"name": "", "position": place, "car": "",
+                                "distance_m": round(max(1.0, abs(c["R"]))), "gap_s": gap})
+        else:
+            self.sm.clear()
+        self.out = tuple(out)
+        return True
+
+    def fill(self, fr):
+        (fr.gap_ahead, fr.car_ahead), (fr.gap_behind, fr.car_behind) = self.out
 
 
 
@@ -2474,12 +2761,19 @@ class _RF2Family(Reader):
                    max(0.0, _d(veh, 464)), max(0.0, _d(veh, 168)), bool(veh[198]), False, _d(tel, 524),
                    lap_len if lap_len > 500 else None, temps if all(t > -50 for t in temps) else None,
                    _d(tel, 532), wk, press)
+        # TelemWheelV01.mBrakeTemp, the fourth double of each wheel. The header says Celsius; the game writes kelvin
+        fr.brake_temps = _brake_c([_d(tel, 848 + w * 260 + 24) for w in range(4)], kelvin=True)
         fr.lap_invalid = invalid
         # mSector counts 0 = sector 3, 1 = sector 1, 2 = sector 2; mSectorFlag is indexed sector 1, 2, 3 and holds
         # 1 for a local yellow (2 and up are the full-course states), only meaningful while the session is green
         sec = veh[102]
         local = 0 <= sec <= 2 and sc_info[108] == 5 and sc_info[110 + (sec + 2) % 3] == 1
         fr.flag = "fcy" if veh[505] else ("yellow" if local else ("blue" if veh[504] == 6 else None))
+        # ScoringInfoV01.mYellowFlagState, the signed char right after mGamePhase (@108) and before mSectorFlag
+        # (@110): full-course states 2 = pits closed, 4 = pits open. 1 pending, 3 pit lead lap (open to some cars
+        # only), 5 last lap and 6 resume don't say whether this car may stop, so they stay unknown.
+        if fr.flag == "fcy" and sc_info[108] == 6:
+            fr.pit_open = {2: False, 4: True}.get(sc_info[109])
         return fr
 
 
@@ -2755,6 +3049,7 @@ class AMS2Reader(Reader):
                    _U_I(b, 6808)[0] != 0, False, _f(b, 6840) * _f(b, 6844),
                    tl if tl > 500 else None, temps if any(t > 1 for t in temps) else None, _f(b, 6856), wk,
                    press if any(x > 5 for x in press) else None, lap_invalid=bool(b[6712]))
+        fr.brake_temps = _brake_c(_U_4f(b, 7184))       # mBrakeTempCelsius[4]
         ses_raw = _i(b, 12)
         race_st = _U_I(b, 16)[0]
         fr.session = {1: "practice", 2: "practice", 3: "qualifying", 4: "race", 5: "race",
@@ -2858,6 +3153,11 @@ class R3EReader(Reader):
                    _i(b, 848) > 0, False, _f(b, 1456), tl if tl > 500 else None,
                    temps if any(t > 1 for t in temps) else None, _f(b, 1400) * 60 / (2 * math.pi), wk,
                    press if any(x > 5 for x in press) else None, lap_invalid=_i(b, 1032) == 0)
+        # brake_temp[4] at 1856: current, optimal, cold and hot temperature for each brake, °C, -1 = not available
+        fr.brake_temps = _brake_c([_f(b, 1856 + w * 16) for w in range(4)])
+        if fr.brake_temps:
+            hot = [_f(b, 1856 + w * 16 + 12) for w in range(4)]
+            fr.brake_hot = hot if all(x == x and 100.0 < x < 1500.0 for x in hot) else None
         fr.session = {0: "practice", 1: "qualifying", 2: "race", 3: "practice"}.get(_i(b, 780))
         fin_st = _i(b, 996)
         laps = _i(b, 812)
@@ -2991,7 +3291,11 @@ class IRacingReader(Reader):
     WANT = ("Speed", "Throttle", "Brake", "SteeringWheelAngle", "SteeringWheelAngleMax", "Gear", "RPM",
             "LapDistPct", "LapCompleted", "LapCurrentLapTime", "LapLastLapTime", "OnPitRoad", "PlayerTrackSurface",
             "FuelLevel", "PlayerCarPosition", "PlayerCarIdx", "SessionNum", "SessionState", "SessionFlags",
-            "SessionTimeRemain", "WaterTemp", "OilTemp", "CarIdxPosition", "CarIdxF2Time", "IsOnTrack")
+            "SessionTimeRemain", "WaterTemp", "OilTemp", "CarIdxPosition", "CarIdxF2Time", "IsOnTrack",
+            "CarLeftRight", "dpLFTireColdPress", "dpRFTireColdPress", "dpLRTireColdPress", "dpRRTireColdPress",
+            "PitsOpen")
+    SIDES = {0: (False, False), 1: (False, False), 2: (True, False), 3: (False, True), 4: (True, True),
+             5: (True, False), 6: (False, True)}     # CarLeftRight: off, clear, left, right, both, two left, two right
 
     def __init__(self):
         self.m = None
@@ -3080,6 +3384,8 @@ class IRacingReader(Reader):
         fr.flag = ("fcy" if fl & (_IR_FLAG_CAUTION | _IR_FLAG_CAUTION_WAVING) else
                    "yellow" if fl & (_IR_FLAG_YELLOW | _IR_FLAG_YELLOW_WAVING) else
                    "blue" if fl & _IR_FLAG_BLUE else None)
+        po = g("PitsOpen")                               # bool: "True if pit stop is allowed for the current player"
+        fr.pit_open = bool(po) if isinstance(po, bool) else None
         me, pos, f2 = g("PlayerCarIdx"), g("CarIdxPosition"), g("CarIdxF2Time")
         if me is not None and pos and f2 and 0 <= me < len(pos) and fr.position > 0 and ses["type"] == "race":
             by_pos = {p: i for i, p in enumerate(pos) if p > 0}
@@ -3096,6 +3402,12 @@ class IRacingReader(Reader):
             if b is not None and fr.gap_behind:
                 fr.car_behind = {"name": names.get(b, {}).get("name", ""), "position": fr.position + 1,
                                  "car": names.get(b, {}).get("car", ""), "gap_s": fr.gap_behind}
+        lr = g("CarLeftRight")
+        if isinstance(lr, int) and not isinstance(lr, bool):
+            fr.side_cars = self.SIDES.get(lr)          # iRacing's own spotter: no car positions needed
+        cold = [g(f"dp{w}TireColdPress") for w in ("LF", "RF", "LR", "RR")]
+        if all(isinstance(x, (int, float)) and not isinstance(x, bool) and 20.0 < x < 1000.0 for x in cold):
+            fr.pit_press_kpa = [float(x) for x in cold]
         return fr
 
 
@@ -3701,6 +4013,8 @@ class F1Reader(_UDPReader):
                    self.wheel_kmh if time.monotonic() - getattr(self, "_wk_t", -9.0) < 0.3 else None,  # fresh only
                    [p_fl, p_fr, p_rl, p_rr],
                    lap_invalid=invalid != 0)
+        b_rl, b_rr, b_fl, b_fr = _U_4H(d, o + 22)       # m_brakesTemperature[4], °C, rear left first like the tyres
+        fr.brake_temps = _brake_c((b_fl, b_fr, b_rl, b_rr))
         fr.session, fr.race_laps, fr.time_left, fr.rain = self.session, self.race_laps, self.time_left, self.rain
         fr.rain_in_10, fr.rain_in_30 = self.rain_in_10, self.rain_in_30
         fr.water_temp = float(eng_t) if 1 < eng_t < 250 else None
@@ -3740,7 +4054,8 @@ class DR2Reader(_UDPReader):
         wk = [abs(v[27]) * 3.6, abs(v[28]) * 3.6, abs(v[25]) * 3.6, abs(v[26]) * 3.6]
         gear = int(v[33]) if v[33] < 9 else -1
         return Frame("DiRT Rally 2.0", f"stage {int(L)} m", "rally car", runs, pct, v[7] * 3.6, v[29], v[31], v[30],
-                     gear, v[37] * 10, v[1], last, bool(v[47]), False, v[45], L, None, v[63] * 10, wk, None, restart)
+                     gear, v[37] * 10, v[1], last, bool(v[47]), False, v[45], L, None, v[63] * 10, wk, None, restart,
+                     brake_temps=_brake_c((v[53], v[54], v[51], v[52])))     # sent rear left, rear right, front
 
 
 def available_readers(cfg=None, log=print):
@@ -6023,6 +6338,8 @@ class Lap:
         self._mono_last = None
         self.off_bins = []
         self._inv_bins = set()
+        self.px = self.pz = None         # world position per bin (sims that send it), for the balance reading
+        self.wheels = False              # wheel speeds were there
 
     def add(self, f: Frame):
         pct = f.pct
@@ -6094,7 +6411,14 @@ class Lap:
         self.speed[i], self.thr[i], self.brk[i], self.t[i] = spd, thr, brk, t
         self.seen[i] = 1
         self.steer[i] = f.steer
+        p3 = f.pos
+        if p3 is not None:
+            if self.px is None:
+                self.px, self.pz = [math.nan] * BINS, [math.nan] * BINS
+            self.px[i], self.pz[i] = p3[0], p3[2]
         wk = f.wheel_kmh
+        if wk is not None:
+            self.wheels = True
         if wk is not None and spd > 40:
             w0, w1, w2, w3 = wk
             fr = w0 if w0 < w1 else w1
@@ -6153,6 +6477,10 @@ class Lap:
                 self.max_temp = hi
             if spd > 80 and (self.min_temp is None or lo < self.min_temp):
                 self.min_temp = lo
+            _heat_sample(self, i, tt)
+        bt = f.brake_temps
+        if bt is not None:
+            _heat_sample(self, i, bt, "bheat")
 
     def has_off_in(self, lo: int, hi: int) -> bool:
         """O(log K) check whether any off-track bin lies within [lo, hi]."""
@@ -7472,6 +7800,308 @@ def corner_metrics(lap, c):
             "peak_brake": peak, "trail": trail, "lock": lock, "spin": spin, "overlap": overlap, "corrections": rev}
 
 
+# --- car balance from the driver's own laps: understeer / oversteer / wheelspin / lock-ups per corner phase -------
+# A reading of the telemetry, not a certainty. A symptom only counts at a corner phase when it shows there on
+# several clean laps, and only becomes a setup row when it shows at several corners (the car, not one corner).
+BAL_AREA = "From your laps"
+BAL_MIN_LAPS = 4          # clean laps before anything is said
+BAL_KEEP_LAPS = 8         # the newest clean laps that are looked at
+BAL_LAP_HITS = 3          # laps a symptom must show on at one corner phase (and on at least half the laps)
+BAL_SETUP_CORNERS = 3     # corners it must show at before it is the car (2 when that is half the track's corners)
+BAL_FAST_KMH = 150.0      # apex speed from which understeer is treated as aero rather than mechanical
+_BAL_KINDS = {            # kind: (phase, what it's called in a sentence, the driving tip when it is one corner only)
+    "us_entry": ("entry", "understeering on turn-in", "brake a touch earlier and get the car turned before you add lock"),
+    "us_mid": ("mid-corner", "understeering mid-corner", "carry a little less speed in and wait for the front to bite before adding lock"),
+    "us_exit": ("exit", "understeering on the power", "get the car pointed before you go to full throttle"),
+    "os_entry": ("entry", "catching the rear on the brakes", "come off the brake more gently as you turn in"),
+    "os_mid": ("mid-corner", "catching the rear mid-corner", "keep a little throttle on through the middle instead of lifting"),
+    "os_exit": ("exit", "catching the rear on the way out", "squeeze the throttle on more progressively"),
+    "spin": ("exit", "getting wheelspin on the way out", "feed the throttle in more gently until the car is straight"),
+    "lock_front": ("entry", "locking the fronts", "take a little off the peak brake pressure and bleed off as you slow"),
+    "lock_rear": ("entry", "locking the rears", "do your downshifts a touch later and release the brake more gently"),
+}
+_BAL_WHY = {"us_entry": "turn-in understeer", "us_mid": "mid-corner understeer", "us_exit": "power understeer",
+            "os_entry": "oversteer on the brakes", "os_mid": "mid-corner oversteer", "os_exit": "oversteer on exit",
+            "spin": "wheelspin on exit", "lock_front": "locking under braking", "lock_rear": "unstable under braking"}
+_BAL_FIX = {              # fix: (setting, change, how it's said, which way it moves the balance)
+    "front_arb": ("Front anti-roll bar", "-1 click", "a softer front anti-roll bar", "rotate"),
+    "wing_less": ("Rear wing", "-1 click", "a click less rear wing", "rotate"),
+    "rear_arb": ("Rear anti-roll bar", "-1 click", "a softer rear anti-roll bar", "stable"),
+    "tc_up": ("TC", "+1 click", "one more click of traction control", None),
+    "bias_fwd": ("Brake bias", "0.5 % forward", "half a percent more front brake bias", "bias_f"),
+    "bias_rear": ("Brake bias", "0.5 % rearward", "half a percent of brake bias to the rear", "bias_r"),
+}
+_BAL_OPPOSITE = {"rotate": "stable", "stable": "rotate", "bias_f": "bias_r", "bias_r": "bias_f"}
+
+
+def _bal_curvature(px, pz, track_len=None):
+    """|path curvature| (1/m) per bin from the car's world position, or None when the positions can't be trusted."""
+    np = _np
+    if np is None or px is None or pz is None:
+        return None
+    try:
+        x, z = np.asarray(px, dtype=float), np.asarray(pz, dtype=float)
+        good = np.flatnonzero(~(np.isnan(x) | np.isnan(z)))
+        if len(x) != BINS or len(good) < 0.8 * BINS:
+            return None
+        idx = np.arange(BINS, dtype=float)
+        x, z = np.interp(idx, good.astype(float), x[good]), np.interp(idx, good.astype(float), z[good])
+        ker = np.ones(5) / 5.0
+        x = np.convolve(np.pad(x, 2, mode="edge"), ker, mode="valid")
+        z = np.convolve(np.pad(z, 2, mode="edge"), ker, mode="valid")
+        path = float(np.hypot(np.diff(x), np.diff(z)).sum())
+        if path < 300.0 or (track_len and not 0.6 * track_len < path < 1.5 * track_len):
+            return None
+        h = max(3, int(round(8.0 * BINS / path)))
+        ax, az = x[h:-h] - x[:-2 * h], z[h:-h] - z[:-2 * h]
+        bx, bz = x[2 * h:] - x[h:-h], z[2 * h:] - z[h:-h]
+        d = 0.5 * (np.hypot(ax, az) + np.hypot(bx, bz))
+        ang = np.abs(np.arctan2(ax * bz - az * bx, ax * bx + az * bz))
+        k = np.where(d > 0.5, ang / np.maximum(d, 0.5), 0.0)
+        k = np.convolve(np.pad(k, 2, mode="edge"), ker, mode="valid")
+        return np.concatenate((np.zeros(h), k, np.zeros(h))).tolist()
+    except (ValueError, TypeError):
+        return None
+
+
+def balance_lap_record(filled, px=None, pz=None, track_len=None, wheels=False, rain=None):
+    """What the balance reading keeps of one clean lap: the filled traces, the path's curvature when the sim gives
+    the car's position, and whether wheel speeds were there (lock-up / wheelspin flags mean something)."""
+    return {"steer": filled["steer"], "speed": filled["speed"], "thr": filled["thr"], "brk": filled["brk"],
+            "t": filled["t"], "lock": list(filled.get("lock") or ()), "spin": list(filled.get("spin") or ()),
+            "kap": _bal_curvature(px, pz, track_len), "wheels": bool(wheels), "rain": rain}
+
+
+def _bal_median(xs):
+    s = sorted(xs)
+    n = len(s)
+    return 0.0 if not n else (s[n // 2] if n % 2 else 0.5 * (s[n // 2 - 1] + s[n // 2]))
+
+
+def balance_corner_symptoms(rec, c, track_len=None):
+    """The balance symptoms one lap shows at one corner: a set of kinds from _BAL_KINDS (plus 'us_sat' for steering
+    held near full lock, which is judged across the whole lap later: a gamepad does that everywhere)."""
+    s, apex, ex = c
+    st, spd, thr, brk = rec["steer"], rec["speed"], rec["thr"], rec["brk"]
+    if len(st) != BINS or ex <= s:
+        return set()
+    bin_m = (track_len or 4000.0) / BINS
+    w0, w1 = max(0, s - _W0_PAD), min(BINS - 1, ex + _W1_PAD)
+    seg = spd[s:ex + 1]
+    mn = s + seg.index(min(seg))
+    v_ms = max(8.0, spd[mn] / 3.6)
+    n08 = max(3, int(round(0.8 * v_ms / bin_m)))
+    a1 = max(w0, mn - min(max(3, int(0.4 * (mn - s))), n08))          # entry | mid-corner
+    a2 = min(w1, mn + min(max(3, int(0.4 * (ex - mn))), n08))         # mid-corner | exit
+    hold = max(2, int(round(0.25 * v_ms / bin_m)))                    # bins a symptom must last (~0.25 s)
+    nflag = max(2, int(round(6.0 / bin_m)))
+    out = set()
+    # lock-ups and wheelspin: the lap's own flags (set from wheel speeds; rear wheels taken as the driven ones)
+    lk, sp = rec.get("lock") or (), rec.get("spin") or ()
+    if rec.get("wheels") and len(lk) == BINS and len(sp) == BINS:
+        zone = lk[w0:min(w1, mn + 2) + 1]
+        if sum(1 for x in zone if x == 1) >= nflag:
+            out.add("lock_front")
+        if sum(1 for x in zone if x == 2) >= nflag:
+            out.add("lock_rear")
+        if sum(1 for x in sp[max(w0, mn - 2):w1 + 1] if x) >= nflag:
+            out.add("spin")
+    # oversteer: a quick steering correction against the way the wheel was turned, that then comes back
+    m = min(30, max(3, int(round(0.4 * v_ms / bin_m))))
+    n = min(50, max(3, int(round(0.7 * v_ms / bin_m))))
+    caught = False
+    lo_b, hi_b = max(1, w0 - m), min(BINS - 2, w1 + 2 * n + 1)
+    raw = st
+    st = list(raw)                  # a 3-bin median takes single-sample noise out before looking for corrections
+    for j in range(lo_b, hi_b + 1):
+        a_, b_, c_ = raw[j - 1], raw[j], raw[j + 1]
+        st[j] = max(min(a_, b_), min(max(a_, b_), c_))
+    k = max(w0, lo_b + m)
+    while k <= w1:
+        pre = _bal_median(st[k - m:k])
+        a_pre = abs(pre)
+        if a_pre < 0.05 or spd[k] < 40.0:
+            k += 1
+            continue
+        d0 = 1.0 if pre > 0 else -1.0
+        need = max(0.06, 0.35 * a_pre)
+        if a_pre - st[k] * d0 < need:
+            k += 1
+            continue
+        ys = [x * d0 for x in st[k:min(BINS, k + n)]]
+        bottom = min(ys)
+        jb = k + ys.index(bottom)
+        after = [x * d0 for x in st[jb:min(BINS, jb + n + 1)]]
+        depth = a_pre - bottom
+        if depth >= need and max(after) - bottom >= 0.5 * depth:
+            caught = True
+            braking = max(brk[max(0, k - m):k + 1]) > 0.1
+            on_power = thr[k] >= 0.25 or max(thr[max(0, k - m):k + 1]) >= 0.4
+            if k < a1:
+                out.add("os_entry" if braking else "os_mid")
+            elif k < a2:
+                out.add("os_exit" if thr[k] >= 0.5 else ("os_entry" if braking else "os_mid"))
+            else:
+                out.add("os_exit" if on_power else "os_mid")
+            k = jb + after.index(max(after)) + 1
+        else:
+            k += 1
+    st = raw
+    if caught:                      # a caught slide also reads as "more lock, no more turning": don't call both
+        return out
+    # understeer
+    a_st = [abs(x) for x in st[w0:w1 + 1]]
+    sm = [(a_st[max(0, i - 1)] + a_st[i] + a_st[min(len(a_st) - 1, i + 1)]) / 3.0 for i in range(len(a_st))]
+    kap = rec.get("kap")
+    hits = []                       # bins where the driver has added lock and the car isn't turning any more for it
+    if kap is not None and _np is not None and len(kap) == BINS:
+        np = _np
+        K = np.asarray(kap[w0:w1 + 1], dtype=float)
+        S = np.asarray(sm, dtype=float)
+        V = np.asarray(spd[w0:w1 + 1], dtype=float)
+        kpk = float(K[max(0, s - w0):ex - w0 + 1].max()) if ex > s else 0.0
+        if kpk >= 1.0 / 400.0:
+            okb = (K >= 0.4 * kpk) & (S >= 0.03) & (V > 40.0)
+            ii = np.arange(len(S))
+            gap = ii[None, :] - ii[:, None]
+            pair = ((gap > 0) & (gap <= max(n, int(round(1.5 * v_ms / bin_m)))) & okb[:, None] & okb[None, :]
+                    & (S[None, :] >= 1.25 * S[:, None]) & (S[None, :] - S[:, None] >= 0.04)
+                    & (K[None, :] <= 1.05 * K[:, None]))
+            hits = (w0 + np.flatnonzero(pair.any(axis=0))).tolist()
+    elif kap is None:
+        # no path to compare with: only lock added after the apex, on the throttle, with the speed already rising
+        a0 = _bal_median(a_st[max(0, mn - 1 - w0):mn + 2 - w0])
+        for j in range(mn + 1, w1 + 1):
+            sj = sm[j - w0]
+            if (thr[j] >= 0.3 and brk[j] < 0.05 and spd[j] >= 1.02 * spd[mn] and spd[j] > 40.0
+                    and sj >= 1.35 * a0 and sj - a0 >= 0.05 and a0 >= 0.03):
+                hits.append(j)
+    where = max(((sum(1 for j in hits if lo <= j < hi), name) for name, lo, hi in
+                 (("us_entry", w0, a1), ("us_exit", a2, w1 + 1), ("us_mid", a1, a2))))
+    if where[0] >= hold:            # one understeer call a corner: the phase that shows most of it
+        out.add(where[1])
+    if sum(1 for j in range(a1, w1 + 1) if a_st[j - w0] >= 0.93 and spd[j] > 50.0) >= max(hold, nflag):
+        out.add("us_sat")
+    return out
+
+
+def _bal_turns(cis):
+    ns = [str(ci + 1) for ci in cis]
+    if len(ns) > 4:
+        ns = ns[:3] + [f"{len(ns) - 3} more"]
+    if len(ns) == 1:
+        return f"turn {ns[0]}"
+    return "turns " + ", ".join(ns[:-1]) + " and " + ns[-1]
+
+
+def balance_findings(laps, corners, track_len=None):
+    """Read the car's balance from clean laps (balance_lap_record) and the mapped corners.
+
+    Returns {"laps", "enough", "reason", "signals", "symptoms", "rows", "tips", "line"}:
+    symptoms: [{"kind", "phase", "label", "corners": [corner indexes], "setup": bool}], most widespread first;
+    rows: at most two (area, setting, change) setup-sheet rows, only for symptoms seen at several corners;
+    tips: driving advice for a symptom that shows at one or two corners only; line: one sentence to say ("" = nothing).
+    "enough" is False (and nothing else is filled in) when the data is too thin to say anything."""
+    laps = list(laps or ())[-BAL_KEEP_LAPS:]
+    out = {"laps": len(laps), "enough": False, "reason": None, "symptoms": [], "rows": [], "tips": [], "line": "",
+           "signals": {"steering": bool(laps), "path": bool(laps) and all(r.get("kap") is not None for r in laps),
+                       "wheels": bool(laps) and all(r.get("wheels") for r in laps)}}
+    if not corners:
+        out["reason"] = "no_corners"
+        return out
+    if len(laps) < BAL_MIN_LAPS:
+        out["reason"] = "few_laps"
+        return out
+    rains = [r.get("rain") or 0.0 for r in laps]
+    if max(rains) - min(rains) > 0.1 or (min(rains) <= 0.02 < max(rains)):
+        out["reason"] = "wet_changing"
+        return out
+    if not out["signals"]["path"]:                 # a mix of laps with and without positions: read them all without
+        laps = [dict(r, kap=None) for r in laps]
+    if not out["signals"]["wheels"]:
+        laps = [dict(r, wheels=False) for r in laps]
+    n_laps, n_c = len(laps), len(corners)
+    need = max(BAL_LAP_HITS, (n_laps + 1) // 2)
+    counts = {}
+    for r in laps:
+        for ci, c in enumerate(corners):
+            for kind in balance_corner_symptoms(r, c, track_len):
+                counts[(kind, ci)] = counts.get((kind, ci), 0) + 1
+    by_kind = {}
+    for (kind, ci), cnt in counts.items():
+        if cnt >= need:
+            by_kind.setdefault(kind, []).append(ci)
+    sat = by_kind.pop("us_sat", [])
+    if sat and len(sat) <= 0.6 * n_c:              # full lock nearly everywhere is the controller, not the car
+        by_kind["us_mid"] = sorted(set(by_kind.get("us_mid", [])) | set(sat))
+    out["enough"] = True
+    setup_at = BAL_SETUP_CORNERS if n_c >= 2 * BAL_SETUP_CORNERS else max(2, (n_c + 1) // 2)
+    order = sorted(by_kind, key=lambda kd: (-len(by_kind[kd]), -sum(counts.get((kd, ci), 0) for ci in by_kind[kd]), kd))
+    spin_at = set(by_kind.get("spin", ()))
+    chosen = []                                    # (fix, kind)
+    for kind in order:
+        cis = sorted(by_kind[kind])
+        phase, label, tip = _BAL_KINDS[kind]
+        is_setup = len(cis) >= setup_at
+        out["symptoms"].append({"kind": kind, "phase": phase, "label": label, "corners": cis, "setup": is_setup})
+        if not is_setup:
+            if len(out["tips"]) < 2:
+                out["tips"].append(f"{_bal_turns(cis).capitalize()}: you're {label} there and nowhere else, so that's "
+                                   f"driving rather than setup. Try to {tip}.")
+            continue
+        if kind.startswith("us_"):
+            apex_v = _bal_median([laps[-1]["speed"][corners[ci][1]] for ci in cis])
+            fix = "wing_less" if apex_v >= BAL_FAST_KMH else "front_arb"
+        elif kind == "spin":
+            fix = "tc_up"
+        elif kind == "os_exit":
+            fix = "tc_up" if (spin_at & set(cis) or not out["signals"]["wheels"]) else "rear_arb"
+        elif kind == "os_mid":
+            fix = "rear_arb"
+        elif kind in ("os_entry", "lock_rear"):
+            fix = "bias_fwd"
+        else:
+            fix = "bias_rear"
+        way = _BAL_FIX[fix][3]
+        if len(chosen) >= 2 or any(f == fix or _BAL_FIX[f][0] == _BAL_FIX[fix][0]
+                                   or (way and _BAL_FIX[f][3] == _BAL_OPPOSITE.get(way)) for f, _ in chosen):
+            continue
+        chosen.append((fix, kind))
+        out["rows"].append((BAL_AREA, _BAL_FIX[fix][0], f"{_BAL_FIX[fix][1]} ({_BAL_WHY[kind]})"))
+    if chosen:
+        said = []
+        for fix, kind in chosen:
+            said.append(f"you're {_BAL_KINDS[kind][1]} at {_bal_turns(sorted(by_kind[kind]))}")
+        fixes = " and ".join(_BAL_FIX[f][2] for f, _ in chosen)
+        out["line"] = (f"From your last {n_laps} clean laps it looks like {' and '.join(said)}. "
+                       f"I've put {fixes} on the setup sheet to try.")
+        out["fix_words"] = fixes
+    elif out["tips"]:
+        out["line"] = out["tips"][0]
+    return out
+
+
+def balance_html(coach):
+    """A short "Car balance" section for the Coach Report ("" when there's nothing to show)."""
+    try:
+        if getattr(coach, "_bal_laps", None) and not coach._bal_fresh:
+            coach.balance_report()                  # the laps since the last call, if nobody asked
+    except Exception as e:
+        file_log(f"Car balance, report: {type(e).__name__}: {e}")
+    rep = getattr(coach, "_bal_last", None)
+    if not rep or not rep.get("enough") or not rep.get("symptoms"):
+        return ""
+    import html as _h
+    items = "".join(f"<li>{_h.escape(sy['label'].capitalize())} ({_h.escape(sy['phase'])}) at {_h.escape(_bal_turns(sy['corners']))}"
+                    f"{'' if sy['setup'] else ': one or two corners only, so driving rather than setup'}</li>"
+                    for sy in rep["symptoms"])
+    rows = "".join(f"<li>Suggested: {_h.escape(st)} {_h.escape(ch)}</li>" for _a, st, ch in rep.get("rows") or ())
+    sig = rep.get("signals") or {}
+    used = "steering" + (", the car's path" if sig.get("path") else "") + (", wheel speeds" if sig.get("wheels") else "")
+    return (f"<h2>Car balance</h2><p>Read from {rep['laps']} clean laps ({used}). It's a reading of the telemetry, "
+            f"not a certainty: only what repeated at the same place lap after lap is listed.</p><ul>{items}{rows}</ul>")
+
+
 def fmt_time(s):
     s = round(s, 1)
     m = int(s // 60)
@@ -7530,6 +8160,11 @@ def _sane_frame(f, laps=0):
         lst = getattr(f, name, None)
         if lst is not None and not (isinstance(lst, (list, tuple)) and len(lst) == n_el and all(_sane_num(x) for x in lst)):
             setattr(f, name, None)
+    for name, lo_, hi_ in (("brake_temps", -60.0, 2000.0), ("brake_hot", 100.0, 1500.0)):
+        lst = getattr(f, name, None)
+        if lst is not None and not (isinstance(lst, (list, tuple)) and len(lst) == 4
+                                    and all(_sane_num(x) and lo_ < x < hi_ for x in lst)):
+            setattr(f, name, None)
     if f.pos is not None and not (isinstance(f.pos, (list, tuple)) and len(f.pos) == 3 and all(_sane_num(x) for x in f.pos)):
         f.pos = None
     if f.right is not None and not (isinstance(f.right, (list, tuple)) and len(f.right) == 2 and all(_sane_num(x) for x in f.right)):
@@ -7551,6 +8186,289 @@ def ok(x):
     return x is not None and not (isinstance(x, float) and math.isnan(x))
 
 
+
+
+# --- tyre heat by corner: which corners put the temperature into a hot tyre, and what the driver does there ------
+TYRE_HOT_C = 105.0          # the crew's own "running hot" mark
+_HEAT_LAPS = 5              # clean laps kept
+_HEAT_MIN_LAPS = 3          # laps that have to agree before anything is said
+_HEAT_CALL_GAP = 4          # laps between two calls
+_HEAT_WORSE_C = 5.0         # the same tyre and corner again only when it is this much hotter
+_HEAT_CAUSES = {"scrub": "you're carrying a lot of steering on the throttle there",
+                "trail": "you're braking deep into it with a lot of steering on",
+                "lock": "you're locking the fronts on the way in",
+                "rear_lock": "the rears are locking on the way in",
+                "spin": "you're spinning the rears on the way out"}
+
+
+def _heat_sample(lap, i, tt, name="heat"):
+    """Called for every frame that has tyre temperatures: the four temperatures at this point of the lap.
+    (And with name="bheat" for every frame that has brake temperatures.)"""
+    d, at = lap.__dict__, "_" + name + "_i"
+    h = d.get(name)
+    if h is None:
+        h = d[name] = {}
+        d[at] = i
+    elif i < d[at]:                             # a rewind or a restart: what was ahead of here never happened
+        for k in [k for k in h if k > i]:
+            del h[k]
+    d[at] = i
+    if len(tt) == 4:
+        h[i] = tuple(tt)
+
+
+def _heat_cause(filled, c):
+    """What the lap shows at one corner that heats tyres: (front axle, rear axle), each a key of _HEAT_CAUSES
+    or None. Steering is judged against the corner's own peak, so the sim's steering units don't matter."""
+    s, apex, _ex = c
+    lo, hi = _corner_window(c)
+    steer, thr, brk = filled.get("steer"), filled["thr"], filled["brk"]
+    lock, spin = filled.get("lock") or (), filled.get("spin") or ()
+    front = rear = None
+    if len(spin) > hi and sum(spin[apex:hi + 1]) >= 3:
+        rear = "spin"
+    elif len(lock) > hi and sum(1 for k in range(lo, apex + 1) if lock[k] == 2) >= 3:
+        rear = "rear_lock"
+    if len(lock) > hi and sum(1 for k in range(lo, apex + 1) if lock[k] == 1) >= 3:
+        return "lock", rear
+    if not steer:
+        return front, rear
+    st = [abs(x) if x == x else 0.0 for x in steer[lo:hi + 1]]
+    peak = max(st) if st else 0.0
+    if peak < 0.01:
+        return front, rear
+    on = [st[k - lo] for k in range(apex, hi + 1) if thr[k] > 0.7]
+    if len(on) >= 6 and sum(on) / len(on) >= 0.6 * peak:
+        front = "scrub"
+    else:
+        deep = sum(1 for k in range(s, apex + 1) if brk[k] > 0.25 and st[k - lo] >= 0.5 * peak)
+        if deep >= max(6, 0.3 * (apex - s + 1)):
+            front = "trail"
+    return front, rear
+
+
+def tyre_heat_lap(samples, corners, filled=None):
+    """One lap's tyre heat: each tyre's peak, how far each tyre's temperature rose through each corner (entry to
+    the hottest point before the exit), and what the driver did there. None when there is nothing to measure."""
+    if not samples or not corners:
+        return None
+    bins = sorted(samples)
+    peak = [max(samples[b][w] for b in bins) for w in range(4)]
+    rise, cause = {}, {}
+    for ci, c in enumerate(corners):
+        lo, hi = _corner_window(c)
+        seg = bins[bisect_left(bins, lo):bisect_left(bins, hi + 1)]
+        third = max(1, (hi - lo) // 3)
+        if len(seg) < 3 or seg[0] > lo + third or seg[-1] < hi - third:
+            continue                            # the sim didn't show enough of this corner
+        first = samples[seg[0]]
+        rise[ci] = [max(0.0, max(samples[b][w] for b in seg) - first[w]) for w in range(4)]
+        if filled:
+            try:
+                cause[ci] = _heat_cause(filled, c)
+            except (KeyError, IndexError, TypeError):
+                pass
+    return {"peak": peak, "rise": rise, "cause": cause} if rise else None
+
+
+def tyre_heat_finding(laps, n_corners):
+    """From the last few clean laps: the tyre that keeps running hot and the one or two corners most of its heat
+    comes from, lap after lap. None when no tyre is hot, the heat is spread around the lap, or the laps disagree."""
+    laps = list(laps)[-_HEAT_LAPS:]
+    if len(laps) < _HEAT_MIN_LAPS or n_corners < 3:
+        return None
+    hot = [w for w in range(4) if laps[-1]["peak"][w] > TYRE_HOT_C
+           and sum(1 for h in laps if h["peak"][w] > TYRE_HOT_C) >= _HEAT_MIN_LAPS]
+    if not hot:
+        return None
+    w = max(hot, key=lambda k: sum(h["peak"][k] for h in laps))
+    shares = []
+    for h in laps:
+        total = sum(r[w] for r in h["rise"].values())
+        if total >= 2.0 and len(h["rise"]) >= 3:
+            shares.append({ci: r[w] / total for ci, r in h["rise"].items()})
+    if len(shares) < _HEAT_MIN_LAPS:
+        return None
+    avg = {}
+    for sh in shares:
+        for ci, x in sh.items():
+            avg[ci] = avg.get(ci, 0.0) + x / len(shares)
+    order = sorted(avg, key=lambda ci: -avg[ci])
+    one, two = max(0.50, 1.6 / n_corners), max(0.65, 3.2 / n_corners)
+    if len(order) > 1 and two < 0.95 and avg[order[0]] + avg[order[1]] >= two and avg[order[1]] >= 0.6 * avg[order[0]]:
+        cis, need = order[:2], two
+    elif avg[order[0]] >= one:
+        cis, need = order[:1], one
+    else:
+        return None
+    if sum(1 for sh in shares if sum(sh.get(ci, 0.0) for ci in cis) >= 0.75 * need) < _HEAT_MIN_LAPS:
+        return None
+    top = order[0]
+    rises = [h["rise"][top][w] for h in laps if top in h["rise"]]
+    if sum(rises) / len(rises) < 1.0:
+        return None
+    tags = [h["cause"][top][0 if w < 2 else 1] for h in laps if top in h.get("cause", {})]
+    tags = [t for t in tags if t]
+    cause = max(set(tags), key=tags.count) if tags else None
+    if cause is not None and tags.count(cause) < max(2, (len(laps) + 1) // 2):
+        cause = None
+    return {"tyre": w, "corners": sorted(cis), "top": top, "share": sum(avg[ci] for ci in cis),
+            "peak": max(h["peak"][w] for h in laps[-2:]), "rise": sum(rises) / len(rises), "cause": cause,
+            "laps": len(shares)}
+
+
+def tyre_heat_text(fd, again=False):
+    """The finding as the engineer says it."""
+    turns = " and ".join(f"turn {ci + 1}" for ci in fd["corners"])
+    why = _HEAT_CAUSES.get(fd["cause"])
+    if len(fd["corners"]) > 1 and why:
+        why = f"at turn {fd['top'] + 1}, " + why.replace(" there", "").replace(" into it", " into the corner")
+    tail = f": {why}." if why else "."
+    name = WHEELS[fd["tyre"]].capitalize()
+    if again:
+        return f"{name} is hotter still, {fd['peak']:.0f} degrees. It's still {turns}{tail}"
+    return f"{name} is overheating. Most of it comes from {turns}{tail}"
+
+
+# --- brake heat by corner: the same record for the brake discs -------------------------------------------------
+# What "too hot" means depends on the disc, and no sim says what the disc is made of. Steel discs (road cars, GT3,
+# GT4, touring cars) are in trouble from about 700-750 °C: fade, boiling fluid, pads and discs wearing fast. Carbon
+# discs (F1, prototypes) run to about 1000 °C as a matter of course. So the mark is chosen like this:
+#   - RaceRoom gives each brake's own "hot" temperature: that is the mark.
+#   - F1 25: every car has carbon discs: 1000 °C.
+#   - ACC: every car has steel discs: 750 °C.
+#   - any other sim, where the disc is unknown: 1000 °C is too hot for any disc. Below that a brake is only called
+#     hot when it is above 700 °C AND at least 60 °C above what this car's brakes have peaked at on a normal lap of
+#     this session (the median of its clean laps). A car that sits at 800 °C lap after lap from the start is taken
+#     to be on carbon discs and nothing is said; a car that ran 640 °C and now peaks at 720 °C is called.
+# Cold brakes are never called: a cold mark is only meaningful for carbon, and outside F1 the disc is unknown.
+BRAKE_HOT_CARBON_C = 1000.0
+BRAKE_HOT_STEEL_C = 750.0
+_BRAKE_SUSPECT_C = 700.0    # an unknown disc: nothing below this is called
+_BRAKE_CLIMB_C = 60.0       # ...and only this far above the car's own normal lap
+_BRAKE_OWN_LAPS = 3         # clean laps before the car's own normal lap is known
+_BRAKE_WORSE_C = 40.0       # the same brakes again only when they are this much hotter
+_BRAKE_SIDE_C = 50.0        # one brake this much hotter than the other one on its axle: it is named alone
+_BRAKE_DRAG = 0.06          # share of the lap spent on the brake and the throttle together
+_BRAKE_DUCT_GAMES = {"ACC", "LMU", "rFactor 2", "AMS2"}     # sims whose setups have brake ducts
+
+
+def brake_hot_mark(game, sim_hot, own):
+    """The temperature above which this axle's brakes are called hot (see the note above). `sim_hot`: the sim's own
+    marks for the axle's two brakes, or None. `own`: the axle's peak on each clean lap of the session so far."""
+    if sim_hot:
+        return min(sim_hot)
+    if game == "F1 25":
+        return BRAKE_HOT_CARBON_C
+    if game == "ACC":
+        return BRAKE_HOT_STEEL_C
+    if len(own) < _BRAKE_OWN_LAPS:
+        return BRAKE_HOT_CARBON_C
+    normal = sorted(own)[len(own) // 2]
+    return min(BRAKE_HOT_CARBON_C, max(_BRAKE_SUSPECT_C, normal + _BRAKE_CLIMB_C))
+
+
+def brake_heat_lap(samples, corners, filled=None):
+    """One lap's brake heat, as tyre_heat_lap: each brake's peak and how far it rose through each corner (there may
+    be no corners yet: then the peaks alone), plus the share of the lap spent on both pedals at once."""
+    if not samples:
+        return None
+    rec = tyre_heat_lap(samples, corners) if corners else None
+    if rec is None:
+        if len(samples) < 20:
+            return None
+        vals = list(samples.values())
+        rec = {"peak": [max(v[w] for v in vals) for w in range(4)], "rise": {}, "cause": {}}
+    ov = (filled or {}).get("overlap")
+    rec["drag"] = sum(1 for x in ov if x) / len(ov) if ov else 0.0
+    return rec
+
+
+def brake_heat_finding(laps, marks):
+    """From the last few clean laps: the axle (or the one brake) that keeps running over its mark, the one or two
+    corners where most of the temperature goes in, and whether the driver rides the brake. `marks`: the hot mark
+    for the front and for the rear axle. None when no brake is hot lap after lap."""
+    laps = list(laps)[-_HEAT_LAPS:]
+    if len(laps) < _HEAT_MIN_LAPS:
+        return None
+    best = None
+    for ax, ws in enumerate(((0, 1), (2, 3))):
+        pk = [max(h["peak"][w] for w in ws) for h in laps]
+        if pk[-1] > marks[ax] and sum(1 for x in pk if x > marks[ax]) >= _HEAT_MIN_LAPS:
+            over = sum(pk) / len(pk) - marks[ax]
+            if best is None or over > best[0]:
+                best = (over, ax, ws, pk)
+    if best is None:
+        return None
+    _over, ax, (a, b), pk = best
+    wheel = None
+    for w, o in ((a, b), (b, a)):
+        d = [h["peak"][w] - h["peak"][o] for h in laps]
+        if d[-1] >= _BRAKE_SIDE_C and sum(1 for x in d if x >= _BRAKE_SIDE_C) >= _HEAT_MIN_LAPS:
+            wheel = w
+
+    def rise(r):
+        return r[wheel] if wheel is not None else max(r[a], r[b])
+    shares = []
+    for h in laps:
+        total = sum(rise(r) for r in h["rise"].values())
+        if total >= 20.0:
+            shares.append({ci: rise(r) / total for ci, r in h["rise"].items()})
+    corners, top, share = [], None, None
+    if len(shares) >= _HEAT_MIN_LAPS:
+        avg = {}
+        for sh in shares:
+            for ci, x in sh.items():
+                avg[ci] = avg.get(ci, 0.0) + x / len(shares)
+        order = sorted(avg, key=lambda ci: -avg[ci])
+        cis = order[:2] if len(order) > 1 and avg[order[1]] >= 0.6 * avg[order[0]] else order[:1]
+        # the same corner has to be one of the two biggest lap after lap, or no corner is named
+        if avg[order[0]] > 0 and sum(1 for sh in shares if order[0] in sorted(sh, key=lambda ci: -sh[ci])[:2]) \
+                >= _HEAT_MIN_LAPS:
+            corners, top, share = sorted(cis), order[0], sum(avg[ci] for ci in cis)
+    drag = sum(1 for h in laps if h.get("drag", 0.0) >= _BRAKE_DRAG) >= max(2, (len(laps) + 1) // 2)
+    return {"axle": ax, "wheel": wheel, "corners": corners, "top": top, "share": share, "peak": max(pk[-2:]),
+            "mark": marks[ax], "cause": "drag" if drag else None, "laps": len(laps)}
+
+
+def brake_heat_name(fd):
+    return f"{WHEELS[fd['wheel']]} brake" if fd["wheel"] is not None else ("front brakes", "rear brakes")[fd["axle"]]
+
+
+def brake_heat_text(fd, game=None, again=False):
+    """The finding as the engineer says it."""
+    one = fd["wheel"] is not None
+    who = brake_heat_name(fd).capitalize() + (" is" if one else " are")
+    turns = " and ".join(f"turn {ci + 1}" for ci in fd["corners"])
+    deg = f"{round(fd['peak'], -1):.0f} degrees"
+    if again:
+        return f"{who} hotter still, {deg}." + (f" It's still {turns}." if turns else "")
+    where = "" if not turns else (f" Most of it builds into {turns}." if fd["share"] >= 0.5
+                                  else f" The biggest share builds into {turns}.")
+    if fd["cause"] == "drag":
+        fix = (" You're on the brake and the throttle together for a good part of the lap: keep your foot clear of "
+               "the pedal between the stops.")
+    else:
+        opt = ("move the brake bias forward a touch" if fd["axle"] == 1 else
+               "open the brake ducts" if game in _BRAKE_DUCT_GAMES else "move the brake bias back a touch")
+        fix = f" Brake a touch earlier and lighter {'there' if turns else 'into the big stops'}, or {opt}."
+    return f"{who} getting very hot, {deg}.{where}{fix}"
+
+
+def brake_heat_html(coach):
+    """The Coach Report's paragraph on it, or ''."""
+    fd = coach.brake_heat() if hasattr(coach, "brake_heat") else None
+    if not fd:
+        return ""
+    one = fd["wheel"] is not None
+    out = (f"<p><strong>Brake heat:</strong> {brake_heat_name(fd)} peak{'s' if one else ''} at {fd['peak']:.0f}°C "
+           f"(called hot above {fd['mark']:.0f}°C for this car).")
+    if fd["corners"]:
+        out += (f" About {fd['share'] * 100:.0f}% of the heat {'it picks' if one else 'they pick'} up in the braking "
+                f"zones goes in at {' and '.join(f'Turn {ci + 1}' for ci in fd['corners'])}.")
+    if fd["cause"] == "drag":
+        out += " The brake and the throttle are on together for a good part of the lap."
+    return out + f" (last {fd['laps']} clean laps)</p>"
 
 
 class Coach:
@@ -7623,6 +8541,8 @@ class Coach:
         self._session_debrief_path = None
         self.pre_race_notes = {}
         self._last_tyre = None
+        self._heat = None                # tyre heat by corner (see _heat_lap)
+        self._bheat = None               # brake heat by corner (see _bheat_lap)
         self.last_setup_briefing = None
         self.last_setup_sheet = None
         self.applied_setup = None
@@ -7632,6 +8552,7 @@ class Coach:
         self._ai_analysis_busy = False
         self._debrief_parts = None
         self.goals = []                  # carried over from the last session here (see carry_goals)
+        self._bal_laps, self._bal_told, self._bal_fresh, self._bal_last = [], True, False, None   # car balance
         self._goals_said = set()
 
     _RE_SAFE_KEY = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -8887,7 +9808,8 @@ class Coach:
                 self.overlay.post(head=head)
         if not self.race_finished:
             if delta is not None and self.prev_i is not None and not f.in_pit and \
-                    (self.cfg.get("split_callouts") or self.cfg.get("talk_level", 1) >= 2):
+                    (self.cfg.get("split_callouts") or self.cfg.get("talk_level", 1) >= 2) and \
+                    not stage_splits_on(self.cfg, f.game):
                 for mark in (BINS // 3, 2 * BINS // 3):
                     if self.prev_i < mark <= i:
                         self.say("Matching your best." if abs(delta) < 0.05 else
@@ -8902,9 +9824,116 @@ class Coach:
                     self.cue_focus(f, i, now)
                     self.exit_feedback(i, now)
                     self.brake_countdown(f, i)
+        if f.game in RALLY_GAMES:
+            stage_coach_step(self, f, i, now)
         self.prev_i = i
+        if not self._bal_told and f.in_pit and f.speed < 3.0:
+            self._balance_pit_call(f, now)
         if self.crew is not None:
             self.crew.update(f, now)
+
+    # --- car balance from the driver's own laps (see balance_findings) ----------------------------------------
+    def _balance_note_lap(self, lap, filled, cov):
+        """Keep a clean, complete lap for the balance reading. Called once per finished lap."""
+        try:
+            if (filled is None or cov <= 0.80 or lap.invalid or lap.pit or lap.ctx_yellow or lap.ctx_traffic_s >= 5.0
+                    or self.race_finished):
+                return
+            f = self.last_frame
+            if f is not None and f.game in RALLY_GAMES:
+                return
+            if self._bal_fresh:                    # laps from before the last call were on the old setup
+                self._bal_laps, self._bal_fresh = [], False
+            self._bal_laps.append(balance_lap_record(filled, lap.px, lap.pz, self.track_len,
+                                                     wheels=bool(lap.wheels), rain=f.rain if f is not None else None))
+            del self._bal_laps[:-BAL_KEEP_LAPS]
+            self._bal_told = False
+        except Exception as e:
+            file_log(f"Car balance, lap: {type(e).__name__}: {e}")
+
+    def balance_report(self):
+        """The balance reading for the clean laps kept so far (balance_findings)."""
+        with self.lock:
+            laps, corners = list(self._bal_laps), list(self.corners)
+        rep = balance_findings(laps, corners, self.track_len)
+        if rep["enough"]:
+            self._bal_last = rep
+        return rep
+
+    def balance_to_sheet(self, rep):
+        """Add the reading's rows to the current setup sheet (at the end, unticked; rows already there are left
+        alone and never repeated). Returns the rows that were added."""
+        rows = list((rep or {}).get("rows") or ())
+        if not rows:
+            return []
+        P = SetupApplier.parse_item
+        with self.lock:
+            sheet = self.last_setup_sheet
+            if sheet is not None and sheet.get("key") not in (None, (self.key, self.session_id)):
+                sheet = None
+            items = list((sheet or {}).get("items") or ())
+            applied = set((sheet or {}).get("applied") or ())
+            added = []
+            for area, setting, change in rows:
+                want = P(area, setting, change)
+                same = [i for i, it in enumerate(items) if it[0] == area and it[1] == setting
+                        and (lambda r: (r.get("key"), r.get("op"), r.get("val")))(P(*it)) == (want.get("key"), want.get("op"), want.get("val"))]
+                if any(i not in applied for i in same):
+                    continue                        # already waiting on the sheet
+                if same:                            # the earlier one was applied: this is one more step
+                    change = change.replace(" click", " click more", 1) if " click" in change else change.replace(" %", " % more", 1)
+                    if any(tuple(it) == (area, setting, change) for it in items):
+                        continue
+                items.append((area, setting, change))
+                added.append((area, setting, change))
+            if not added:
+                return []
+            if sheet is None:
+                f = self.last_frame
+                sheet = {"title": f"{f.track} · {f.car}" if f is not None else "", "sim": f.game if f is not None else "",
+                         "race": (f.session or "").capitalize() if f is not None else "", "conditions": "", "grid": "",
+                         "items": [], "strategist": "", "coach": rep.get("line", ""), "source": "From your laps",
+                         "made": time.strftime("%d %b %H:%M"), "key": (self.key, self.session_id)}
+            sheet["items"] = items
+        self._publish_setup_sheet(sheet, popup="auto" if self.cfg.get("sheet_autopop", True) else "never")
+        return added
+
+    def _balance_pit_call(self, f, now):
+        """Stopped in the pits after enough clean laps: one line on what the laps showed, rows onto the sheet."""
+        self._bal_told = True
+        try:
+            if self.race_finished or f.session == "race" or f.game in RALLY_GAMES or len(self._bal_laps) < BAL_MIN_LAPS:
+                return
+            rep = self.balance_report()
+            if not rep["enough"] or not rep["line"]:
+                return
+            if rep["rows"] and not self.balance_to_sheet(rep):
+                return                              # nothing new since the last time it was said
+            self._bal_fresh = True
+            self.say(rep["line"], now, force=True)
+        except Exception as e:
+            file_log(f"Car balance, pit call: {type(e).__name__}: {e}")
+
+    def balance_answer(self):
+        """The spoken answer to "how's the balance?" / "what should I change on the setup?"."""
+        rep = self.balance_report()
+        if not rep["enough"]:
+            if rep["reason"] == "wet_changing":
+                return "The track's been changing between wet and dry, so I can't read the balance from these laps."
+            if rep["reason"] == "no_corners":
+                return "Give me a clean lap to map the corners first, then a few more to read the balance."
+            n = rep["laps"]
+            return (f"I need {BAL_MIN_LAPS} clean laps on this setup to read the balance, and I have "
+                    f"{n if n else 'none'}{' so far' if n else ' yet'}.")
+        if rep["rows"]:
+            added = self.balance_to_sheet(rep)
+            return rep["line"] if added else rep["line"].replace("I've put", "I already have").replace(" to try.", ".")
+        if rep["tips"]:
+            return rep["tips"][0] + " Nothing that says the setup needs changing."
+        seen = "steering" + (", the car's path" if rep["signals"]["path"] else "") + \
+               (" and wheel speeds" if rep["signals"]["wheels"] else "")
+        return (f"Nothing repeats over your last {rep['laps']} clean laps, going by {seen}: the balance reads neutral. "
+                f"I'd leave the setup alone.")
 
     def brake_countdown(self, f, i):
         """Three tones that land on your reference braking point: 1 s out, 0.5 s out, and BRAKE."""
@@ -9458,6 +10487,124 @@ class Coach:
         self._speak_setup_pair(s_out, c_out, cur_now, self._ai_sheet(sheet, s_out, c_out, src, ai_items) if sheet else None,
                                force=show, popup=pop, start=start)
 
+    # --- tyre heat by corner ------------------------------------------------------------------------------------
+    def _heat_state(self):
+        H = getattr(self, "_heat", None)
+        if H is None or H["corners"] != self.corners:       # the corners were re-mapped: the turn numbers moved
+            H = self._heat = {"corners": list(self.corners), "laps": deque(maxlen=_HEAT_LAPS), "said": {},
+                              "last": None, "finding": None}
+        return H
+
+    def _heat_lap(self, lap, filled, since_pit):
+        """A clean lap is in: keep its tyre heat by corner. Out-laps and laps under yellow say nothing about the
+        driver, and fresh tyres start the record again."""
+        try:
+            H = self._heat_state()
+            if since_pit == 0:
+                H["laps"].clear()
+                H["finding"] = None
+                return
+            if lap.ctx_yellow:
+                return
+            rec = tyre_heat_lap(getattr(lap, "heat", None), self.corners, filled)
+            if rec is None:
+                return
+            H["laps"].append(rec)
+            H["finding"] = tyre_heat_finding(H["laps"], len(self.corners))
+        except Exception as e:
+            file_log(f"Tyre heat by corner: {type(e).__name__}: {e}")
+
+    def tyre_heat(self):
+        """The current finding (see tyre_heat_finding), or None."""
+        H = getattr(self, "_heat", None)
+        return H["finding"] if H and H["corners"] == self.corners else None
+
+    def _heat_call(self, f, quiet):
+        """The line to say about it now, or None: once per tyre and corner unless it has got hotter since, a few
+        laps apart, and not while there's a car to race."""
+        fd = self.tyre_heat()
+        if fd is None or quiet:
+            return None
+        if getattr(self, "_traffic_now", False) or (f is not None and f.session == "race" and any(
+                g is not None and g < 1.0 for g in (f.gap_ahead, f.gap_behind))):
+            return None
+        H = self._heat
+        if H["last"] is not None and self.lap_no - H["last"] < _HEAT_CALL_GAP:
+            return None
+        key = (fd["tyre"], fd["top"])
+        was = H["said"].get(key)
+        if was is not None and fd["peak"] < was + _HEAT_WORSE_C:
+            return None
+        H["said"][key], H["last"] = fd["peak"], self.lap_no
+        return tyre_heat_text(fd, again=was is not None)
+
+    # --- brake heat by corner -----------------------------------------------------------------------------------
+    def _bheat_state(self):
+        H = getattr(self, "_bheat", None)
+        if H is None or H["corners"] != self.corners:       # the corners were re-mapped: the turn numbers moved
+            H = self._bheat = {"corners": list(self.corners), "laps": deque(maxlen=_HEAT_LAPS), "said": {},
+                               "last": None, "finding": None, "own": H["own"] if H else ([], []), "game": None}
+        return H
+
+    def _bheat_lap(self, lap, filled, since_pit):
+        """A clean lap is in: keep its brake heat by corner, as _heat_lap does for the tyres. The car's own normal
+        peak (see brake_hot_mark) is kept for the whole session; a pit stop only starts the last few laps again."""
+        try:
+            H = self._bheat_state()
+            if since_pit == 0:
+                H["laps"].clear()
+                H["finding"] = None
+                return
+            if lap.ctx_yellow:
+                return
+            rec = brake_heat_lap(getattr(lap, "bheat", None), self.corners, filled)
+            if rec is None:
+                return
+            f = self.last_frame
+            H["game"] = game = f.game if f is not None else (self.key[0] if self.key else None)
+            sim_hot = f.brake_hot if f is not None else None
+            H["laps"].append(rec)
+            marks = []
+            for ax, ws in enumerate(((0, 1), (2, 3))):
+                own = H["own"][ax]
+                own.append(max(rec["peak"][w] for w in ws))
+                del own[:-60]
+                marks.append(brake_hot_mark(game, [sim_hot[w] for w in ws] if sim_hot else None, own))
+            H["finding"] = brake_heat_finding(H["laps"], marks)
+        except Exception as e:
+            file_log(f"Brake heat by corner: {type(e).__name__}: {e}")
+
+    def brake_heat(self):
+        """The current finding (see brake_heat_finding), or None."""
+        H = getattr(self, "_bheat", None)
+        return H["finding"] if H and H["corners"] == self.corners else None
+
+    def brake_peaks(self):
+        """Each brake's peak on the last clean lap, or None."""
+        H = getattr(self, "_bheat", None)
+        return H["laps"][-1]["peak"] if H and H["laps"] else None
+
+    def _brake_call(self, f, quiet):
+        """The line to say about it now, or None. The rules of _heat_call: once per axle unless it has got hotter
+        since, a few laps apart, not while there's a car to race, and not on top of a call about the tyres."""
+        fd = self.brake_heat()
+        if fd is None or quiet:
+            return None
+        if getattr(self, "_traffic_now", False) or (f is not None and f.session == "race" and any(
+                g is not None and g < 1.0 for g in (f.gap_ahead, f.gap_behind))):
+            return None
+        H, T = self._bheat, getattr(self, "_heat", None)
+        if H["last"] is not None and self.lap_no - H["last"] < _HEAT_CALL_GAP:
+            return None
+        if T and T["last"] is not None and self.lap_no - T["last"] < 2:
+            return None
+        key = (fd["axle"], fd["wheel"])
+        was = H["said"].get(key)
+        if was is not None and fd["peak"] < was + _BRAKE_WORSE_C:
+            return None
+        H["said"][key], H["last"] = fd["peak"], self.lap_no
+        return brake_heat_text(fd, H["game"], again=was is not None)
+
     def finish_lap(self, lap_time, now):
         lap = self.lap
         self.lap_no += 1
@@ -9486,6 +10633,7 @@ class Coach:
             return
         cov = lap.coverage()
         filled = lap.filled() if cov >= 0.25 else None
+        self._balance_note_lap(lap, filled, cov)
         fuel_used = max(0.0, (lap.fuel_start or 0) - (lap.fuel_end or 0))
         if cov <= 0.80 or filled is None:
             if (in_race or self.ref is not None) and cov >= 0.25 and lap._samples >= 30 and not wall_timed:
@@ -9594,6 +10742,8 @@ class Coach:
         per = {ci: corner_metrics(filled, c) for ci, c in enumerate(self.corners)}
         self.history.append({"time": lap_time, "corners": per, "fuel": fuel_used,
                              "invalid": False, "pit": False})
+        self._heat_lap(lap, filled, since_pit)
+        self._bheat_lap(lap, filled, since_pit)
         improved = []
         changed = False
         for ci, m in per.items():
@@ -9707,12 +10857,23 @@ class Coach:
                 extras.append("Tyre pressures are high, drop them in the next stop.")
             elif lap.min_press < 25.5 and self.lap_no > 3:
                 extras.append("Tyre pressures are low.")
-        if crew_eng:
+        heat_line = self._heat_call(f, bool(excuse) or not (crew_eng or self.cfg.get("talk_level", 1) > 0))
+        if heat_line and crew_eng:
+            self.crew.say("engineer", heat_line, now)
+        elif heat_line:
+            parts.append(heat_line)
+        elif crew_eng:
             pass
         elif lap.max_temp and lap.max_temp > 105:
             extras.append("Tyres are running hot, be smoother on entry.")
         elif lap.min_temp and lap.min_temp < 60 and self.lap_no > 2:
             extras.append("Tyres are still cold, lean on them a bit more.")
+        brake_line = None if heat_line else self._brake_call(
+            f, bool(excuse) or not (crew_eng or self.cfg.get("talk_level", 1) > 0))
+        if brake_line and crew_eng:
+            self.crew.say("engineer", brake_line, now)
+        elif brake_line:
+            parts.append(brake_line)
         if chatty:
             parts += extras
         elif extras and not excuse and self.lap_no % 2 == 0:
@@ -9868,6 +11029,8 @@ class Coach:
                     )
                 elif f is not None and f.wheel_kmh is not None:
                     parts.append("Pedal discipline was clean with zero lock-ups or wheelspin logged.")
+            if rally:
+                parts += stage_debrief_parts(self)
             if f and f.fuel > 0 and not rally:
                 parts.append(f"You boxed with {f.fuel:.1f} {fuel_unit(f.game)} of fuel remaining.")
             path = self.end_session(ai_speak=speak)
@@ -9970,6 +11133,19 @@ class Coach:
                 "fuel_l": round(f.fuel, 1) if f else None,
                 "fuel_unit": fuel_unit(f.game) if f else None,
                 "tyre_core_temps_c": [round(x) for x in f.tyre_temps] if f and f.tyre_temps else None,
+                "tyre_heat_by_corner": ((lambda h_: {"tyre": WHEELS[h_["tyre"]], "peak_c": round(h_["peak"]),
+                                                     "turns": [ci + 1 for ci in h_["corners"]],
+                                                     "share_of_heat_pct": round(h_["share"] * 100),
+                                                     "likely_cause": _HEAT_CAUSES.get(h_["cause"])} if h_ else None)
+                                        (self.tyre_heat())),
+                "brake_temps_c": [round(x) for x in f.brake_temps] if f and f.brake_temps else None,
+                "brake_peak_temps_last_lap_c": ((lambda p_: [round(x) for x in p_] if p_ else None)(self.brake_peaks())),
+                "brake_heat_by_corner": ((lambda h_: {"brakes": brake_heat_name(h_), "peak_c": round(h_["peak"]),
+                                                      "called_hot_above_c": round(h_["mark"]),
+                                                      "turns": [ci + 1 for ci in h_["corners"]],
+                                                      "share_of_heat_pct": round(h_["share"] * 100) if h_["corners"] else None,
+                                                      "riding_the_brake_on_throttle": h_["cause"] == "drag"} if h_ else None)
+                                         (self.brake_heat())),
                 "track_length_m": self.track_len,
                 "lap_time_consistency_s": round(stdev([h["time"] for h in self.history[-6:] if not h.get("pit") and not h.get("invalid")] or [h["time"] for h in self.history[-6:]]), 3),
                 "coach_personality": self.cfg.get("coach_personality", DEFAULT_CONFIG["coach_personality"]),
@@ -10086,6 +11262,464 @@ CANNED_SALTY = {
 }
 
 
+# --- rally stages: splits against your best run, and hazard calls learned from your earlier runs ----------------
+# The rally sims send no pace notes, so nothing here reads the game's own. Everything comes from the driver's
+# telemetry: the best run's clock (the reference), and where earlier runs of the same stage braked hard from
+# speed, stopped, went off, lost seconds or ended. Those are kept per sim / stage / car next to the reference,
+# in <name>-<code>.stage (not .json: the References tab lists every .json there as a lap).
+STAGE_RUNS_KEPT = 8
+STAGE_MAX_HAZARDS = 6
+STAGE_CHUNKS = 100                      # a run's clock is kept at every 1 % of the stage, to find where time went
+
+
+def stage_sections(track_len):
+    """How many sections a stage is cut into: one about every 1.5 km, four to eight (five when the length is unknown)."""
+    if not track_len:
+        return 5
+    return max(4, min(8, int(round(track_len / 1500.0))))
+
+
+def stage_splits_on(cfg, game):
+    return game in RALLY_GAMES and bool(cfg.get("stage_splits", True))
+
+
+def stage_gap_words(d):
+    """'4 tenths up' (quicker than the best run), '1.2 down', or 'level'."""
+    a = abs(d)
+    if a < 0.05:
+        return "level"
+    n = round(a * 10)
+    amt = f"{a:.1f}" if a >= 0.95 else ("a tenth" if n <= 1 else f"{n} tenths")
+    return f"{amt} {'up' if d < 0 else 'down'}"
+
+
+def stage_notes_path(store, key):
+    import hashlib
+    code = hashlib.sha1("\x00".join(str(x) for x in key).encode("utf-8")).hexdigest()[:8]
+    return os.path.join(store, re.sub(r"[^A-Za-z0-9_.-]+", "_", "__".join(str(x) for x in key)) + f"-{code}.stage")
+
+
+def stage_hazards(runs, track_len=None, limit=STAGE_MAX_HAZARDS):
+    """The few places worth a warning on the next run, from the stored runs (oldest first) of one stage:
+    [(bin, kind, text)], in stage order. kind 'brake': heavy braking from speed at the same place on two or more
+    runs. Otherwise trouble on an earlier run ('off', 'stop', 'loss', 'end'), dropped once the two latest runs
+    through there were clean."""
+    near = max(int(0.015 * BINS), int(60.0 * BINS / track_len) if track_len else 0)
+    apart = max(int(0.02 * BINS), int(200.0 * BINS / track_len) if track_len else 0)
+    first = int(0.015 * BINS)
+    trouble = []
+    for ri, r in enumerate(runs):
+        for b, kind, loss in r.get("inc", ()):
+            if b < first:
+                continue
+            later = [x for x in runs[ri + 1:] if x.get("end", 0) >= b + near]
+            again = [x for x in later if any(abs(e[0] - b) <= near for e in x.get("inc", ()))]
+            if again or len(later) >= 2:
+                continue                # a later run has it too (counted there), or it has been clean twice since
+            n = 1 + sum(1 for x in runs[:ri] if any(abs(e[0] - b) <= near for e in x.get("inc", ())))
+            rank = {"off": 3, "stop": 3, "end": 2, "loss": 1}.get(kind, 0)
+            trouble.append(((0 if later else 100) + 10 * n + 5 * rank + min(float(loss or 0), 9.0), b, kind, loss, not later))
+    events = sorted((e[0], e[1], e[2], ri) for ri, r in enumerate(runs) for e in r.get("brakes", ()) if e[0] >= first)
+    groups = []
+    for e in events:
+        if groups and e[0] - groups[-1][-1][0] <= near:
+            groups[-1].append(e)
+        else:
+            groups.append([e])
+    brakes = []
+    for g in groups:
+        if len({e[3] for e in g}) >= 2:
+            drop = sum(e[2] for e in g) / len(g)
+            brakes.append((drop + 0.3 * sum(e[1] for e in g) / len(g), min(e[0] for e in g)))
+    picked = []
+
+    def take(b, kind, text):
+        if len(picked) < limit and all(abs(b - p[0]) >= apart for p in picked):
+            picked.append((b, kind, text))
+    said = {"off": ("you went off last time", "you've gone off here before"),
+            "stop": ("you came to a stop last time", "you've stopped here before"),
+            "end": ("your last run ended here", "a run ended here before")}
+    for _score, b, kind, loss, last in sorted(trouble, reverse=True)[:3]:
+        if kind == "loss":
+            secs = int(round(loss or 0))
+            words = (f"you lost {secs} seconds last time" if last and secs >= 2 else
+                     "you lost time last time" if last else "you've lost time here before")
+        else:
+            words = said.get(kind, said["stop"])[0 if last else 1]
+        take(b, kind, f"Care here, {words}.")
+    for _score, b in sorted(brakes, reverse=True):
+        take(b, "brake", None)
+    return sorted(picked)
+
+
+class StageCoach:
+    """One per Coach, stepped once a frame on a rally stage (see stage_coach_step)."""
+
+    def __init__(self, coach):
+        self.c = coach
+        self.key = None
+        self._new_stage(None)
+
+    def _new_stage(self, f):
+        self.path = stage_notes_path(self.c.store_dir, self.key) if self.key else None
+        self.runs = self._load() if self.key else []
+        self.hazards = []
+        self.run = None
+        self.laps = f.laps_done if f is not None else None
+        self.last = None                # the last finished run: time, best before it, sections
+        self.finished = 0
+        self._hist_n = len(self.c.history)
+
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                d = json.load(fh)
+            runs = d.get("runs") if isinstance(d, dict) else None
+            good = []
+            for r in runs if isinstance(runs, list) else ():
+                if isinstance(r, dict):
+                    good.append({"d": str(r.get("d", "")), "time": r.get("time") if _sane_num(r.get("time")) else None,
+                                 "end": int(r.get("end", 0)),
+                                 "brakes": [[int(e[0]), float(e[1]), float(e[2])] for e in r.get("brakes", ())],
+                                 "inc": [[int(e[0]), str(e[1]), float(e[2])] for e in r.get("inc", ())]})
+            return good[-STAGE_RUNS_KEPT:]
+        except FileNotFoundError:
+            return []
+        except Exception as e:
+            file_log(f"Stage notes not read ({type(e).__name__}: {e})")
+            return []
+
+    def _save(self):
+        try:
+            os.makedirs(self.c.store_dir, exist_ok=True)
+            write_file_atomic(self.path, json.dumps({"v": 1, "key": list(self.key), "runs": self.runs},
+                                                    separators=(",", ":")))
+        except Exception as e:
+            self.c.log(f"Couldn't save the stage notes: {e}")
+
+    # --- one run -------------------------------------------------------------------------------------------
+    def _best(self, n):
+        """The best run's clock at the split marks and at every 1 % of the stage (None before there is one)."""
+        c = self.c
+        ref = c.ref
+        if ref is None or c.ref_source == "starter" or not c.best_time:
+            return None
+        t = ref.get("t")
+        if not isinstance(t, list) or len(t) != BINS:
+            return None
+        T = float(c.best_time)
+        marks = [0.0] + [t[k * BINS // n] for k in range(1, n)] + [T]
+        chunks = [0.0] + [t[k * BINS // STAGE_CHUNKS] for k in range(1, STAGE_CHUNKS)] + [T]
+        if any(x != x for x in marks) or any(x != x for x in chunks):
+            return None
+        return {"time": T, "marks": marks, "chunks": chunks}
+
+    def _new_run(self, f, i):
+        n = stage_sections(f.track_len or self.c.track_len)
+        self.hazards = stage_hazards(self.runs, f.track_len or self.c.track_len)
+        for d in (100, 150, 200, 250):
+            if any(h[1] == "brake" for h in self.hazards):
+                self.c.voice.prefetch(f"Heavy braking in {d}.")
+        for h in self.hazards:
+            if h[2]:
+                self.c.voice.prefetch(h[2])
+        return {"n": n, "i": i, "t": f.cur_time, "hi": i, "done": False, "best": None,
+                "marks": [0.0] + [None] * n, "chunks": [0.0] + [None] * STAGE_CHUNKS,
+                "pending": None, "called": set(), "bz": None, "fast": None, "brakes": [], "inc": [],
+                "off": False, "off_n": 0, "frames": 0}
+
+    def _advance(self, r, f, i):
+        """Clock at the marks just passed, and what this frame says about braking and trouble. Returns the
+        split marks crossed on this frame."""
+        prev, t0, t1 = r["i"], r["t"], f.cur_time
+        crossed = []
+        if prev < i <= prev + BINS // 10 and t1 >= t0:
+            span = i - prev
+            for arr, parts in ((r["marks"], r["n"]), (r["chunks"], STAGE_CHUNKS)):
+                k = prev * parts // BINS + 1
+                while k < parts and k * BINS // parts <= i:
+                    b = k * BINS // parts
+                    if b > prev and arr[k] is None:
+                        arr[k] = t0 + (t1 - t0) * (b - prev) / span
+                        if arr is r["marks"]:
+                            crossed.append(k)
+                    k += 1
+        r["i"], r["t"] = i, t1
+        if i > r["hi"]:
+            r["hi"] = i
+        r["frames"] += 1
+        bz = r["bz"]
+        if bz is None:
+            if f.brake > 0.15 and f.speed >= 90:
+                r["bz"] = [i, f.speed, f.speed, f.brake, t1]
+        else:
+            if f.speed < bz[2]:
+                bz[2] = f.speed
+            if f.brake > bz[3]:
+                bz[3] = f.brake
+            if f.brake < 0.08 or t1 - bz[4] > 8.0:
+                if bz[3] >= 0.6 and bz[1] - bz[2] >= 40:
+                    r["brakes"].append([bz[0], round(bz[1]), round(bz[1] - bz[2])])
+                r["bz"] = None
+        if f.speed >= 60:
+            r["fast"] = (i, t1)
+        elif f.speed < 8 and r["fast"] is not None and int(0.01 * BINS) < i < int(0.985 * BINS):
+            if t1 - r["fast"][1] < 6.0:
+                r["inc"].append([r["fast"][0], "stop", 0.0])
+            r["fast"] = None
+        if f.off_track:
+            r["off_n"] += 1
+            if not r["off"]:
+                r["off"] = True
+                r["inc"].append([i, "off", 0.0])
+        else:
+            r["off"] = False
+        return crossed
+
+    def _close(self, r, total=None):
+        """Put a run (finished, or given up part-way) into the stage notes."""
+        given_up = total is None
+        if given_up and r["hi"] < int(0.03 * BINS):
+            return                      # restarted off the line: nothing learned
+        near = int(0.02 * BINS)
+        inc = [e for e in r["inc"] if e[1] != "off"]
+        if r["off_n"] <= 0.15 * max(1, r["frames"]):         # 'off' most of the run: the sim's flag means nothing here
+            inc += [e for e in r["inc"] if e[1] == "off"]
+        best = r["best"]
+        if best is not None:
+            ch = list(r["chunks"])
+            if not given_up:
+                ch[STAGE_CHUNKS] = total
+            bc = best["chunks"]
+            loss = [(ch[k + 1] - ch[k]) - (bc[k + 1] - bc[k]) if ch[k] is not None and ch[k + 1] is not None else 0.0
+                    for k in range(STAGE_CHUNKS)]
+            k = 0
+            while k < STAGE_CHUNKS:
+                two = loss[k] + (loss[k + 1] if k + 1 < STAGE_CHUNKS else 0.0)
+                if loss[k] >= 2.0 or two >= 2.5:
+                    b = k * BINS // STAGE_CHUNKS
+                    hit = [e for e in inc if -near <= e[0] - b <= 2 * near]
+                    if hit:
+                        hit[0][2] = round(max(two, loss[k]), 1)
+                    else:
+                        inc.append([b, "loss", round(max(two, loss[k]), 1)])
+                    k += 3
+                else:
+                    k += 1
+        if given_up and r["hi"] < int(0.97 * BINS) and not any(r["hi"] - 2 * near <= e[0] for e in inc):
+            inc.append([max(0, r["hi"] - near // 2), "end", 0.0])
+        kept, last_b = [], {}
+        for e in sorted(inc):
+            if e[0] - last_b.get(e[1], -BINS) >= near:
+                kept.append(e)
+                last_b[e[1]] = e[0]
+        self.runs.append({"d": time.strftime("%Y-%m-%d %H:%M"), "time": round(total, 3) if total else None,
+                          "end": r["hi"] if given_up else BINS - 1, "brakes": r["brakes"], "inc": kept})
+        self.runs = self.runs[-STAGE_RUNS_KEPT:]
+        self._save()
+
+    def _finish(self, r, f, now, heard):
+        c = self.c
+        total = f.last_time if f.last_time > 10 else r["t"]
+        r["done"] = True
+        if total <= 10:
+            return
+        before = len(stage_hazards(self.runs, f.track_len or c.track_len))
+        self._close(r, total)
+        self.finished += 1
+        best, n = r["best"], r["n"]
+        mk = r["marks"][:n] + [total]
+        rows = []
+        for k in range(n):
+            t = mk[k + 1] - mk[k] if mk[k] is not None and mk[k + 1] is not None else None
+            bt = best["marks"][k + 1] - best["marks"][k] if best is not None else None
+            rows.append((t, bt, t - bt if t is not None and bt is not None else None))
+        self.last = {"time": total, "best": best["time"] if best else None, "sections": rows, "run": self.finished,
+                     "len": f.track_len or c.track_len}
+        if not stage_splits_on(c.cfg, f.game):
+            return
+        parts = []
+        if not heard:
+            parts.append(f"Stage time {fmt_time(total)}" + (f", {stage_gap_words(total - best['time'])}"
+                                                           + ("" if abs(total - best["time"]) < 0.05 else " on your best")
+                                                           if best else "") + ".")
+        line = self.section_line()
+        if line:
+            parts.append(line)
+        elif best is None:
+            parts.append("Stage splits start on your next run.")
+        after = len(stage_hazards(self.runs, f.track_len or c.track_len))
+        if after > before and c.cfg.get("stage_hazards", True):
+            parts.append(f"{after} hazard {'call' if after == 1 else 'calls'} ready for the next run.")
+        if parts:
+            c.say(" ".join(parts), now, force=True)
+
+    def section_line(self):
+        """The one section of the last run that cost the most (or, on a quicker run, gained the most)."""
+        d = self.last
+        if not d or d["best"] is None:
+            return None
+        gaps = [(g, k + 1) for k, (_t, _bt, g) in enumerate(d["sections"]) if g is not None]
+        if not gaps:
+            return None
+        if d["time"] < d["best"]:
+            g, k = min(gaps)
+            return f"Biggest gain, section {k}, {tenths(g)}." if g <= -0.05 else None
+        g, k = max(gaps)
+        return f"Section {k} cost you most, {tenths(g)}." if g >= 0.05 else None
+
+    # --- every frame ---------------------------------------------------------------------------------------
+    def step(self, f, i, now):
+        c = self.c
+        if c.key != self.key:
+            if self.key is not None and self.run is not None and not self.run["done"]:
+                self._close(self.run)   # left for another stage part-way: still worth remembering
+            self.key = c.key
+            self._new_stage(f)
+        r = self.run
+        heard = False
+        if len(c.history) > self._hist_n:
+            h = c.history[-1]
+            heard = not (h.get("partial") or h.get("pit") or h.get("invalid"))
+        self._hist_n = len(c.history)
+        back = r is not None and (f.cur_time < r["t"] - 1.0 or i < r["i"] - BINS // 5)
+        if self.laps is None:
+            self.laps = f.laps_done
+        if f.laps_done > self.laps:
+            if r is not None and not r["done"]:
+                if not back and not f.restart:
+                    self._advance(r, f, i)
+                self._finish(r, f, now, heard)
+        elif f.laps_done < self.laps:
+            back = True
+        self.laps = f.laps_done
+        if r is None or back or f.restart:
+            if r is not None and not r["done"]:
+                self._close(r)
+            r = self.run = self._new_run(f, i)
+        if r["done"]:
+            return
+        if r["best"] is None:
+            r["best"] = self._best(r["n"])
+        crossed = self._advance(r, f, i)
+        if f.in_pit:
+            return
+        cfg = c.cfg
+        to_hazard = None
+        if self.hazards and cfg.get("stage_hazards", True) and f.speed > 30:
+            to_hazard = self._call_hazards(r, f, i, now)
+        if stage_splits_on(cfg, f.game):
+            best = r["best"]
+            for k in crossed:
+                if best is not None and f.cur_time > 1:
+                    r["pending"] = (f"Split {k}, {stage_gap_words(r['marks'][k] - best['marks'][k])}.", now)
+            p = r["pending"]
+            if p is not None:
+                # not while the driver has their hands full (waits up to 4 s), and never over a hazard call
+                age = now - p[1]
+                busy = (f.brake > 0.5 or abs(f.steer) > 0.35) and age < 4.0
+                if age > 10.0:
+                    r["pending"] = None             # too old to mean anything
+                elif not busy and (to_hazard is None or to_hazard > 10.0) and c.say(p[0], now):
+                    r["pending"] = None
+
+    def _call_hazards(self, r, f, i, now):
+        """Say the warning for a hazard coming up. Returns the seconds to the next one not yet called (or None)."""
+        c = self.c
+        L = f.track_len or c.track_len
+        v = f.speed / 3.6
+        called = r["called"]
+        for hz in self.hazards:
+            b, kind, text = hz
+            if b in called:
+                continue
+            if b <= i:
+                called.add(b)
+                continue
+            lead = 4.5 if kind == "brake" else 5.0
+            if L:
+                dist = (b - i) * L / BINS
+                secs = dist / v
+            else:                               # no stage length: time it from the best run's clock
+                best = r["best"]
+                if best is None:
+                    continue
+                t = c.ref["t"] if c.ref is not None else None
+                if not t or len(t) != BINS:
+                    continue
+                dist, secs = None, t[b] - t[i]
+            if secs > lead + 1.0:
+                return secs                     # hazards are in stage order: the rest are further away
+            if kind == "brake":
+                lat = c.voice.latency("Heavy braking in 150.")
+                if dist is None:
+                    text = "Heavy braking ahead."
+                else:
+                    text = f"Heavy braking in {max(50, int(round((dist - v * (lat + 0.4)) / 50.0)) * 50)}."
+            else:
+                lat = c.voice.latency(text)
+            if secs < 1.5 + lat:
+                called.add(b)                   # too late to be any use
+            elif secs <= lead + lat and c.say(text, now, kind="cue"):
+                called.add(b)
+            else:
+                return secs
+        return None
+
+
+def stage_coach_step(coach, f, i, now):
+    """Coach hook, once a frame on a rally stage."""
+    try:
+        sc_ = getattr(coach, "_stage", None)
+        if sc_ is None:
+            sc_ = coach._stage = StageCoach(coach)
+        sc_.step(f, i, now)
+    except Exception as e:
+        if getattr(coach, "_stage_err", None) != str(e):
+            coach._stage_err = str(e)
+            file_log("Stage coaching: " + traceback.format_exc())
+
+
+def stage_debrief_parts(coach):
+    """Sentences for the spoken stage debrief: the last run's sections against the best run before it."""
+    s = getattr(coach, "_stage", None)
+    d = s.last if s is not None and s.key == coach.key else None
+    if not d or d["best"] is None:
+        return []
+    gaps = [(g, k + 1) for k, (_t, _bt, g) in enumerate(d["sections"]) if g is not None]
+    if not gaps:
+        return []
+    out = []
+    (lo, k_lo), (hi, k_hi) = min(gaps), max(gaps)
+    if hi >= 0.05:
+        out.append(f"On your last run, section {k_hi} of {len(d['sections'])} cost you most, {tenths(hi)} against your best run.")
+    if lo <= -0.05:
+        out.append(f"Section {k_lo} was your strongest, {tenths(lo)} quicker.")
+    n = len(stage_hazards(s.runs, d.get("len"))) if coach.cfg.get("stage_hazards", True) else 0
+    if n:
+        out.append(f"I have {n} hazard {'call' if n == 1 else 'calls'} for your next run here.")
+    return out
+
+
+def stage_sections_html(coach):
+    """Coach Report, rally stages: the last finished run section by section."""
+    import html
+    s = getattr(coach, "_stage", None)
+    d = s.last if s is not None and s.key == coach.key else None
+    if not d:
+        return ""
+    n, L = len(d["sections"]), d.get("len")
+    rows = []
+    for k, (t, _bt, g) in enumerate(d["sections"]):
+        where = f" <span style=\"color:var(--mut)\">{k * L / n / 1000:.1f}–{(k + 1) * L / n / 1000:.1f} km</span>" if L else ""
+        rows.append(f"<tr><td>Section {k + 1}{where}</td><td>{'—' if t is None else fmt_time(t).replace(' ', ':')}</td>"
+                    f"<td>{'—' if g is None else f'{g:+.2f}'}</td></tr>")
+    gap = "" if d["best"] is None else f", {d['time'] - d['best']:+.2f} against your best before it"
+    note = html.escape(f"Run {d['run']}: {fmt_time(d['time']).replace(' ', ':')}{gap}.")
+    return (f"<h2>Stage sections</h2><p class=\"sub\">{note}</p><div class=\"wrap\"><table><tr><th>Section</th><th>Time</th>"
+            f"<th>Gap to best</th></tr>{''.join(rows)}</table></div>")
+
+
 _RE_NAME_SPLIT = re.compile(r"[_\s]+")
 _RE_MODEL_YEAR = re.compile(r"(19|20)\d\d")
 _MOD_PREFIXES = frozenset(("ks", "rss", "vrc", "urd", "acf", "rt"))
@@ -10113,6 +11747,49 @@ def nice_name(raw):
             out.append(w[:1].upper() + w[1:])
     return " ".join(out) or s
 
+
+
+@dataclass
+class RacePlan:
+    """The race plan as it stands right now, worked out again from the car's fuel, the laps left and the stops
+    the setup sheet planned. Small and explicit so the re-plan (and its tests) can compare one with the next."""
+    stops: int                          # pit stops still to make
+    stop_by: Optional[int]              # latest lap (as the driver counts them) to make the next one; None with no stop
+    fuel_add: Optional[float]           # fuel to take at the next stop; None for "fill it", 0.0 for none
+    reason: str                         # "fuel", "planned" (a stop the setup sheet owes), "save" or "none"
+    save: float = 0.0                   # fuel to save each lap to reach the end without a stop
+    short: float = 0.0                  # fuel missing to reach the end from here (negative: spare)
+    fits_now: Optional[bool] = None     # would a stop right now take enough to finish? None: tank size unknown
+    last_lap: int = 0                   # the lap the race ends on
+    fpl: float = 0.0                    # fuel a lap this was worked out with
+    game: str = ""
+    limit: str = "fuel"                 # what ends the stint first: "fuel", or "energy" (virtual energy)
+    efits: Optional[bool] = None        # would the energy of a stop right now reach the end? None: no energy data
+
+    def words(self):
+        """The plan in one or two short sentences."""
+        u = fuel_unit(self.game)
+        if self.stops and self.limit == "energy":
+            if self.stops == 1:
+                fuel = (f" Add about {self.fuel_add:.0f} {fuel_unit(self.game, round(self.fuel_add))} when you do."
+                        if self.fuel_add else "")
+                return f"Energy is the limit, not fuel. We need to stop by lap {self.stop_by}.{fuel}"
+            return (f"Energy is the limit, not fuel. {self.stops} stops to go, the next by lap {self.stop_by}. "
+                    "Fill it up each time.")
+        if not self.stops:
+            if self.reason == "save":
+                return f"No stop. Save {self.save:.2f} {u} a lap and we make the end."
+            return "No more stops. Fuel's good to the end."
+        if self.reason == "planned":
+            n = "One planned stop" if self.stops == 1 else f"{self.stops} planned stops"
+            fuel = (f"Add about {self.fuel_add:.0f} {fuel_unit(self.game, round(self.fuel_add))} when you do."
+                    if self.fuel_add else "Fuel's fine to the end.")
+            return f"{n} still to make, by lap {self.stop_by} at the latest. {fuel}"
+        if self.stops == 1:
+            add = (f", adding about {self.fuel_add:.0f} {fuel_unit(self.game, round(self.fuel_add))}"
+                   if self.fuel_add else "")
+            return f"One stop to go for fuel, by lap {self.stop_by} at the latest{add}."
+        return f"{self.stops} stops to go for fuel, the next by lap {self.stop_by}. Fill it up each time."
 
 
 class Crew:
@@ -10408,6 +12085,7 @@ class Crew:
     def _track_stops(self, f, now, moving):
         """Refuels (fuel climbs a little each frame in most sims) and tyre/repair-only stops (stationary in the box).
         Each pit visit starts at most one new stint."""
+        self._caution_pace_track(f, now)
         self._time_pit_visit(f, now)
         if not f.in_pit:
             self._stop_t, self._stop_counted = None, False
@@ -10454,6 +12132,72 @@ class Crew:
         v = (self.cfg.get("pit_loss") or {}).get(self._pit_key(f)) if f else None
         return float(v) if isinstance(v, (int, float)) and 5.0 < v < 180.0 else None
 
+    def pit_loss_caution(self, f):
+        """What a pit stop costs here under safety car or full-course yellow, against staying out at the caution's
+        pace: measured this session or in an earlier race at this track. None until one has been timed. It can be
+        around zero or below where the pit lane is quicker than the queue behind the safety car."""
+        v = (self.cfg.get("pit_loss_caution") or {}).get(self._pit_key(f)) if f else None
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and -60.0 < v < 180.0 else None
+
+    def pit_lane_frac(self, f):
+        """The share of the lap between pit entry and pit exit, from timed stops at this track (None before one)."""
+        v = (self.cfg.get("pit_lane_frac") or {}).get(self._pit_key(f)) if f else None
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0.0 < v < 0.6 else None
+
+    def _caution_pace_track(self, f, now):
+        """Follow the car's progress round the lap while a caution is out, so the pace being run under it can be
+        measured (see _caution_pace). Cleared when the caution ends, the clock jumps or the car goes backwards."""
+        cp = getattr(self, "_cp", None)
+        if f.session != "race" or f.flag not in self.CAUTION_FLAGS:
+            if cp is not None:
+                self._cp = None
+            return
+        if f.in_pit:
+            return
+        at = f.laps_done + f.pct
+        if cp is None or cp["gen"] != getattr(self, "_gen", 0):
+            cp = self._cp = {"gen": getattr(self, "_gen", 0), "t0": now, "xs": deque()}
+        xs = cp["xs"]
+        if xs and (now - xs[-1][0] > 2.0 or at < xs[-1][1] - 0.001 or at - xs[-1][1] > 0.05):
+            xs.clear()                                   # a pause, a pit visit or a jump: start the window again
+        xs.append((now, at))
+        while xs and now - xs[0][0] > 25.0:
+            xs.popleft()
+
+    def _caution_pace(self, now):
+        """Seconds a lap at the pace being run under this caution, or None until it has been run for long enough:
+        at least ten seconds of track running, not counting the first five while the field is still slowing."""
+        cp = getattr(self, "_cp", None)
+        if not cp:
+            return None
+        xs = [x for x in cp["xs"] if x[0] >= cp["t0"] + 5.0]
+        if len(xs) < 2 or now - xs[-1][0] > 2.0:
+            return None
+        took, gone = xs[-1][0] - xs[0][0], xs[-1][1] - xs[0][1]
+        if took < 10.0 or gone < 0.002:
+            return None
+        pace = took / gone
+        return pace if 20.0 < pace < 3600.0 else None
+
+    def _caution_stop_cost(self, f, now):
+        """What a stop costs under this caution: (seconds, the green-flag cost or None, measured?) or None.
+        A caution stop timed at this track is used as it is. Without one it is worked out from the green-flag
+        stop. With T the time from pit entry to pit exit (limiter and stationary time, the same under any flag),
+        p the share of the lap the pit lane bypasses, Lg the green lap time and Lc the lap time being run under
+        this caution, the track the pit lane bypasses takes p*Lg at racing speed and p*Lc at the caution's pace:
+            green cost    Cg = T - p*Lg          (what the stop timer measures)
+            caution cost  Cc = T - p*Lc = Cg - p*(Lc - Lg) = Cg - p*Lg*(Lc/Lg - 1)
+        So the saving is the extra time the field needs for the bypassed stretch; the stationary time isn't
+        touched. p comes from the timed green stop; without it, Cg, Lg or Lc there is no estimate."""
+        green = self.pit_loss(f)
+        got = self.pit_loss_caution(f)
+        if got is not None:
+            return (got, green, True)
+        p, lc, lg = self.pit_lane_frac(f), self._caution_pace(now), self.avg_lap()
+        if green is None or p is None or lc is None or not lg:
+            return None
+        return (min(green, green - p * (lc - lg)), green, False)
+
     def _time_pit_visit(self, f, now):
         """Time each race pit stop from pit-lane entry to exit and take off what that stretch of track costs at
         racing speed: what's left is the stop's real cost. Said once at the pit exit and kept for the track."""
@@ -10465,7 +12209,11 @@ class Crew:
                 served = bool(f.penalty_stops and any(f.penalty_stops))
                 self._pit_visit = v = {"t": now, "at": f.laps_done + f.pct, "stopped": False, "ok": not served,
                                        "seen": now}
+                # a stop under caution is timed against the caution's pace and kept apart from the green ones
+                v["flags"] = {f.flag in self.CAUTION_FLAGS}
+                v["pace"] = self._caution_pace(now)
             elif v is not None:
+                v.setdefault("flags", set()).add(f.flag in self.CAUTION_FLAGS)
                 if now - v["seen"] > 2.0:                # the game was paused: the clock no longer means anything
                     v["ok"] = False
                 if f.speed < 1.0:
@@ -10481,6 +12229,36 @@ class Crew:
         gone, took = (f.laps_done + f.pct) - v["at"], now - v["t"]
         if not (v["ok"] and v["stopped"] and now - v["seen"] <= 2.0 and lap and 0.0 < gone < 0.6
                 and 8.0 < took < 300.0 and f.session == "race"):
+            return
+        flags = v.get("flags") or {False}
+        flags.add(f.flag in self.CAUTION_FLAGS)
+        with _CFG_LOCK:                                  # the lap share the pit lane bypasses: the same under any flag
+            d = self.cfg.get("pit_lane_frac")
+            if not isinstance(d, dict):
+                d = self.cfg["pit_lane_frac"] = {}
+            was = d.get(self._pit_key(f))
+            d[self._pit_key(f)] = round(gone if not isinstance(was, (int, float)) else 0.5 * (was + gone), 4)
+        if True in flags:
+            # a caution was out for some or all of the visit: it says nothing about a green-flag stop. Entered
+            # and left under it with its pace known, it is a caution stop: time lost against staying out.
+            pace = v.get("pace")
+            if flags != {True} or not pace:
+                return
+            loss = took - gone * pace
+            if not -60.0 < loss < 180.0:
+                return
+            old = self.pit_loss_caution(f)
+            keep = loss if old is None else (0.5 * (old + loss) if loss <= old + 20.0 else old)
+            with _CFG_LOCK:
+                d = self.cfg.get("pit_loss_caution")
+                if not isinstance(d, dict):
+                    d = self.cfg["pit_loss_caution"] = {}
+                d[self._pit_key(f)] = round(keep, 1)
+            if f.game != "TEST":
+                save_config_async(self.cfg)
+            if self.on("strategist") and not self.race_finished:
+                cost = f"about {round(loss)} seconds" if loss >= 2.0 else "next to nothing"
+                self.say("strategist", f"Stop done. Under caution that cost {cost}.", now)
             return
         loss = took - gone * lap
         if not 5.0 < loss < 180.0:
@@ -10569,7 +12347,7 @@ class Crew:
         if new_key:
             self.key = key
             self.reset()
-            if self.on("spotter") and f.others is not None:
+            if self.on("spotter") and (f.others is not None or f.side_cars is not None):
                 for ph in SPOT_PHRASES:
                     self.voice.prefetch(ph, self.voice_for("spotter"))
         if new_key or f.session != self.session:
@@ -10664,6 +12442,7 @@ class Crew:
                 if self.report_due is not None and now >= self.report_due:
                     self.report_due = None
                     self.reports(f, now)
+                self._replan(f, now, line)
                 self.spotter(f, now)
                 self.flags(f, now)
                 self.banter(f, now)
@@ -10745,7 +12524,7 @@ class Crew:
         if f.session in ("practice", "qualifying"):
             self.say("strategist", f"Strategist here. I'll track your times and position this {f.session}.", now)
         if f.game not in RALLY_GAMES:
-            if f.others is not None:
+            if f.others is not None or f.side_cars is not None:
                 self.say("spotter", "Spotter's up in the stand. I'll call cars alongside.", now)
             elif f.game == "AC":
                 self.say("spotter", "Spotter here, but the game isn't showing me the other cars. I need Custom "
@@ -10788,6 +12567,21 @@ class Crew:
             parts.append("Damage is logged, car still looks okay to run." if not self.eng["heavy"] else
                          ("Damage is heavy, nurse it to the finish." if f.game in RALLY_GAMES else "Damage is heavy, consider the pits."))
         return " ".join(parts[:3]) or "All systems look good."
+
+    def brake_report(self, f):
+        """Asked over the radio: how hot the brakes are, and where it comes from when they are too hot."""
+        if not f.brake_temps:
+            return "This sim isn't giving me brake temperatures."
+        c = self.coach
+        fd = c.brake_heat() if c is not None and hasattr(c, "brake_heat") else None
+        pk = c.brake_peaks() if c is not None and hasattr(c, "brake_peaks") else None
+        if fd:
+            return brake_heat_text(fd, f.game)
+        if pk:
+            return (f"Brakes peaked at {round(max(pk[0], pk[1]), -1):.0f} front, {round(max(pk[2], pk[3]), -1):.0f} "
+                    "rear last lap. Nothing to worry about.")
+        t = f.brake_temps
+        return f"Brakes are {round(max(t[0], t[1]), -1):.0f} front, {round(max(t[2], t[3]), -1):.0f} rear right now."
 
     def tyre_report(self, f):
         """Asked over the radio: temperatures, pressures and wear, from whatever this sim gives."""
@@ -11421,6 +13215,338 @@ class Crew:
             return "Stay out — nothing in the data says you need to stop right now."
         return "Stay out — fuel and tyres look healthy right now."
 
+    # --- mid-race re-planning ------------------------------------------------------------------------------------
+    CAUTION_FLAGS = ("fcy", "sc", "vsc")
+
+    def _planned_stops_owed(self):
+        """Stops the applied setup sheet planned that haven't been made yet in this race (0 when no sheet was
+        applied, or it was applied for another car or track)."""
+        st = getattr(self.coach, "applied_setup", None) if self.coach is not None else None
+        if not isinstance(st, dict):
+            return 0
+        seen = getattr(self, "_rp_setup", None)
+        if seen is None or seen[0] is not st:
+            seen = self._rp_setup = (st, self.key)
+        if seen[1] != self.key:
+            return 0
+        try:
+            return max(0, int(st.get("pit_stops") or 0) - self.stint)
+        except (TypeError, ValueError):
+            return 0
+
+    def race_plan(self, f):
+        """The plan from here to the flag as a RacePlan, or None when it can't be known: not a race, a rally
+        stage, no fuel reading, no fuel-per-lap yet or no race length."""
+        if f is None or f.session != "race" or f.game in RALLY_GAMES or self.race_finished:
+            return None
+        togo, fpl = self.laps_to_go(f), self.fuel_per_lap()
+        if not fpl or togo is None or togo <= 0 or f.fuel <= 0:
+            return None
+        lap_no = f.laps_done + 1
+        last = max(lap_no, int(round(f.laps_done + f.pct + togo)))
+        owed = self._planned_stops_owed() if togo >= 1.0 else 0
+        short = togo * fpl + 0.3 * fpl - f.fuel
+        refuel = f.game not in NO_REFUEL_GAMES
+        usable = max(f.fuel_cap - 0.5, fpl) if f.fuel_cap > 0 else None
+        fuel_stops, save = 0, 0.0
+        if short > 0:
+            per = short / max(togo, 1)
+            if not refuel or per < 0.08 * fpl:
+                save = per
+            else:
+                fuel_stops = max(1, math.ceil(short / usable)) if usable else 1
+        fits = None
+        if short <= 0:
+            fits = True
+        elif refuel and usable:
+            fits = short <= usable - f.fuel + 0.05
+        # virtual energy (a fraction of a full allowance; a stop restores all of it): in the cars that have it the
+        # stint ends when the first of fuel and energy runs out, so the plan takes the tighter of the two
+        epl = self.energy_per_lap(f) if (f.energy is not None and f.energy > 0 and refuel) else None
+        e_stops, e_by, efits = 0, None, None
+        if epl and 0.002 < epl < 0.6:
+            e_short = (togo + 0.3) * epl - f.energy          # same margin as fuel: 0.3 of a lap in hand
+            efits = (togo + 0.3) * epl <= 1.0
+            if e_short > 0 and e_short / max(togo, 1) >= 0.08 * epl:    # less than that is saved, not stopped for
+                e_stops = max(1, math.ceil(e_short))                    # each stop gives one full allowance
+                e_by = max(lap_no, min(last, int(f.laps_done + f.pct + f.energy / epl - 0.3)))
+            if efits is False and fits:
+                fits = False                                 # the fuel would reach the end, the energy wouldn't
+        stops = max(fuel_stops, e_stops, owed)
+        if not stops:
+            return RacePlan(0, None, 0.0, "save" if save else "none", save=save, short=short, fits_now=fits,
+                            last_lap=last, fpl=fpl, game=f.game, efits=efits)
+        limit = "fuel"
+        if fuel_stops or e_stops:
+            reason = "fuel"
+            f_by = max(lap_no, min(last, int(f.laps_done + f.pct + f.fuel / fpl - 0.3))) if fuel_stops else None
+            if e_stops and (f_by is None or e_by < f_by):
+                limit, stop_by = "energy", e_by
+            else:
+                stop_by = f_by
+            if fuel_stops:
+                add = float(math.ceil(short)) if fuel_stops == 1 and stops == 1 else None
+            else:                                            # stopping for energy: take the fuel that was being saved
+                add = (float(math.ceil(short)) if short > 0 else 0.0) if stops == 1 else None
+                save = 0.0
+        else:
+            reason = "planned"
+            stop_by = max(lap_no, last - 1)
+            add = float(math.ceil(short)) if (short > 0 and refuel) else 0.0
+        return RacePlan(stops, stop_by, add, reason, save=save if not refuel else 0.0, short=short, fits_now=fits,
+                        last_lap=last, fpl=fpl, game=f.game, limit=limit, efits=efits)
+
+    def plan_report(self, f):
+        """Asked over the radio: what's the plan?"""
+        if not f:
+            return "No telemetry yet, so no plan."
+        if f.game in RALLY_GAMES:
+            return "No pit strategy on a rally stage. Just bring it to the finish."
+        if f.session != "race":
+            return "The race plan starts with the race. Nothing to plan in this session."
+        if self.race_finished:
+            return "The race is done. Nothing left to plan."
+        plan = self.race_plan(f)
+        if plan is None:
+            if f.fuel <= 0:
+                return "No fuel data from this sim, so I can't work out a plan."
+            if not self.fuel_per_lap():
+                return "Need a lap or two of fuel numbers before I can call the plan."
+            return "I don't know how long the race is yet, so no plan."
+        return plan.words()
+
+    def _stop_now_fuel(self, f, plan):
+        """What to take if the stop is made right now, as words to follow a call to box."""
+        if plan.efits is False:                 # one allowance of energy doesn't reach the end from here
+            return ("Fill it up at the same stop. We'll still need one more for energy." if plan.short > 0 else
+                    "We'll still need one more stop for energy.")
+        if plan.short <= 0 or f.game in NO_REFUEL_GAMES:
+            return "No fuel needed, we're good to the end." if plan.stops <= 1 else "We still owe another stop after it."
+        if plan.fits_now is None:
+            return "Take the fuel at the same stop."
+        add = math.ceil(plan.short)
+        if plan.fits_now:
+            return (f"Take {add} {fuel_unit(f.game, add)} and we're good to the end." if plan.stops <= 1 else
+                    f"Take {add} {fuel_unit(f.game, add)}. We still owe another stop after it.")
+        return "Fill it up at the same stop. We'll still need one more for fuel."
+
+    def _caution_call(self, f, plan, now=None, pits="", cost=True):
+        """Safety car or full-course yellow: is this the lap to stop? (text, whether it's a call to box).
+        A stop owed anyway is worth taking now if the fuel taken reaches the end; it is only called cheap when
+        the number says so (_caution_stop_cost), and the pit lane's state decides how the call to box is worded:
+        pits False = known closed, True = known open, None = can't be read, "" = this sim doesn't tell."""
+        if not plan.stops:
+            if self.laps_to_go(f) < 2.0:
+                return None, False
+            if plan.reason == "save":
+                return "No stop needed, stay out. Use the caution to save fuel.", False
+            return "No stop needed to reach the end. Stay out.", False
+        lead = ("Pits are closed. Box when they open" if pits is False else
+                "Box when the pits open" if pits is None else "Box this lap")
+        ci = self._caution_stop_cost(f, now) if (cost and now is not None) else None
+        cheap, words = None, ""
+        if ci is not None:
+            cc, green, _measured = ci
+            a = "next to nothing" if cc < 2.0 else f"about {round(cc)} seconds"
+            if green is None:
+                words = f"a stop under caution costs {a} here"
+            elif cc <= green - 3.0 and cc <= 0.8 * green:
+                cheap, words = True, f"a stop now costs {a} instead of {round(green)}"
+            else:
+                cheap, words = False, f"a stop now costs {a}, no less than under green"
+        must = plan.stop_by <= f.laps_done + 1
+        if cheap is False and not must:
+            return (f"No saving under this caution: {words}. Stay out and stop by lap {plan.stop_by} as planned.",
+                    False)
+        tail = f", {words}" if words else ""
+        if plan.fits_now is None:
+            return f"{lead}. We still owe a stop{' and ' + words if words else ''}.", True
+        if plan.fits_now:
+            return f"{lead}{tail}. " + self._stop_now_fuel(f, plan), True
+        if plan.stops == 1 and not must:
+            what = "run to the end on energy" if plan.efits is False else "fuel to the end"
+            return f"Stay out. It's too early to {what}, so a stop now only adds a second one.", False
+        return (f"{lead} and fill it up{tail}. "
+                f"That won't reach the end, we still need a second stop.", True)
+
+    def _replan(self, f, now, line):
+        """Re-plan the race when it changes: a caution, fuel use or race length drifting, rain arriving or
+        stopping, damage. Each is said once, only in a race, and only when the data to work it out is there."""
+        if f.session != "race" or not self.on("strategist") or f.game in RALLY_GAMES or self.race_finished:
+            return
+        tok = (getattr(self, "_gen", 0), self.key)
+        R = getattr(self, "_rp", None)
+        if R is None or R["tok"] != tok:
+            R = self._rp = {"tok": tok, "caution_t": None, "caution_said": False, "clear_t": None, "green": 9,
+                            "line": False, "base": None, "stint": None, "sig": (None, False), "cand": None,
+                            "rain_seen": set(), "dmg_t": None, "dmg_said": set(), "box_wait": False,
+                            "e_said": set()}
+        S = self.strat
+        # 1. caution: one call per caution period, a moment after race control's own call
+        if f.flag in self.CAUTION_FLAGS:
+            R["clear_t"], R["green"] = None, 0
+            if R["caution_t"] is None:
+                R["caution_t"] = now
+            # with no caution stop timed here but a green one to work from, the call waits (up to 25 s) for this
+            # caution's pace to be measured, so that it can say what the stop costs
+            wait = (self.pit_loss_caution(f) is None and self.pit_loss(f) is not None
+                    and self.pit_lane_frac(f) is not None and self._caution_pace(now) is None
+                    and now - R["caution_t"] < 25.0 and not f.in_pit)
+            if not R["caution_said"] and now - R["caution_t"] >= 2.0 and not wait:
+                R["caution_said"] = True
+                plan = None if f.in_pit else self.race_plan(f)
+                if plan is not None:
+                    # iRacing closes the pits when a caution comes out: if it can't be read, say so in the call
+                    pits = f.pit_open if (f.pit_open is not None or f.game == "iRacing") else ""
+                    text, box = self._caution_call(f, plan, now, pits)
+                    R["box_want"], R["box_wait"] = bool(box), bool(box and pits is False)
+                    if text:
+                        self.say("strategist", text, now)
+            elif f.in_pit:
+                R["box_want"] = R["box_wait"] = False
+            elif R.get("box_want") and not R["box_wait"] and f.pit_open is False:
+                R["box_wait"] = True                     # called in, and the pits have closed since: once
+                self.say("strategist", "Pits are closed. Hold the stop and box when they open.", now)
+            elif R["box_wait"] and f.pit_open:
+                R["box_want"] = R["box_wait"] = False    # the pits have opened: the call to box, once
+                plan = self.race_plan(f)
+                text, box = self._caution_call(f, plan, now, True, cost=False) if plan is not None else (None, False)
+                if box:
+                    self.say("strategist", "Pits are open. " + text, now)
+        elif R["caution_t"] is not None:
+            R["box_want"] = R["box_wait"] = False
+            if R["clear_t"] is None:
+                R["clear_t"] = now
+            elif now - R["clear_t"] >= 5.0:
+                R["caution_t"], R["caution_said"] = None, False
+        # 3. weather: add the plan to the strategist's own rain calls when a stop is still owed
+        rain_now = S["said"] & {"rain_10", "pit_wet", "pit_dry"}
+        new_rain = rain_now - R["rain_seen"]
+        R["rain_seen"] = rain_now
+        if new_rain and not f.in_pit:
+            plan = self.race_plan(f)
+            if plan is not None and plan.stops:
+                if "pit_wet" in new_rain:
+                    self.say("strategist", "Make it our stop for wets and fuel. " + self._stop_now_fuel(f, plan), now)
+                elif "pit_dry" in new_rain:
+                    self.say("strategist", "Make it our stop for slicks and fuel. " + self._stop_now_fuel(f, plan), now)
+                else:
+                    lap = self.avg_lap()
+                    if lap:
+                        reach = (plan.stop_by - f.laps_done - f.pct) * lap
+                        race = self.laps_to_go(f) * lap
+                        if reach >= 480.0:
+                            self.say("strategist", "Hold the stop until the rain arrives, then take wets. "
+                                     f"Fuel's fine until lap {plan.stop_by}.", now)
+                        elif plan.reason == "fuel" and race >= 480.0 and plan.stop_by > f.laps_done + 1:
+                            self.say("strategist", f"We can't wait for the rain on fuel. Box by lap {plan.stop_by} "
+                                     "as planned, and expect a second stop for wets.", now)
+        # 4. damage that costs time: bring a stop that's owed anyway forward
+        heavy = (f.damage is not None and f.damage >= 0.35) or bool(
+            f.damage_parts and sum(max(0.0, x) for x in f.damage_parts) >= 18.0)
+        if not heavy:
+            R["dmg_t"] = None
+        elif self.stint not in R["dmg_said"] and not f.in_pit:
+            if R["dmg_t"] is None:
+                R["dmg_t"] = now
+            elif now - R["dmg_t"] >= 5.0 and f.speed > 30:
+                R["dmg_said"].add(self.stint)
+                plan = self.race_plan(f)
+                if plan is not None and plan.stops and self.laps_to_go(f) >= 2.0:
+                    told = self.eng.get("heavy") or f"pit_dmg_{self.stint}" in S["said"]
+                    S["said"].add(f"pit_dmg_{self.stint}")
+                    lead = ("Make the repair stop our planned stop too." if told else
+                            "That damage will cost us time and we owe a stop anyway. Bring it forward, "
+                            "box this lap for repairs.")
+                    self.say("strategist", f"{lead} {self._stop_now_fuel(f, plan)}", now)
+        # 2. fuel plan drift: once the lap's own reports are out
+        if line:
+            R["line"] = True
+            if f.flag not in self.CAUTION_FLAGS:
+                R["green"] += 1
+        if R["line"] and self.report_due is None:
+            R["line"] = False
+            self._replan_drift(f, now, R)
+
+    def _replan_drift(self, f, now, R):
+        """Has the plan changed since it was last said? The existing fuel plan already calls a stop that has
+        become necessary, a window closing earlier and a stop turning into fuel saving; this adds the rest:
+        a different number of stops, a stop no longer needed, and a stop that can now be made later."""
+        S = self.strat
+        plan = self.race_plan(f)
+        sig = (S["plan"], "plan" in S["said"])
+        was, R["sig"] = R["sig"], sig
+        if plan is None:
+            return
+        if (plan.stops and plan.limit == "energy" and self.stint not in R["e_said"]
+                and f.flag not in self.CAUTION_FLAGS and not f.in_pit):
+            R["e_said"].add(self.stint)         # once a stint: the fuel plan's own calls don't know about energy
+            self.say("strategist", f"Energy is the limit, not fuel. We need to stop by lap {plan.stop_by}.", now)
+        base = R["base"]
+        if base is None or R["stint"] != self.stint:
+            if sig[1]:                          # the plan for this stint has been said: measure drift from it
+                R["base"], R["stint"], R["cand"] = plan, self.stint, None
+            return
+        if sig != was and sig[1] and (sig[0] is not None or not was[1]):
+            # the fuel plan has just spoken; "box by lap N" doesn't say that it's now more stops
+            window = bool(was[0] and sig[0] and was[0][0] == "stop" and sig[0][0] == "stop")
+            if window and plan.stops > max(1, base.stops):
+                self.say("strategist", f"That makes it {plan.stops} stops to the end.", now)
+            R["base"], R["cand"] = plan, None
+            return
+        if R["green"] < 3:                      # caution laps bend the fuel numbers
+            R["cand"] = None
+            return
+        togo = self.laps_to_go(f)
+        comfy = f.fuel >= (togo + 0.5) * plan.fpl
+        kind = None
+        if base.stops and base.reason == "fuel" and plan.reason in ("none", "planned"):
+            kind = "clear" if comfy else None
+        elif base.reason == "save" and plan.reason == "none":
+            kind = "nosave" if comfy else None
+        elif base.reason == "fuel" and plan.reason == "fuel":
+            if plan.stops != base.stops:
+                kind = "more" if plan.stops > base.stops else "fewer"
+            elif plan.stops == 1 and plan.stop_by >= base.stop_by + 2:
+                kind = "later"
+        if kind is None:
+            R["cand"] = None
+            return
+        cand = (kind, plan.stops)
+        if R["cand"] != cand:                   # wait a lap: one odd lap isn't a new plan
+            R["cand"] = cand
+            return
+        d_laps = plan.last_lap - base.last_lap if not f.race_laps else 0
+        if d_laps:
+            n = _say_laps(abs(d_laps))
+            lead = f"The race is {n} longer than we thought." if d_laps > 0 else f"The race is {n} shorter than we thought."
+        elif plan.limit == "energy":
+            lead = "Energy update."
+        elif kind in ("more",):
+            lead = "Fuel use has gone up."
+        elif plan.fpl < base.fpl - 0.005:
+            lead = "Fuel use has come down."
+        else:
+            lead = "Fuel update."
+        if kind == "clear":
+            S["plan"] = None
+            text = (f"{lead} We can make it to the end without another fuel stop." if plan.reason == "none" else
+                    f"{lead} Fuel's good to the end now, but we still owe the planned stop.")
+        elif kind == "nosave":
+            text = f"{lead} No need to save any more, we make the end."
+        elif kind == "more":
+            text = f"{lead} We now need {plan.stops} stops, the next by lap {plan.stop_by}."
+        elif kind == "fewer":
+            text = (f"{lead} We're down to one stop, by lap {plan.stop_by} at the latest." if plan.stops == 1 else
+                    f"{lead} We're down to {plan.stops} stops, the next by lap {plan.stop_by}.")
+        else:
+            old = S["plan"]
+            if old and old[0] == "stop":
+                S["plan"] = ("stop", min(old[1], plan.stop_by), plan.stop_by)
+            text = f"{lead} We can now run to lap {plan.stop_by} before the stop."
+        R["base"], R["cand"], R["sig"] = plan, None, (S["plan"], "plan" in S["said"])
+        self.say("strategist", text, now)
+
     def banter(self, f, now):
         if now - self.last_spoken < 50 or f.in_pit or f.speed < 60 or not self.lap_times:
             return
@@ -11487,8 +13613,23 @@ class Crew:
             F["caution"] = fl
         self.say(role, self.FLAG_CALLS[fl], now, urgent=True)
 
+    def _side_frame(self, f):
+        """A sim that says itself who is alongside (iRacing: Frame.side_cars) and gives no car positions: the same
+        frame with a car placed 3 m to each side that is taken, so the spotter's calls, wording and timing are the
+        ones every other sim gets. The left/right swap setting is for sims whose axes differ; it doesn't apply here."""
+        try:
+            left, right = bool(f.side_cars[0]), bool(f.side_cars[1])
+        except (TypeError, IndexError):
+            return f
+        swap = self.cfg.get("spotter_swap") or []
+        sgn = -1.0 if (swap is True or (isinstance(swap, list) and f.game in swap)) else 1.0
+        cars = ([(-3.0 * sgn, 0.0, 0.0)] if left else []) + ([(3.0 * sgn, 0.0, 0.0)] if right else [])
+        return dataclasses.replace(f, pos=(0.0, 0.0, 0.0), right=(1.0, 0.0), others=cars, others_meta=None)
+
     def spotter(self, f, now):
         P = self.spot
+        if f.side_cars is not None and f.pos is None and f.others is None:
+            f = self._side_frame(f)
         if f.pos is None or f.others is None or f.in_pit or f.speed < 40 or not self.on("spotter"):
             if P["hist"]:
                 P["hist"].clear()
@@ -11775,6 +13916,362 @@ def goal_text(coach):
     return ("Today's goal  ·  " + "   ·   ".join(parts)) if parts else ""
 
 
+# --- compare with a named driver: a lap kept under a driver's name, shown side by side in the Coach Report -----
+# Library laps carry no driver name (references/README.md), so a name only ever comes from the person using
+# SimCoach: they add a friend's exported lap and say whose it is. The name stays on this PC (the compare folder,
+# the "compare_with" setting, the report); it is never part of a shared lap.
+COMPARE_DIR = os.path.join(APP_DIR, "compare")
+LIBRARY_COMPARE_NAME = "SimCoach library"      # the shared library's lap for this sim / track / car (no driver name)
+_CMP_ZERO = [0.0] * BINS
+
+
+def _compare_name(name):
+    """A driver's name as it's kept: printable, single spaces, at most 40 characters."""
+    return re.sub(r"\s+", " ", "".join(ch for ch in str(name or "") if ch.isprintable() or ch.isspace())).strip()[:40]
+
+
+def compare_file_path(key, name, compare_dir=None):
+    """Where the named driver's lap for (sim, track, car) is kept: one file per driver and combination."""
+    import hashlib
+    safe = lambda s: re.sub(r"[^A-Za-z0-9_.-]+", "_", s)
+    code = hashlib.sha1("\x00".join([str(x) for x in key] + [name.casefold()]).encode("utf-8")).hexdigest()[:8]
+    return os.path.join(compare_dir or COMPARE_DIR,
+                        f"{safe('__'.join(str(x) for x in key))}__vs__{safe(name).strip('_') or 'driver'}-{code}.json")
+
+
+def _read_compare(path):
+    """A lap file as far as it can be compared against: sim / track / car, a lap time and a lap trace. Else None."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+        key, bt = d["key"], d["best_time"]
+        if not (isinstance(key, list) and len(key) == 3 and all(isinstance(k, str) and k for k in key)):
+            return None
+        if type(bt) not in (int, float) or not math.isfinite(bt) or bt <= 0 or not isinstance(d["ref"], dict):
+            return None
+        return d
+    except Exception:
+        return None
+
+
+def add_compare_lap(data, name, compare_dir=None):
+    """Keep a driver's lap (a SimCoach reference export) under their name, to compare against. It replaces that
+    driver's earlier lap for the same sim / track / car. Returns the file written; ValueError says what's wrong."""
+    name = _compare_name(name)
+    if not name:
+        raise ValueError("no driver name")
+    if name.casefold() == LIBRARY_COMPARE_NAME.casefold():
+        raise ValueError("that name is used for the library's lap")
+    prob = ref_problem(data)
+    if prob:
+        raise ValueError(prob)
+    if data.get("source") == "starter":
+        raise ValueError("a starter lap, not a driven one")
+    out = {k: data[k] for k in ("key", "ref", "best_time", "corners", "best_corner", "saved") if k in data}
+    out.update(driver=name, source="compare", added=time.strftime("%Y-%m-%d %H:%M"))
+    path = compare_file_path(out["key"], name, compare_dir)
+    for it in compare_laps(out["key"], compare_dir, ""):      # the same driver written differently ("alex" / "Alex")
+        if it["source"] != "library" and it["name"].casefold() == name.casefold() and it["path"] != path:
+            try:
+                os.remove(it["path"])
+            except OSError:
+                pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    write_file_atomic(path, json.dumps(out, separators=(",", ":")))
+    return path
+
+
+def compare_laps(key=None, compare_dir=None, ref_dir=None):
+    """The laps a driver can be compared with, quickest first: [{"name", "time", "saved", "source", "key", "path"}].
+    key (sim, track, car): only that combination's, plus the library's lap for it when that is the saved reference
+    there (source "library", named LIBRARY_COMPARE_NAME). No key: every named driver's lap."""
+    store, out = compare_dir or COMPARE_DIR, []
+    try:
+        names = sorted(f for f in os.listdir(store) if f.endswith(".json"))
+    except OSError:
+        names = []
+    if key is not None:
+        key = tuple(str(x) for x in key)
+        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", "__".join(key)) + "__vs__"
+        names = [f for f in names if f.startswith(stem)]
+    for f in names:
+        d = _read_compare(os.path.join(store, f))
+        who = _compare_name(d.get("driver")) if d else ""
+        if not who or (key is not None and tuple(d["key"]) != key):
+            continue
+        out.append({"name": who, "time": float(d["best_time"]), "saved": str(d.get("saved") or d.get("added") or ""),
+                    "source": "added by you", "key": tuple(d["key"]), "path": os.path.join(store, f)})
+    if key is not None:
+        path = ref_file_path(ref_dir or REF_DIR, key)
+        d = _read_compare(path) if os.path.exists(path) else None
+        if d and d.get("source") == "library" and tuple(d["key"]) == key:
+            out.append({"name": LIBRARY_COMPARE_NAME, "time": float(d["best_time"]), "saved": str(d.get("saved") or ""),
+                        "source": "library", "key": key, "path": path})
+    out.sort(key=lambda it: (it["time"], it["name"].casefold()))
+    return out
+
+
+def compare_names(compare_dir=None):
+    """Every name that can be chosen to compare with: the drivers whose laps were added, then the library."""
+    seen = {}
+    for it in compare_laps(None, compare_dir):
+        seen.setdefault(it["name"].casefold(), it["name"])
+    return sorted(seen.values(), key=str.casefold) + [LIBRARY_COMPARE_NAME]
+
+
+def remove_compare_driver(name, compare_dir=None):
+    """Delete every lap kept under this driver's name. Returns how many files went."""
+    n = 0
+    for it in compare_laps(None, compare_dir):
+        if it["name"].casefold() == _compare_name(name).casefold():
+            try:
+                os.remove(it["path"])
+                n += 1
+            except OSError:
+                pass
+    return n
+
+
+def match_driver_name(said, names):
+    """The one name in `names` that `said` means, or None: the exact name, a part of it ("max" for "Max Verstappen"),
+    or a near miss as speech-to-text writes it ("jon smyth" for "John Smith"). None too when two names fit as well."""
+    import difflib
+    import unicodedata
+
+    def words(s):
+        s = "".join(ch for ch in unicodedata.normalize("NFKD", str(s)) if not unicodedata.combining(ch))
+        return re.sub(r"[^a-z0-9]+", " ", s.casefold()).split()
+    want = words(said)
+    cands = [(n, words(n)) for n in names if words(n)]
+    if not want or not cands:
+        return None
+    for test in (lambda w: w == want, lambda w: "".join(w) == "".join(want),
+                 lambda w: all(x in w for x in want)):
+        hit = [n for n, w in cands if test(w)]
+        if len(hit) == 1:
+            return hit[0]
+        if hit:
+            return None
+    ratio = lambda a, b: difflib.SequenceMatcher(None, a, b).ratio()
+    joined = "".join(want)
+    scored = sorted(((max([ratio(joined, "".join(w))] + [ratio(joined, x) for x in w if len(x) >= 3]), n)
+                     for n, w in cands), reverse=True)
+    if scored[0][0] >= 0.75 and (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.05):
+        return scored[0][1]
+    return None
+
+
+def compare_lap_for(cfg, key, compare_dir=None, ref_dir=None):
+    """The chosen driver's lap for this sim / track / car (the lap file, with "driver" set), or None: nobody is
+    chosen ("compare_with" is empty), or there's no lap of theirs for this combination."""
+    want = _compare_name((cfg or {}).get("compare_with")).casefold()
+    if not want or not key:
+        return None
+    for it in compare_laps(key, compare_dir, ref_dir):
+        if it["name"].casefold() == want:
+            d = _read_compare(it["path"])
+            if d:
+                return dict(d, driver=it["name"])
+    return None
+
+
+def _cmp_lap(ref):
+    """(lap with every channel corner_metrics needs, the channels it really has): a missing or unusable channel
+    is zero-filled so the rest can still be measured."""
+    have = {k for k in ("speed", "thr", "brk", "t")
+            if isinstance(ref.get(k), list) and len(ref[k]) == BINS
+            and all(type(x) in (int, float) and not math.isinf(x) for x in ref[k])}
+    full = {k: v for k, v in ref.items() if k in have}
+    for k in ("speed", "thr", "brk", "t"):
+        full.setdefault(k, _CMP_ZERO)
+    return full, have
+
+
+def _cmp_metrics(full, have, c):
+    """corner_metrics for a lap that may lack channels: what can't be measured is None."""
+    m = corner_metrics(full, c)
+    w1 = min(BINS - 1, c[2] + _W1_PAD)
+    if "brk" not in have:
+        m["bp"] = None
+    if "speed" not in have:
+        m["min_speed"] = None
+    if not {"thr", "speed"} <= have or m["tp"] >= w1:
+        m["tp"] = None                               # never back to full throttle inside the corner: no point to compare
+    if "t" not in have or not ok(m["seg"]):
+        m["seg"] = None
+    return m
+
+
+def driver_compare(coach, lap=None):
+    """The driver's best lap against the chosen driver's lap, corner by corner (the corners of the coaching
+    reference, measured on both laps with corner_metrics). None when nobody is chosen, there's no lap of theirs for
+    this sim / track / car, or the driver has no lap yet. Differences are you minus them: "dt" s (+ = you lose),
+    "bp" and "tp" metres along the lap (+ = you brake / get back to full throttle later), "vmin" km/h."""
+    if lap is None:
+        lap = compare_lap_for(coach.cfg, coach.key, getattr(coach, "compare_dir", None), coach.store_dir)
+    if not lap or not isinstance(lap.get("ref"), dict):
+        return None
+    corners = [tuple(c) for c in coach.corners]
+    them_full, them_have = _cmp_lap(lap["ref"])
+    them = {ci: _cmp_metrics(them_full, them_have, c) for ci, c in enumerate(corners)}
+    if coach.ref and coach.ref_source == "own" and coach.best_time:
+        you_time, you_trace, you_label = coach.best_time, coach.ref, "Your best lap"
+        full, have = _cmp_lap(coach.ref)
+        you = {ci: _cmp_metrics(full, have, c) for ci, c in enumerate(corners)}
+    else:                                            # coached against someone else's lap: this session's best clean lap
+        laps = [h for h in coach.history if not (h.get("pit") or h.get("invalid") or h.get("partial"))]
+        if not laps:
+            return None
+        h = min(laps, key=lambda x: x["time"])
+        you_time, you_label = h["time"], "Your best lap this session"
+        you_trace = coach.last_filled if (h is coach.history[-1] and coach.last_filled) else None
+        you = {}
+        for ci, c in enumerate(corners):
+            m = dict((h.get("corners") or {}).get(ci) or {})
+            if m.get("tp") is not None and m["tp"] >= min(BINS - 1, c[2] + _W1_PAD):
+                m["tp"] = None
+            you[ci] = m
+    per_bin = (coach.track_len or 4000.0) / BINS
+    rows = []
+    for ci in range(len(corners)):
+        y, t = you.get(ci) or {}, them[ci]
+
+        def diff(k, scale=1.0):
+            a, b = y.get(k), t.get(k)
+            return (a - b) * scale if ok(a) and ok(b) else None
+        rows.append({"ci": ci, "turn": ci + 1, "dt": diff("seg"), "bp": diff("bp", per_bin), "vmin": diff("min_speed"),
+                     "tp": diff("tp", per_bin)})
+    gap = you_time - float(lap["best_time"])
+    known = [r["dt"] for r in rows if r["dt"] is not None]
+    cmp = {"name": str(lap.get("driver") or ""), "you_time": you_time, "them_time": float(lap["best_time"]), "gap": gap,
+           "you_label": you_label, "rows": rows, "rest": (gap - sum(known)) if len(known) == len(rows) and rows else None,
+           "you_trace": you_trace if (you_trace and "speed" in _cmp_lap(you_trace)[1]) else None,
+           "them_trace": them_full if "speed" in them_have else None, "corners": corners}
+    cmp["summary"] = compare_summary(cmp)
+    return cmp
+
+
+def _cmp_secs(x):
+    return f"{abs(x):.2f} s" if abs(x) < 0.095 else f"{abs(x):.1f} s"
+
+
+def compare_summary(cmp):
+    """Two or three sentences on where the time against the chosen driver is."""
+    name, gap, rows = cmp["name"], cmp["gap"], [r for r in cmp["rows"] if r["dt"] is not None]
+    sign = 1 if gap > 0 else -1
+    if abs(gap) < 0.05:
+        out = [f"You and {name} are level on lap time."]
+        sign = 1
+    else:
+        out = []
+    # the corners where the gap is made (lost when you're slower, gained when you're quicker), biggest first
+    main = sorted((r for r in rows if r["dt"] * sign > 0.03), key=lambda r: -r["dt"] * sign)
+    picked, total = [], 0.0
+    for r in main[:3]:
+        picked.append(r)
+        total += abs(r["dt"])
+        if total >= 0.6 * abs(gap):
+            break
+    if picked:
+        turns = sorted(r["turn"] for r in picked)
+        where = ("turn " if len(turns) == 1 else "turns ") + (
+            str(turns[0]) if len(turns) == 1 else ", ".join(map(str, turns[:-1])) + f" and {turns[-1]}")
+        how = []
+        for k, unit, words in (("bp", "m", ("brake {} earlier", "brake {} later")),
+                               ("vmin", "km/h", ("carry {} less at the apex", "carry {} more at the apex")),
+                               ("tp", "m", ("get back to full throttle {} sooner", "get back to full throttle {} later"))):
+            vals = [r[k] for r in picked if r[k] is not None]
+            if len(vals) == len(picked) and (all(v > 0 for v in vals) or all(v < 0 for v in vals)):
+                avg = sum(vals) / len(vals)
+                if abs(avg) >= (2.0 if k == "vmin" else 3.0):
+                    how.append(words[avg > 0].format(f"{abs(avg):.0f} {unit}"))
+        detail = (": you " + (", ".join(how[:-1]) + " and " + how[-1] if len(how) > 1 else how[0])) if how else ""
+        if out:
+            out.append(f"The biggest differences are in {where}{detail}.")
+        elif sign > 0:
+            lead = "Most of the" if total >= 0.5 * gap else "The biggest part of the"
+            out.append(f"{lead} {_cmp_secs(gap)} to {name} is in {where}{detail}.")
+        else:
+            out.append(f"You're {_cmp_secs(gap)} quicker than {name}, mostly in {where}{detail}.")
+    elif not out:
+        out.append(f"You're {_cmp_secs(gap)} {'slower' if sign > 0 else 'quicker'} than {name}, and it isn't in any one "
+                   f"corner: it's spread around the lap.")
+    other = sorted((r for r in rows if r["dt"] * sign < -0.03), key=lambda r: r["dt"] * sign)
+    if other:
+        r = other[0]
+        out.append(f"You {'gain' if sign > 0 else 'still lose'} {_cmp_secs(r['dt'])} {'on' if sign > 0 else 'to'} {name} "
+                   f"in turn {r['turn']}.")
+    rest = cmp.get("rest")
+    if rest is not None and abs(gap) >= 0.05 and rest * sign >= max(0.1, 0.25 * abs(gap)):
+        out.append(f"{_cmp_secs(rest)} of it is on the straights between the corners.")
+    return " ".join(out)
+
+
+def driver_compare_html(cmp):
+    """The report's "You vs <name>" section, or "" when there's nothing to compare."""
+    import html
+    if not cmp:
+        return ""
+    name = html.escape(cmp["name"])
+
+    def clock(s):
+        m = int(s // 60)
+        return f"{m}:{s - 60 * m:06.3f}" if m else f"{s:.3f}"
+
+    def where(x, unit, less, more):
+        if x is None:
+            return "—"
+        return "same" if abs(x) < 0.5 else f"{abs(x):.0f} {unit} {more if x > 0 else less}"
+    trs = "".join(
+        f"<tr><td>Turn {r['turn']}</td><td>{'—' if r['dt'] is None else f'''{r['dt']:+.2f}s'''}</td>"
+        f"<td>{where(r['bp'], 'm', 'earlier', 'later')}</td>"
+        f"<td>{'—' if r['vmin'] is None else f'''{r['vmin']:+.0f} km/h'''}</td>"
+        f"<td>{where(r['tp'], 'm', 'sooner', 'later')}</td></tr>" for r in cmp["rows"])
+    if cmp.get("rest") is not None:
+        trs += f"<tr><td>Rest of the lap</td><td>{cmp['rest']:+.2f}s</td><td></td><td></td><td></td></tr>"
+    table = (f'<div class="wrap"><table><tr><th>Corner</th><th>Time vs {name} (+ = you lose)</th><th>You brake</th>'
+             f'<th>Your minimum speed</th><th>You\'re back on full throttle</th></tr>{trs}</table></div>'
+             if cmp["rows"] else "")
+    you_tr, them_tr = cmp.get("you_trace"), cmp.get("them_trace")
+    clean = lambda tr: {"speed": [x if x == x else 0.0 for x in tr["speed"]]}
+    chart = ""
+    if you_tr or them_tr:
+        legend = ('<span><i style="background:var(--acc)"></i>You</span>' if you_tr else "") + (
+            f'<span><i style="background:var(--acc{2 if you_tr else ""})"></i>{name}</span>' if them_tr else "")
+        chart = (f'<div class="legend">{legend}</div>'
+                 + (_svg_trace(clean(you_tr), clean(them_tr) if them_tr else None, cmp["corners"]) if you_tr
+                    else _svg_trace(clean(them_tr), None, cmp["corners"])))
+    return (f'<h2>You vs {name}</h2><div class="kpis"><div class="k"><span>{html.escape(cmp["you_label"])}</span>'
+            f'<b>{clock(cmp["you_time"])}</b></div><div class="k"><span>{name}</span><b>{clock(cmp["them_time"])}</b></div>'
+            f'<div class="k"><span>Gap</span><b>{cmp["gap"]:+.3f}s</b></div></div>'
+            f'<p>{html.escape(cmp["summary"])}</p>{chart}{table}')
+
+
+def choose_compare(cfg, coach, said, compare_dir=None):
+    """Set who the driver is compared with from a typed or spoken name (matched tolerantly); "" clears the choice.
+    Returns (the name chosen or None, what to say)."""
+    if not _compare_name(said):
+        had = _compare_name(cfg.get("compare_with"))
+        cfg["compare_with"] = ""
+        return None, (f"Copy, no longer comparing you with {had}." if had else "I'm not comparing you with anyone.")
+    names = compare_names(compare_dir)
+    said_low = _compare_name(said).casefold()
+    name = (LIBRARY_COMPARE_NAME if re.fullmatch(r"(the )?(simcoach )?library( lap)?('s lap)?", said_low)
+            else match_driver_name(said, names))
+    if name is None:
+        have = names[:-1]
+        return None, (f"I don't have a lap from {_compare_name(said)}. " + (
+            "I have laps from " + ", ".join(have[:4]) + "." if have else
+            "Add a driver's lap on the References tab first."))
+    cfg["compare_with"] = name
+    key = getattr(coach, "key", None)
+    lap = compare_lap_for(cfg, key, compare_dir, getattr(coach, "store_dir", None)) if key else None
+    if lap:
+        return name, f"Comparing you with {name}, {fmt_time(float(lap['best_time']))} here. It's in the Coach Report."
+    return name, (f"Comparing you with {name}, but I have no lap of theirs for this car and track yet." if key else
+                  f"Comparing you with {name}. It'll be in the Coach Report.")
+
+
 def write_report(coach, sessions, existing_path=None):
     import html
 
@@ -11803,6 +14300,7 @@ def write_report(coach, sessions, existing_path=None):
                    f"<td>{x['laps']}</td><td>{_pct(x.get('pace_pct'), '{:.1f}%')}</td>"
                    f"<td>{_pct(x.get('consistency'), '±{:.2f}s')}</td></tr>" for x in sessions[-10:])
     svg = _svg_trace(coach.ref, coach.last_filled, coach.corners)
+    stage_html = stage_sections_html(coach) if game in RALLY_GAMES else ""
     crew = getattr(coach, "crew", None)
     try:
         measured_fpl = crew.fuel_per_lap() if crew is not None else None
@@ -11835,6 +14333,17 @@ def write_report(coach, sessions, existing_path=None):
                    + "".join(f"<tr><td>Turn {d['turn']}</td><td>{d['laps']} of {d['planned']}</td><td>{_sgn(d['before'])}</td>"
                              f"<td>{_sgn(d['avg'])}</td><td>{_sgn(d['best'])}</td></tr>" for d in drills)
                    + "</table></div>") if drills else ""
+    heat = coach.tyre_heat() if hasattr(coach, "tyre_heat") else None
+    heat_html = ""
+    if heat:
+        why = _HEAT_CAUSES.get(heat["cause"])
+        heat_html = (f"<p><strong>Tyre heat:</strong> {WHEELS[heat['tyre']]} peaks at {heat['peak']:.0f}°C. About "
+                     f"{heat['share'] * 100:.0f}% of the heat it picks up in the corners comes from "
+                     f"{' and '.join(f'Turn {ci + 1}' for ci in heat['corners'])}"
+                     + (f": at Turn {heat['top'] + 1}, {html.escape(why.replace(' there', '').replace(' into it', ' into the corner'))}"
+                        if why else "") + f" (last {heat['laps']} clean laps).</p>")
+    drills_html += balance_html(coach)
+    heat_html += brake_heat_html(coach)
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Coach Report · {html.escape(track)}</title><style>
 :root{{--bg:#fafaf7;--fg:#1d1d1b;--mut:#6b6b66;--line:#e3e2dc;--acc:#2f6f9f;--acc2:#c2552d}}
@@ -11855,12 +14364,20 @@ svg{{width:100%;height:auto;border:1px solid var(--line);border-radius:10px}} .b
 <div class="k"><span>Theoretical best</span><b>{fmt_time(tb).replace(' ', ':') if tb else '—'}</b></div>
 <div class="k"><span>Laps</span><b>{len(times)}</b></div>
 {pace_kpi}<div class="k"><span>Consistency{cons_note}</span><b>{f"±{cons['sd']:.2f}s" if cons else f"{stdev(ref_times):.2f}s"}</b></div></div>{verdict}
-{goals_html}<p><strong>Next focus:</strong> {focus}.</p>{_AI_MARK[0]}{analysis_html(getattr(coach, "ai_analysis", None))}{_AI_MARK[1]}{setup_sheet_html(sheet_with_measured_fuel(getattr(coach, "last_setup_sheet", None), measured_fpl, game))}{f'<p><strong>Pre-race setup (Strategist &amp; Coach):</strong> {html.escape(coach.last_setup_briefing["strategist"].replace("k p h", "km/h"))} {html.escape(coach.last_setup_briefing["coach"].replace("k p h", "km/h"))}</p>' if getattr(coach, "last_setup_briefing", None) else ''}
+{goals_html}<p><strong>Next focus:</strong> {focus}.</p>{heat_html}{_AI_MARK[0]}{analysis_html(getattr(coach, "ai_analysis", None))}{_AI_MARK[1]}{setup_sheet_html(sheet_with_measured_fuel(getattr(coach, "last_setup_sheet", None), measured_fpl, game))}{f'<p><strong>Pre-race setup (Strategist &amp; Coach):</strong> {html.escape(coach.last_setup_briefing["strategist"].replace("k p h", "km/h"))} {html.escape(coach.last_setup_briefing["coach"].replace("k p h", "km/h"))}</p>' if getattr(coach, "last_setup_briefing", None) else ''}
 {drills_html}<h2>Speed trace</h2><div class="legend"><span><i style="background:var(--acc)"></i>Best lap</span><span><i style="background:var(--acc2)"></i>Last lap</span></div>{svg}
 <h2>Turn by turn</h2><div class="wrap"><table><tr><th>Corner</th><th>Avg loss vs your best</th><th>Variation</th><th>Best min speed (km/h)</th><th>Lock-ups</th><th>Wheelspin</th><th>Most common issue</th></tr>{trows}</table></div>
-<h2>Laps</h2><div class="wrap"><table><tr><th>Lap</th><th>Time</th><th>Gap to best</th></tr>{lrows}</table></div>
+{stage_html}<h2>Laps</h2><div class="wrap"><table><tr><th>Lap</th><th>Time</th><th>Gap to best</th></tr>{lrows}</table></div>
 <h2>Progress</h2><div class="wrap"><table><tr><th>Session</th><th>Best</th><th>Laps</th><th>Pace vs target</th><th>Consistency</th></tr>{prog}</table></div>
 </main></body></html>"""
+    try:
+        cmp_html = driver_compare_html(driver_compare(coach))       # "You vs <name>", when a driver is chosen
+    except Exception as e:
+        file_log(f"Driver comparison left out of the report: {type(e).__name__}: {e}")
+        cmp_html = ""
+    if cmp_html:
+        head, sep, tail = doc.rpartition("<h2>Laps</h2>")
+        doc = head + cmp_html + sep + tail if sep else doc
     if existing_path and os.path.dirname(existing_path) == REPORT_DIR:
         path = existing_path
     else:
@@ -13081,6 +15598,55 @@ class CSPSetupLink:
             return "wets" if x else "slicks"
         v = f"{x:.0f}" if abs(x - round(x)) < 0.05 else f"{x:.1f}"
         return v + cls.UNITS.get(kind, "")
+
+
+class IRacingPit:
+    """iRacing's pit service, asked for through its broadcast window message: fuel to add and tyre changes with
+    their cold pressures, done by the crew at the next pit stop. Nothing changes on the car until it stops.
+    Commands: 2 fuel (litres to add), 3-6 change tyre LF RF LR RR (cold pressure in kPa), 7 clear the tyre
+    changes, 11 clear the fuel."""
+    FUEL, TYRES, CLEAR_TYRES, CLEAR_FUEL = 2, (3, 4, 5, 6), 7, 11
+    WHEELS = ("LF", "RF", "LR", "RR")
+    KPA_PER_PSI = 6.894757
+    sender = None           # tests put a function (pit_cmd, value) -> bool here
+    _msg = None
+
+    @classmethod
+    def ready(cls) -> bool:
+        if cls.sender is not None:
+            return True
+        return sys.platform == "win32" and ctypes is not None and running("iracingsim")
+
+    @classmethod
+    def _win_send(cls, pit_cmd: int, value: int) -> bool:
+        if sys.platform != "win32" or ctypes is None:
+            return False
+        try:
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            u32.RegisterWindowMessageW.restype = wintypes.UINT
+            u32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+            u32.SendNotifyMessageW.restype = wintypes.BOOL
+            u32.SendNotifyMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            if not cls._msg:
+                IRacingPit._msg = u32.RegisterWindowMessageW("IRSDK_BROADCASTMSG")
+            if not cls._msg:
+                return False
+            wparam = (9 & 0xFFFF) | ((pit_cmd & 0xFFFF) << 16)        # MAKELONG(BroadcastPitCommand, pit_cmd)
+            return bool(u32.SendNotifyMessageW(wintypes.HWND(0xFFFF), cls._msg, wparam, int(value)))
+        except Exception:
+            return False
+
+    @classmethod
+    def send(cls, cmds) -> bool:
+        """Send [(pit_cmd, value)]; True when every one went out."""
+        fn = cls.sender or cls._win_send
+        ok = True
+        for pit_cmd, value in cmds:
+            try:
+                ok = bool(fn(int(pit_cmd), max(0, min(0xFFFF, int(value))))) and ok
+            except Exception:
+                ok = False
+        return ok
 
 
 class SetupApplier:
@@ -14981,6 +17547,107 @@ class SetupApplier:
         return {"ok": True, "lines": lines, "changed": changed, "refused": refused, "unticked": unticked,
                 "reticked": set(stuck), "status": status}
 
+    _PIT_WHEELS = {"press_all": (0, 1, 2, 3), "press_front": (0, 1), "press_rear": (2, 3)}
+
+    @classmethod
+    def iracing_pit_plan(cls, sheet: dict, want, fuel_now=None, cold_kpa=None) -> dict:
+        """What the ticked rows ask iRacing's pit crew for: {"fuel": litres to add (None: nothing asked),
+        "tyres": [cold kPa or None] LF RF LR RR, "rows": rows with a request, "skipped": {row: why not}}.
+        Only fuel and tyre pressure rows count; iRacing takes nothing else from outside the garage."""
+        fuel, tyres, rows, skipped = None, [None] * 4, set(), {}
+        items = sheet.get("items") or []
+        for idx in sorted(i for i in want if 0 <= i < len(items)):
+            for act in cls.row_acts(sheet, idx):
+                k, op, v = act["key"], act["op"], act["val"]
+                if not isinstance(v, (int, float)) or isinstance(v, bool):
+                    continue
+                if k == "fuel_load":
+                    if op == "delta" and v < 0:
+                        skipped[idx] = "the pit crew can only add fuel"
+                    elif op == "delta":
+                        fuel = (fuel or 0) + math.ceil(v - 1e-6)
+                        rows.add(idx)
+                    elif fuel_now is None:
+                        skipped[idx] = "I need the car's fuel level from iRacing to work out how much to add"
+                    else:
+                        fuel = max(0, math.ceil(float(v) - float(fuel_now) - 1e-6))
+                        rows.add(idx)
+                elif k in cls._PIT_WHEELS:
+                    for w in cls._PIT_WHEELS[k]:
+                        if op == "delta":
+                            base = tyres[w] if tyres[w] is not None else (cold_kpa[w] if cold_kpa else None)
+                            if base is None:
+                                skipped[idx] = ("iRacing isn't showing its pit pressures, so a change by an amount "
+                                                "can't be worked out. Give the pressure itself")
+                                continue
+                            kpa = base + float(v) * IRacingPit.KPA_PER_PSI
+                        else:
+                            kpa = float(v) * IRacingPit.KPA_PER_PSI
+                        if kpa < 1.0:
+                            skipped[idx] = "that pressure makes no sense"
+                            continue
+                        tyres[w] = kpa
+                        rows.add(idx)
+        return {"fuel": fuel, "tyres": [None if x is None else int(round(x)) for x in tyres], "rows": rows,
+                "skipped": skipped}
+
+    @classmethod
+    def _iracing_sync(cls, sheet: dict, want: set, coach=None) -> dict:
+        """iRacing: turn the ticked fuel and tyre pressure rows into pit service requests (and clear the requests of
+        rows that were unticked). Returns {"ok", "status", "lines", "unticked"}; status is "" when nothing about
+        the pit requests changed. The car itself is not touched: the crew does this at the next stop."""
+        lf = coach.last_frame if coach is not None else None
+        if lf is not None and getattr(lf, "game", None) != "iRacing":
+            lf = None
+        prev = sheet.get("ir_pit") or {"fuel": None, "tyres": [None] * 4, "rows": set()}
+        fuel_now = lf.fuel if lf is not None else prev.get("fuel_now")      # no frame right now: what it was last time
+        cold = (lf.pit_press_kpa if lf is not None else None) or prev.get("cold")
+        plan = cls.iracing_pit_plan(sheet, want, fuel_now=fuel_now, cold_kpa=cold)
+        items = sheet.get("items") or []
+        name = lambda i: (items[i][1] or items[i][0]) if i < len(items) else "Setting"
+        new_skips = {i: w for i, w in plan["skipped"].items() if i not in prev["rows"]}
+        unticked = {i for i in new_skips if i not in plan["rows"]}
+        notes = [f"{name(i)}: {w}" for i, w in sorted(new_skips.items())]
+        cmds, lines, cleared = [], [], []
+        if (plan["fuel"] or 0) != (prev["fuel"] or 0):
+            if plan["fuel"]:
+                cmds.append((IRacingPit.FUEL, plan["fuel"]))
+                lines.append(f"add {plan['fuel']} L of fuel")
+            else:
+                cmds.append((IRacingPit.CLEAR_FUEL, 0))
+                cleared.append("fuel")
+        elif plan["fuel"] == 0 and prev["fuel"] is None:
+            notes.append("Fuel: the car already has that much, nothing to add")
+        if plan["tyres"] != prev["tyres"]:
+            if any(p is not None and n is None for p, n in zip(prev["tyres"], plan["tyres"])):
+                cmds.append((IRacingPit.CLEAR_TYRES, 0))          # a wheel was taken off the list: start it again
+                resend = [w for w in range(4) if plan["tyres"][w] is not None]
+                if not resend:
+                    cleared.append("tyres")
+            else:
+                resend = [w for w in range(4) if plan["tyres"][w] != prev["tyres"][w]]
+            cmds += [(IRacingPit.TYRES[w], plan["tyres"][w]) for w in resend]
+            now_on = [w for w in range(4) if plan["tyres"][w] is not None]
+            if now_on:
+                lines.append("change tyres, cold pressures " + ", ".join(
+                    f"{IRacingPit.WHEELS[w]} {plan['tyres'][w]} kPa" for w in now_on))
+        if cmds and not (IRacingPit.ready() and IRacingPit.send(cmds)):
+            fresh = plan["rows"] - prev["rows"]
+            return {"ok": False, "lines": [], "unticked": unticked | fresh,
+                    "status": "Not sent: SimCoach could not reach iRacing. Get in the car, then tick it again."}
+        if cmds or plan["rows"] or "ir_pit" in sheet:
+            sheet["ir_pit"] = {"fuel": plan["fuel"], "tyres": list(plan["tyres"]), "rows": set(plan["rows"]),
+                               "fuel_now": fuel_now, "cold": list(cold) if cold else None}
+        status = ""
+        if lines:
+            status = ("Asked iRacing's pit crew for the next stop: " + "; ".join(lines)
+                      + ". Nothing changes on the car until you pit")
+        if cleared:
+            status = (status + ". " if status else "") + "Pit request cleared in iRacing: " + " and ".join(cleared)
+        if notes:
+            status = (status + ". " if status else "") + "Not requested: " + "; ".join(notes[:3])
+        return {"ok": True, "lines": lines, "unticked": unticked, "status": status}
+
     @classmethod
     def sync(cls, sheet: dict, coach=None, log=file_log, last_idx: Optional[int] = None) -> dict:
         if not sheet:
@@ -15002,6 +17669,14 @@ class SetupApplier:
             if live_res["unticked"] or live_res.get("reticked"):
                 applied -= live_res["unticked"]
                 applied |= live_res.get("reticked") or set()
+                sheet["applied"] = applied
+                st, badges = cls.compute_state(sheet)
+                sheet["applied_state"] = st
+        pit_res = None
+        if sim == "iRacing":
+            pit_res = cls._iracing_sync(sheet, set(applied), coach=coach)
+            if pit_res["unticked"]:
+                applied -= pit_res["unticked"]
                 sheet["applied"] = applied
                 st, badges = cls.compute_state(sheet)
                 sheet["applied_state"] = st
@@ -15058,8 +17733,12 @@ class SetupApplier:
                 status_msg = live_res["status"]
             if log and live_res["status"]:
                 log(f"Setup sheet: {live_res['status']}")
+        if pit_res is not None and pit_res["status"]:
+            status_msg = pit_res["status"]
+            if log:
+                log(f"Setup sheet: {status_msg}")
         return {"status": status_msg, "badges": badges, "state": st, "setup_file": saved_path,
-                "live": live_res, "applied": set(applied)}
+                "live": live_res, "pit": pit_res, "applied": set(applied)}
 
     @classmethod
     def toggle_item(cls, sheet: dict, idx: int, enabled: Optional[bool] = None, coach=None, log=file_log) -> dict:
@@ -15162,11 +17841,15 @@ class Conversation:
     _RE_TEMPS = re.compile(r"\b(engine|water|oil) (temps?|temperatures?)\b|\bhow('s| is) the engine\b")
     _RE_TYRES = re.compile(r"\b(how are (my |the )?(tyres|tires)|(tyres?|tires?) (temps?|temperatures?|pressures?|wear|"
                            r"check|status)|(tyre|tire) report)\b")
+    _RE_BRAKE_TEMPS = re.compile(r"\b(how (hot )?are (my |the )?brakes|how('s| is) the brakes?|brakes? (temps?|temperatures?|"
+                                 r"check|status|report)|are (my |the )?brakes (ok|okay|hot|too hot|overheating|cooking))\b")
     _RE_DAMAGE = re.compile(r"\b(damage (check|report|status)|any damage|is the car (ok|okay|damaged)|"
                             r"how bad is the damage)\b")
     _RE_NEAREST = re.compile(r"\b(nearest cars?|cars? around( me)?|who('s| is) (ahead|in front|behind)|car (ahead|in front|behind))\b")
     _RE_PIT_COST = re.compile(r"\b(how (long|much time) (is|does|will) (a|the|my) (pit ?stop|stop)|pit ?(stop|lane)? ?(loss|cost)"
                               r"|what does (a|the) (pit ?stop|stop) cost|(cost|lose|losing) (of|in|for|with) (a|the) (pit ?stop|stop|pits))\b")
+    _RE_PLAN = re.compile(r"\b(what('s| is| are) (the|our|my) (race |fuel )?(plan|strategy|stops)|(race|fuel) (plan|strategy)|"
+                          r"strategy (update|check|report)|how many (more )?(pit ?)?stops)\b")
     _RE_PIT = re.compile(r"\b(should i (pit|box)|when (to|should i) (pit|box)|pit (window|stop|strategy|now)|good time to (make a )?pit( stop)?|box this lap)\b")
     _RE_DEBRIEF = re.compile(r"\b(after[- ]?race (report|debrief)|race debrief|full debrief)\b")
     _RE_SHEET = re.compile(r"\b(setup sheet|written setup|(show|open|bring up|display|see)( me)? (the |my )?"
@@ -15175,6 +17858,9 @@ class Conversation:
     _RE_SETUP_APPLY = re.compile(r"\b(apply|load|set|put on)( all)?( the| my| this)? (race |pre[- ]?race |car |written )?setup( sheet)?\b")
     _RE_NEGATED = re.compile(r"\b(don'?t|do not|not|never|no need)\b")
     _RE_SETUP = re.compile(r"\b((optimal|race|pre[- ]?race|car|suggest( a)?) setup|setup (advice|for the race|recommendation|suggestion)|what setup)\b")
+    _RE_BALANCE = re.compile(r"\b(how('s| is| does) (the |my )?(car'?s? )?(balance|handling)|(car|the) balance|"
+                             r"what (should|would|do|can) (i|we|you) change (on|in|to|with) (the |my )?(setup|car)|"
+                             r"(is|am|are) (the car|i|we|it) (under|over)steering|setup from my laps)\b")
 
     def _clean_best(self):
         """The best lap that counts: the reference lap (unless it's a provisional off-track one), else this
@@ -15206,6 +17892,34 @@ class Conversation:
         if w is None:
             return None
         return int(w) if w.isdigit() else self._NUM_WORDS.get(w)
+
+    # "compare me with <name>": who the Coach Report's "You vs <name>" section is against (see choose_compare)
+    _RE_COMPARE = re.compile(r"^((ok|okay|right|coach|please),? )*(can you |could you )?(please )?"
+                             r"compare (me |my laps? |my driving |us )?(with|to|against|versus|vs)\.? "
+                             r"(?P<who>.+?)(,? please)?$")
+    _RE_COMPARE_STOP = re.compile(r"^((ok|okay|right|coach|please),? )*(please )?"
+                                  r"(stop comparing( me| us)?( (with|to|against) .+)?|"
+                                  r"compare (me |us )?(with|to|against) (nobody|no one|no-one|none)|"
+                                  r"(no|clear|cancel|stop|turn off) (the )?(driver )?comparison)(,? please)?$")
+
+    def _compare_cmd(self, t):
+        """The reply to a "compare me with <name>" command, or None when `t` isn't one."""
+        if self._RE_COMPARE_STOP.search(t):
+            who = ""
+        else:
+            m = self._RE_COMPARE.search(t)
+            if not m:
+                return None
+            who = re.sub(r"^(driver|my (friend|mate|teammate|team mate)) ", "", m.group("who"))
+            who = re.sub(r"('s|s')( best)?( lap)?$", "", who).strip()
+            if re.match(r"(my|the|this|that|last|your|a|an|other|others|everyone|anyone)\b", who) \
+                    and "library" not in who:
+                return None                      # "compare my last lap to my best": a question, not a name
+        before = self.cfg.get("compare_with") or ""
+        _name, reply = choose_compare(self.cfg, self.coach, who)
+        if (self.cfg.get("compare_with") or "") != before:
+            save_config_async(self.cfg)
+        return reply
 
     def local(self, t):
         """Instant commands. Anything that changes settings or data must be a short, explicit command,
@@ -15256,6 +17970,12 @@ class Conversation:
                                      .replace(" L", " litres") for x in live["lines"][:3])
                     more = f", and {len(live['lines']) - 3} more" if len(live["lines"]) > 3 else ""
                     return f"Done on the car: {said}{more}."
+                pit = res.get("pit")
+                if pit is not None and not pit["ok"]:
+                    return "I couldn't reach iRacing's pit crew. Get in the car, then ask again."
+                if pit is not None and pit["lines"]:
+                    said = "; ".join(pit["lines"]).replace(" L of", " litres of").replace(" kPa", "")
+                    return f"Requested for your next pit stop: {said}. Nothing changes on the car until you stop."
                 if not changes:
                     return "Setup's already applied, nothing to change."
                 said = ", ".join(f"{lbl.split(' FL/')[0].lower()} {a}" for lbl, _b, a in changes[:3])
@@ -15345,6 +18065,9 @@ class Conversation:
         if self._RE_RESET_REF.search(t):
             c.clear_reference(delete_file=True)
             return "Reference cleared. Next clean lap becomes the new one."
+        cmp_reply = self._compare_cmd(t)
+        if cmp_reply is not None:
+            return cmp_reply
         cap = getattr(c, "capture", None)
         m = self._RE_CAPTURE.search(t) if cap is not None else None
         if m:
@@ -15395,6 +18118,8 @@ class Conversation:
             return c.crew.fuel_need(c.last_frame)
         if self._RE_TYRES.search(t) and c.last_frame and c.crew:
             return c.crew.tyre_report(c.last_frame)
+        if self._RE_BRAKE_TEMPS.search(t) and c.last_frame and c.crew:
+            return c.crew.brake_report(c.last_frame)
         if self._RE_DAMAGE.search(t) and c.last_frame and c.crew:
             return c.crew.damage_report(c.last_frame)
         if self._RE_ENERGY.search(t) and c.last_frame:
@@ -15430,6 +18155,8 @@ class Conversation:
                 out_lines.append(f"Car behind is {desc}{gap_s}." if desc else f"Car behind is {f.gap_behind:.1f} seconds back."
                                  if f.gap_behind is not None else "There's a car behind, no gap yet.")
             return " ".join(out_lines) if out_lines else "No cars close ahead or behind right now."
+        if self._RE_PLAN.search(t) and c.last_frame and c.crew:
+            return c.crew.plan_report(c.last_frame)
         if self._RE_PIT_COST.search(t) and c.last_frame and c.crew:
             loss = c.crew.pit_loss(c.last_frame)
             if loss is None:
@@ -15440,6 +18167,8 @@ class Conversation:
             return c.crew.pit_advice(c.last_frame)
         if self._RE_DEBRIEF.search(t) and hist:
             return c.after_race_debrief(c.last_frame, time.monotonic(), speak=False)
+        if self._RE_BALANCE.search(t):
+            return c.balance_answer()
         if self._RE_SETUP.search(t) or self._RE_SHEET.search(t):
             s_line, c_line = c.collaborate_race_setup(c.last_frame, time.monotonic(), speak=False, use_openai=False,
                                                       user_query=t, show=bool(self._RE_SHEET.search(t)))
@@ -16569,6 +19298,9 @@ class SetupSheetWindow:
         if res.get("live") is not None:            # Assetto Corsa: the tick shows what really changed on the car
             self._last_status = res.get("status") or ("Reverted on the car" if not done else "")
             var.set(idx in res.get("applied", ()))      # a change or a revert the game refused shows as it is
+        elif (res.get("pit") or {}).get("status"):  # iRacing: a request to the pit crew for the next stop
+            self._last_status = res["pit"]["status"]
+            var.set(idx in res.get("applied", ()))
         else:
             what = "; ".join(f"{lbl} {b} → {a}" for lbl, b, a in changes[:2])
             self._last_status = (("Applied: " if done else "Reverted: ") + what) if what else res.get("status", "")
@@ -18528,6 +21260,16 @@ class App:
                              variable=self.vars["split_callouts"])
         w_.pack(anchor="w", pady=2)
         self._adv(w_)
+        self.vars["stage_splits"] = tk.BooleanVar(value=bool(self.cfg.get("stage_splits", True)))
+        w_ = ttk.Checkbutton(c, text="Rally stages: split times against your best run",
+                             variable=self.vars["stage_splits"])
+        w_.pack(anchor="w", pady=2)
+        self._adv(w_)
+        self.vars["stage_hazards"] = tk.BooleanVar(value=bool(self.cfg.get("stage_hazards", True)))
+        w_ = ttk.Checkbutton(c, text="Rally stages: warn before heavy braking and places that caught you out before",
+                             variable=self.vars["stage_hazards"])
+        w_.pack(anchor="w", pady=2)
+        self._adv(w_)
         self.vars["auto_start"] = tk.BooleanVar(value=bool(self.cfg.get("auto_start")))
         ttk.Checkbutton(c, text="Start coaching automatically when SimCoach opens",
                         variable=self.vars["auto_start"]).pack(anchor="w", pady=2)
@@ -18652,6 +21394,7 @@ class App:
                           "driver's export to be coached against their lap. New laps shared to the SimCoach library "
                           "are added automatically (your own laps are never replaced).",
                   wraplength=1150, justify="left")).pack(anchor="w", pady=(4, 0))
+        self._compare_row(t)
         self.ref_tv = self._tree(t, [("sim", "Sim"), ("track", "Track"), ("car", "Car"), ("best", "Best lap"),
                                      ("corners", "Corners"), ("source", "Source"), ("saved", "Updated")],
                                  (110, 260, 240, 90, 70, 80, 140), 6)
@@ -19152,6 +21895,93 @@ class App:
             return
         self.log(f"Imported reference: {' / '.join(d['key'])}")
         self.load_refs()
+
+    # ---- References tab: "Compare with" a named driver (the Coach Report's "You vs <name>" section) ----
+    COMPARE_NOBODY = "Nobody"
+
+    def _compare_row(self, parent):
+        ttk = self.ttk
+        row = ttk.Frame(parent)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Compare with:").pack(side="left")
+        self.compare_var = self.tk.StringVar(value=self.COMPARE_NOBODY)
+        cb = self.compare_combo = self._combo(row, self.compare_var, [self.COMPARE_NOBODY])
+        cb.configure(postcommand=lambda: (self.load_compare(), self._combo_post(cb)))
+        cb.pack(side="left", padx=8)
+        cb.bind("<<ComboboxSelected>>", lambda _e: self.set_compare(self.compare_var.get()))
+        cb.bind("<Map>", lambda _e: self.load_compare(), add="+")
+        ttk.Button(row, text="Add a driver's lap…", command=self.add_compare).pack(side="left")
+        ttk.Button(row, text="Remove driver", command=self.remove_compare).pack(side="left", padx=8)
+        self.compare_lbl = ttk.Label(row, text="", style="BgMut.TLabel")
+        self.compare_lbl.pack(side="left", padx=4)
+        self.load_compare()
+
+    def load_compare(self):
+        """Fill the "Compare with" list and show the current choice (it can also be changed by voice)."""
+        names = compare_names()
+        cur = _compare_name(self.cfg.get("compare_with"))
+        cur = next((n for n in names if n.casefold() == cur.casefold()), cur)
+        self.compare_combo.configure(values=[self.COMPARE_NOBODY] + names + ([cur] if cur and cur not in names else []))
+        self.compare_var.set(cur or self.COMPARE_NOBODY)
+        self._combo_fit(self.compare_combo)
+        key = getattr(self.coach, "key", None)
+        if not cur:
+            note = "The Coach Report gets a \"You vs\" section against the driver you pick."
+        elif key and compare_lap_for(self.cfg, key, None, self.coach.store_dir):
+            note = f"The Coach Report shows You vs {cur} for this car and track."
+        elif key:
+            note = "No lap of theirs for the car and track you're driving."
+        else:
+            note = f"The Coach Report shows You vs {cur} wherever there is a lap of theirs."
+        self.compare_lbl.configure(text=note)
+
+    def set_compare(self, name):
+        """Choose who to compare with ("Nobody" or "" for no one). The coaching reference isn't changed."""
+        name = "" if name == self.COMPARE_NOBODY else _compare_name(name)
+        if name != (self.cfg.get("compare_with") or ""):
+            self.cfg["compare_with"] = name
+            save_config(self.cfg)
+            self.log("Comparison driver changed." if name else "Comparison off.")
+        self.load_compare()
+
+    def add_compare(self):
+        """Add a lap another driver exported (References → Export…) under their name, and compare with them."""
+        from tkinter import filedialog, messagebox, simpledialog
+        src = filedialog.askopenfilename(filetypes=[("SimCoach reference", "*.json")])
+        if not src:
+            return
+        try:
+            with open(src, encoding="utf-8") as fh:
+                d = json.load(fh)
+            prob = ref_problem(d)
+        except Exception as e:
+            d, prob = None, f"unreadable ({e})"
+        if prob:
+            messagebox.showerror("SimCoach", f"That file isn't a usable SimCoach reference export: {prob}.")
+            return
+        name = simpledialog.askstring("SimCoach", "Whose lap is this? (The name is only kept on this PC.)",
+                                      initialvalue=_compare_name(d.get("driver")), parent=self.root)
+        if not _compare_name(name):
+            return
+        try:
+            add_compare_lap(d, name)
+        except (ValueError, OSError) as e:
+            messagebox.showerror("SimCoach", f"Couldn't add that lap: {e}.")
+            return
+        self.log(f"Added a lap to compare with: {' / '.join(d['key'])}")
+        self.set_compare(name)
+
+    def remove_compare(self):
+        """Delete the laps kept under the chosen driver's name (the library's lap isn't one of them)."""
+        from tkinter import messagebox
+        name = _compare_name(self.cfg.get("compare_with"))
+        if not name or name == LIBRARY_COMPARE_NAME:
+            self.compare_lbl.configure(text="Pick a driver you added first.")
+            return
+        if not messagebox.askyesno("SimCoach", f"Delete the laps you added for {name}?"):
+            return
+        remove_compare_driver(name)
+        self.set_compare("")
 
     def _reports(self):
         ttk = self.ttk
@@ -19967,6 +22797,8 @@ class App:
         self.cfg["coach_personality"] = _PERSONALITY_BY_LABEL.get(v["coach_personality"].get(), DEFAULT_CONFIG["coach_personality"])
         self.cfg["brake_callouts"] = v["brake_callouts"].get()
         self.cfg["split_callouts"] = bool(v["split_callouts"].get())
+        self.cfg["stage_splits"] = bool(v["stage_splits"].get())
+        self.cfg["stage_hazards"] = bool(v["stage_hazards"].get())
         self.cfg["auto_start"] = bool(v["auto_start"].get())
         self.cfg["starter_laps"] = bool(v["starter_laps"].get())
         self.cfg["shared_refs"] = bool(v["shared_refs"].get())
