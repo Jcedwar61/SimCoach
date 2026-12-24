@@ -70,13 +70,26 @@ def run():
             pump()
             check(cfg["driver_name"] == "Sam" and app.vars["driver_name"].get() == "Sam" and saved.get("name_asked"),
                   "welcome box saves the name")
-            # quick setup, step 2: where the voice plays, with a test call
+            def look():
+                """(all the label text, {button text: button}) in the box."""
+                return (" | ".join(str(c.cget("text")) for c in walk(tops[0]) if c.winfo_class() == "TLabel"),
+                        {c.cget("text"): c for c in walk(tops[0]) if c.winfo_class() in ("TButton", "TRadiobutton")})
+            # step 2: new to this, or not
+            labels, btns = look()
+            check("Step 2 of 5" in labels and "I'm new to this" in btns and "Easy places" not in labels, "step 2: how much they've driven")
+            btns["I'm new to this"].invoke()
+            pump(0.1)
+            check("Magione" in look()[0], "easy places to start for a new driver")
+            btns["Next"].invoke()
+            pump(0.2)
+            check(cfg["new_driver"] and app.vars["new_driver"].get() and saved.get("new_driver"), "new-driver mode saved")
+            # step 3: where the voice plays, with a test call
             said_test = []
             real_say = app.voice.say
             app.voice.say = lambda text, *a, **k: said_test.append(text)
             kinds = [c.winfo_class() for c in walk(tops[0])]
             labels = " | ".join(str(c.cget("text")) for c in walk(tops[0]) if c.winfo_class() == "TLabel")
-            check("Step 2 of 3" in labels and "TCombobox" in kinds, "step 2: pick where the coach is heard")
+            check("Step 3 of 5" in labels and "TCombobox" in kinds, "step 3: pick where the coach is heard")
             btns = {c.cget("text"): c for c in walk(tops[0]) if c.winfo_class() == "TButton"}
             btns["Play test call"].invoke()
             pump(0.2)
@@ -84,9 +97,31 @@ def run():
             app.voice.say = real_say
             btns["Next"].invoke()
             pump(0.2)
+            # step 4: the wheel and pedal check, on a pretend wheel with a brake that only reaches 80 %
+            labels, btns = look()
+            check("Step 4 of 5" in labels and "Start the check" in btns, "step 4: the wheel and pedal check")
+            pedal = {"on": False}
+
+            def axes():
+                chk = getattr(sc.PedalCheckRun._NOW, "check", None)
+                st = chk.step if chk is not None else "rest"
+                return {("W#0", 0): -0.25 if st == "left" else 0.0, ("W#0", 1): 1.0 if st == "throttle" else -1.0,
+                        ("W#0", 2): 0.6 if st == "brake" else -1.0}
+            app.controls.axes, real_axes = axes, app.controls.axes
+            app.controls.watch_axes = lambda on: pedal.update(on=on)
+            real_idle, app.voice.idle = app.voice.idle, lambda now: True
+            btns["Start the check"].invoke()
+            pump(0.5)
+            check("Take your feet off" in look()[0] and pedal["on"], "it says what to do")
+            check(wait_for(lambda: "Run it again" in look()[1], 45), "the check ends")
+            labels = look()[0]
+            check("1 thing to fix" in labels and "only reached 80 percent" in labels and "turns the right way" in labels, f"what it found: {labels[-300:]}")
+            app.voice.idle, app.controls.axes = real_idle, real_axes
+            btns["Next"].invoke()
+            pump(0.2)
             labels = " | ".join(str(c.cget("text")) for c in walk(tops[0]) if c.winfo_class() == "TLabel")
             btns = {c.cget("text"): c for c in walk(tops[0]) if c.winfo_class() == "TButton"}
-            check("Step 3 of 3" in labels and "Set wheel button" in btns and "F8" in labels, "step 3: push-to-talk, with the no-wheel fallback")
+            check("Step 5 of 5" in labels and "Set wheel button" in btns and "F8" in labels, "step 5: push-to-talk, with the no-wheel fallback")
             btns["Set wheel button"].invoke()
             pump(0.5)
             labels = " | ".join(str(c.cget("text")) for c in walk(tops[0]) if c.winfo_class() == "TLabel")
@@ -95,6 +130,27 @@ def run():
             pump(0.2)
             check(app._setup_win is None and not [w for w in root.winfo_children() if w.winfo_class() == "Toplevel"
                                                   and w.title() == "Welcome to SimCoach"], "Finish closes it")
+            # Settings: the check on its own, closed half way through
+            app._ask_name(only=3)
+            pump(0.3)
+            w2 = app._setup_win
+            check(w2.title() == "Wheel and pedal check", "the check opens on its own from Settings")
+            app.controls.axes = axes
+            {c.cget("text"): c for c in walk(w2) if c.winfo_class() == "TButton"}["Start the check"].invoke()
+            pump(0.4)
+            run_ = sc.PedalCheckRun._NOW
+            {c.cget("text"): c for c in walk(w2) if c.winfo_class() == "TButton"}["Close"].invoke()
+            check(app._setup_win is None and wait_for(lambda: run_.finished, 3), "closing it stops the check")
+            app.controls.axes = real_axes
+            # the mode can be switched off by voice and on in Settings
+            app.conv.local("turn off new driver mode")
+            pump(0.2)
+            check(not cfg["new_driver"] and not app.vars["new_driver"].get(), "switched off by voice, Settings follows")
+            app.vars["new_driver"].set(True)
+            app.save_settings(quiet=True)
+            check(cfg["new_driver"], "switched on in Settings")
+            app.vars["new_driver"].set(False)
+            app.save_settings(quiet=True)
         # redraw speed: the themed images must not make the window slow (6.19 took seconds per tab switch)
         start = time.perf_counter()
         for _ in range(2):

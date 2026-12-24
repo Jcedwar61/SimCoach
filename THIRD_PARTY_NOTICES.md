@@ -61,3 +61,35 @@ The other starter-lap tracks in the library (`references/tracks/*.json`, downloa
 Changes made by SimCoach (`tools/references/make_library_tracks.py`): each centre line is smoothed, a racing line
 is fitted inside a 10 m corridor, and its curvature is stored at 2000 points per lap. Kyalami's direction was reversed
 (the circuit runs anticlockwise).
+
+## Expert reference laps
+
+Six laps in the library (`references/AC__ks_barcelona_*`, `AC__ks_red_bull_ring_*`, `AC__monza__bmw_z4_gt3.json` and
+`AC__monza__dallara_f317.json`, as first published) are derived from the **Assetto Corsa Gym dataset**
+(https://huggingface.co/datasets/dasgringuen/assettoCorsaGym) by Adrian Remonda, Nicklas Hansen, Ayoub Raji, Nicola
+Musiu, Marko Bertogna, Eduardo Veas and Xiaolong Wang, "A Simulation Benchmark for Autonomous Racing with Large-Scale
+Human Data" (NeurIPS 2024, https://arxiv.org/abs/2407.16680), licensed under **Creative Commons Attribution 4.0**
+(https://creativecommons.org/licenses/by/4.0/). Changes: one lap per car and track was cut out, resampled to 2000 points and
+stored in SimCoach's own format, without the driver's name (`tools/references/make_expert_laps.py`).
+
+## Real-life laps
+
+`references/real/races.json`: lap times from the official timing sheets of the FIA World Endurance Championship, IMSA, the
+European Le Mans Series and the Asian Le Mans Series, as collected in **tobil/imsa**
+(https://huggingface.co/datasets/tobil/imsa), published under the **MIT License**. Only the quickest laps per circuit and
+class are kept, and how much drivers' laps vary over a stint.
+
+`references/real/f1.json`: Formula 1 pole laps from **Jolpica F1** (https://github.com/jolpica/jolpica-f1, the successor of
+the Ergast API), and speed and braking from **OpenF1** (https://openf1.org). Both are licensed under **Creative Commons
+Attribution-NonCommercial-ShareAlike 4.0** (https://creativecommons.org/licenses/by-nc-sa/4.0/), and **that file is under
+the same licence**, not under SimCoach's. Changes: one lap per circuit was cut out and resampled to 500 points by distance.
+SimCoach downloads the file; it is not part of the program.
+
+`references/real/pedals.json`: how expert drivers work the pedals, and one lap of Laguna Seca, from the **Revs Vehicle
+Dynamics Database**, Stanford Digital Repository: John C. Kegelman, Lene K. Harbott and J. Christian Gerdes, "2013 Monterey
+Motorsports Reunion" (https://purl.stanford.edu/tt103jr6546), 2016, under the **Open Data Commons Attribution License
+1.0** (https://opendatacommons.org/licenses/by/1-0/). Changes: laps were cut out and resampled by distance, and the time each
+pedal move takes was measured. The drivers are only numbered there, and SimCoach doesn't identify them.
+
+The three files are built by `tools/references/make_real_laps.py`. SimCoach isn't connected with or endorsed by Formula 1, the FIA,
+the ACO, IMSA, or any driver, team or timing company named in them.

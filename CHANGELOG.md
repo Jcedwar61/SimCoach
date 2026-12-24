@@ -2,6 +2,65 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.36
+* **Expert reference laps:** six laps recorded in Assetto Corsa by quick human drivers are now in the library:
+  the BMW Z4 GT3 and the Dallara F317 at Barcelona, the Red Bull Ring and Monza. They come from a published
+  research dataset whose drivers include a professional esports driver and four experts who race online. It
+  doesn't say who drove which lap, so SimCoach doesn't either. Drive one of those combinations and you're
+  coached against that lap until you beat it.
+* **What real drivers do here:** ask "what's the real life lap time here?" and SimCoach gives the quickest real
+  lap it knows for your class at that circuit, with the driver, car and date, the quickest race lap, and how
+  your best compares. It has 31 circuits from the World Endurance Championship, IMSA, the European and the Asian
+  Le Mans Series (2021 to 2026), and Formula 1 pole laps at 45 circuit layouts from 1994 to 2026. It never
+  compares your car with another class.
+* **Drivers past and present:** "How fast was Michael Schumacher here?" gives a Formula 1 driver's best pole lap
+  at the circuit.
+* **Real corner speeds:** "How does a real driver take turn 4?" gives the slowest speed and braking distance of
+  a real Formula 1 qualifying lap, for 25 circuits, and at Laguna Seca an expert's lap in a 1963 Corvette Grand
+  Sport. In a different kind of car it tells you not to copy them.
+* **Your pedals against real drivers:** "Compare my pedals with a real driver" times three moves on your clean
+  laps and sets them against expert drivers in a real race car: throttle to brake, building brake pressure, and
+  brake back to throttle. The figures are measured the same way for both, from recordings of two expert
+  drivers in a 1963 race car published by Stanford University.
+* **How steady the professionals are:** "How consistent am I?" now also tells you how much real professionals'
+  laps vary over a stint: about half a percent in GT3. There are figures for GT3, GTE, LMP2 and the top
+  prototype class. They come from thousands of real race stints, measured the way SimCoach measures yours.
+* **In the report too:** the Coach Report has a "Real life at this track" table, the Starter laps table lists
+  the real times, and the AI engineer is given them so it doesn't have to guess.
+* **Your best is your best:** with somebody else's library lap loaded, SimCoach used to call its time "your
+  best". It now says "the reference lap", and your best is only ever a clean lap you drove. Importing a lap file
+  asks whether it's yours.
+* **Know what it is:** real times are from real cars, tyres and weather, so they are a guide and never your
+  target or reference lap. There are no real corner speeds for GT cars or prototypes. The Formula 1 telemetry is
+  measured about four times a second, so its speeds and braking distances are approximate.
+* **I'm new to this:** one question in Quick setup (or a tick in Settings > Coaching, or say "I'm new to this")
+  switches the coach to everyday words, one tip at a time and praise for clean laps. No tenths, lap times or
+  setup talk.
+* **First-hour lessons:** in that mode, five short steps, each unlocked by doing the last: a clean lap, braking
+  in a straight line, finishing your braking before you turn, squeezing the throttle on, and three laps within a
+  second of each other. Say "what's my lesson", "skip the lesson" or "start the lessons again".
+* **Wheel and pedal check:** a one-minute guided test in Quick setup and Settings, or say "check my pedals". It
+  finds a pedal that never reaches 100 %, doesn't return to zero, jumps about or shares its signal with the
+  other one, and a wheel that is off centre or reads the wrong way round, and says how to fix each.
+* **"What does that mean?":** ask after any call and SimCoach explains the racing term in it in one sentence.
+  "What does understeer mean?" works at any time. No internet or AI key needed.
+* **Why you spun:** after a spin or crash the coach tells you the likely cause and what to do next time, for
+  example "You lost the rear because you lifted off mid-corner." This is on for everyone; untick it in Settings,
+  or ask "why did I spin?".
+* **Where to start:** ask "where should I start?" for an easy car and track in your sim. In new-driver mode it
+  also warns you, once, about a very hard first choice such as a Formula 1 car at the Nordschleife.
+* **When to turn the aids down:** ask "can I turn the traction control down?". It says yes after five clean laps
+  that are close together, one step at a time, and tells you to go back up if you then spin.
+* **Force feedback check:** ask "is my force feedback OK?" after a minute of driving, and it tells you whether
+  the wheel is set too strong and losing detail, too weak, or about right.
+* **First race helper:** for your first three races in new-driver mode: what to aim for, how to get through turn
+  one, and what each flag means the first time you see it. Ask for "first race tips" at any time.
+* **Known limits:** all of this was tested on simulated driving and a simulated wheel, not on real hardware or
+  in a game, so if the wheel check says something that doesn't fit, trust the wheel maker's own software. The
+  force feedback check works only in Assetto Corsa, ACC, rFactor 2 and iRacing. SimCoach can read the traction
+  control and ABS levels only in ACC; in other sims it goes by your laps alone. The lessons are for circuits,
+  not rally stages, and the cause of a spin is a best guess from your inputs.
+
 ## What's new in 6.35
 * **Starter laps at more circuits:** the library now has track shapes for 172 circuits and layouts, on top of
   the 24 built in, so SimCoach can call braking points from your first lap at far more places. They download by

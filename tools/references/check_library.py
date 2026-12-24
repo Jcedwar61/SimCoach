@@ -71,5 +71,18 @@ if os.path.exists(bpath):
         prob = f"laps for unknown tracks: {', '.join(unknown)}" if unknown else None
     print(f"FAIL benchmarks/laps.json: {prob}" if prob else f"ok   benchmarks/laps.json  ({len(bd['laps'])} lap times)")
     bad += 1 if prob else 0
+for name in sc.REAL_FILES:                       # real-life laps: usable, and only for circuits SimCoach knows
+    rpath = os.path.join(folder, "real", name)
+    if not os.path.exists(rpath):
+        continue
+    rd = json.load(open(rpath, encoding="utf-8"))
+    prob = sc.real_problem(name, rd)
+    if not prob:
+        sc._STARTER_DATA = sc._STARTER_NAMES = None
+        sc.TRACK_DIR = tfolder
+        unknown = sorted((set(rd["laps"]) | set(rd.get("poles", {}))) - set(sc.starter_tracks()) - set(sc.benchmarks()["tracks"]))
+        prob = f"laps for unknown tracks: {', '.join(unknown)}" if unknown else None
+    print(f"FAIL real/{name}: {prob}" if prob else f"ok   real/{name}  ({len(rd['laps'])} circuits)")
+    bad += 1 if prob else 0
 print(f"{n} laps and {nt} starter-lap tracks in the library, {bad} with problems")
 sys.exit(1 if bad else 0)

@@ -46,3 +46,9 @@ corner data): no driver name, settings or keys.
 - Under 3 MB.
 
 One file per combination: a quicker lap for the same combination replaces the file.
+
+## Expert laps and real-life laps
+
+The Assetto Corsa laps with a `credit` in them are from the published Assetto Corsa Gym dataset, not from a SimCoach
+driver. A quicker shared lap replaces them like any other. [real/](real/) holds what real racing drivers have done at the
+real circuits. Sources and licences: [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
