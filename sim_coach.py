@@ -11775,6 +11775,362 @@ def goal_text(coach):
     return ("Today's goal  ·  " + "   ·   ".join(parts)) if parts else ""
 
 
+# --- compare with a named driver: a lap kept under a driver's name, shown side by side in the Coach Report -----
+# Library laps carry no driver name (references/README.md), so a name only ever comes from the person using
+# SimCoach: they add a friend's exported lap and say whose it is. The name stays on this PC (the compare folder,
+# the "compare_with" setting, the report); it is never part of a shared lap.
+COMPARE_DIR = os.path.join(APP_DIR, "compare")
+LIBRARY_COMPARE_NAME = "SimCoach library"      # the shared library's lap for this sim / track / car (no driver name)
+_CMP_ZERO = [0.0] * BINS
+
+
+def _compare_name(name):
+    """A driver's name as it's kept: printable, single spaces, at most 40 characters."""
+    return re.sub(r"\s+", " ", "".join(ch for ch in str(name or "") if ch.isprintable() or ch.isspace())).strip()[:40]
+
+
+def compare_file_path(key, name, compare_dir=None):
+    """Where the named driver's lap for (sim, track, car) is kept: one file per driver and combination."""
+    import hashlib
+    safe = lambda s: re.sub(r"[^A-Za-z0-9_.-]+", "_", s)
+    code = hashlib.sha1("\x00".join([str(x) for x in key] + [name.casefold()]).encode("utf-8")).hexdigest()[:8]
+    return os.path.join(compare_dir or COMPARE_DIR,
+                        f"{safe('__'.join(str(x) for x in key))}__vs__{safe(name).strip('_') or 'driver'}-{code}.json")
+
+
+def _read_compare(path):
+    """A lap file as far as it can be compared against: sim / track / car, a lap time and a lap trace. Else None."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+        key, bt = d["key"], d["best_time"]
+        if not (isinstance(key, list) and len(key) == 3 and all(isinstance(k, str) and k for k in key)):
+            return None
+        if type(bt) not in (int, float) or not math.isfinite(bt) or bt <= 0 or not isinstance(d["ref"], dict):
+            return None
+        return d
+    except Exception:
+        return None
+
+
+def add_compare_lap(data, name, compare_dir=None):
+    """Keep a driver's lap (a SimCoach reference export) under their name, to compare against. It replaces that
+    driver's earlier lap for the same sim / track / car. Returns the file written; ValueError says what's wrong."""
+    name = _compare_name(name)
+    if not name:
+        raise ValueError("no driver name")
+    if name.casefold() == LIBRARY_COMPARE_NAME.casefold():
+        raise ValueError("that name is used for the library's lap")
+    prob = ref_problem(data)
+    if prob:
+        raise ValueError(prob)
+    if data.get("source") == "starter":
+        raise ValueError("a starter lap, not a driven one")
+    out = {k: data[k] for k in ("key", "ref", "best_time", "corners", "best_corner", "saved") if k in data}
+    out.update(driver=name, source="compare", added=time.strftime("%Y-%m-%d %H:%M"))
+    path = compare_file_path(out["key"], name, compare_dir)
+    for it in compare_laps(out["key"], compare_dir, ""):      # the same driver written differently ("alex" / "Alex")
+        if it["source"] != "library" and it["name"].casefold() == name.casefold() and it["path"] != path:
+            try:
+                os.remove(it["path"])
+            except OSError:
+                pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    write_file_atomic(path, json.dumps(out, separators=(",", ":")))
+    return path
+
+
+def compare_laps(key=None, compare_dir=None, ref_dir=None):
+    """The laps a driver can be compared with, quickest first: [{"name", "time", "saved", "source", "key", "path"}].
+    key (sim, track, car): only that combination's, plus the library's lap for it when that is the saved reference
+    there (source "library", named LIBRARY_COMPARE_NAME). No key: every named driver's lap."""
+    store, out = compare_dir or COMPARE_DIR, []
+    try:
+        names = sorted(f for f in os.listdir(store) if f.endswith(".json"))
+    except OSError:
+        names = []
+    if key is not None:
+        key = tuple(str(x) for x in key)
+        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", "__".join(key)) + "__vs__"
+        names = [f for f in names if f.startswith(stem)]
+    for f in names:
+        d = _read_compare(os.path.join(store, f))
+        who = _compare_name(d.get("driver")) if d else ""
+        if not who or (key is not None and tuple(d["key"]) != key):
+            continue
+        out.append({"name": who, "time": float(d["best_time"]), "saved": str(d.get("saved") or d.get("added") or ""),
+                    "source": "added by you", "key": tuple(d["key"]), "path": os.path.join(store, f)})
+    if key is not None:
+        path = ref_file_path(ref_dir or REF_DIR, key)
+        d = _read_compare(path) if os.path.exists(path) else None
+        if d and d.get("source") == "library" and tuple(d["key"]) == key:
+            out.append({"name": LIBRARY_COMPARE_NAME, "time": float(d["best_time"]), "saved": str(d.get("saved") or ""),
+                        "source": "library", "key": key, "path": path})
+    out.sort(key=lambda it: (it["time"], it["name"].casefold()))
+    return out
+
+
+def compare_names(compare_dir=None):
+    """Every name that can be chosen to compare with: the drivers whose laps were added, then the library."""
+    seen = {}
+    for it in compare_laps(None, compare_dir):
+        seen.setdefault(it["name"].casefold(), it["name"])
+    return sorted(seen.values(), key=str.casefold) + [LIBRARY_COMPARE_NAME]
+
+
+def remove_compare_driver(name, compare_dir=None):
+    """Delete every lap kept under this driver's name. Returns how many files went."""
+    n = 0
+    for it in compare_laps(None, compare_dir):
+        if it["name"].casefold() == _compare_name(name).casefold():
+            try:
+                os.remove(it["path"])
+                n += 1
+            except OSError:
+                pass
+    return n
+
+
+def match_driver_name(said, names):
+    """The one name in `names` that `said` means, or None: the exact name, a part of it ("max" for "Max Verstappen"),
+    or a near miss as speech-to-text writes it ("jon smyth" for "John Smith"). None too when two names fit as well."""
+    import difflib
+    import unicodedata
+
+    def words(s):
+        s = "".join(ch for ch in unicodedata.normalize("NFKD", str(s)) if not unicodedata.combining(ch))
+        return re.sub(r"[^a-z0-9]+", " ", s.casefold()).split()
+    want = words(said)
+    cands = [(n, words(n)) for n in names if words(n)]
+    if not want or not cands:
+        return None
+    for test in (lambda w: w == want, lambda w: "".join(w) == "".join(want),
+                 lambda w: all(x in w for x in want)):
+        hit = [n for n, w in cands if test(w)]
+        if len(hit) == 1:
+            return hit[0]
+        if hit:
+            return None
+    ratio = lambda a, b: difflib.SequenceMatcher(None, a, b).ratio()
+    joined = "".join(want)
+    scored = sorted(((max([ratio(joined, "".join(w))] + [ratio(joined, x) for x in w if len(x) >= 3]), n)
+                     for n, w in cands), reverse=True)
+    if scored[0][0] >= 0.75 and (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.05):
+        return scored[0][1]
+    return None
+
+
+def compare_lap_for(cfg, key, compare_dir=None, ref_dir=None):
+    """The chosen driver's lap for this sim / track / car (the lap file, with "driver" set), or None: nobody is
+    chosen ("compare_with" is empty), or there's no lap of theirs for this combination."""
+    want = _compare_name((cfg or {}).get("compare_with")).casefold()
+    if not want or not key:
+        return None
+    for it in compare_laps(key, compare_dir, ref_dir):
+        if it["name"].casefold() == want:
+            d = _read_compare(it["path"])
+            if d:
+                return dict(d, driver=it["name"])
+    return None
+
+
+def _cmp_lap(ref):
+    """(lap with every channel corner_metrics needs, the channels it really has): a missing or unusable channel
+    is zero-filled so the rest can still be measured."""
+    have = {k for k in ("speed", "thr", "brk", "t")
+            if isinstance(ref.get(k), list) and len(ref[k]) == BINS
+            and all(type(x) in (int, float) and not math.isinf(x) for x in ref[k])}
+    full = {k: v for k, v in ref.items() if k in have}
+    for k in ("speed", "thr", "brk", "t"):
+        full.setdefault(k, _CMP_ZERO)
+    return full, have
+
+
+def _cmp_metrics(full, have, c):
+    """corner_metrics for a lap that may lack channels: what can't be measured is None."""
+    m = corner_metrics(full, c)
+    w1 = min(BINS - 1, c[2] + _W1_PAD)
+    if "brk" not in have:
+        m["bp"] = None
+    if "speed" not in have:
+        m["min_speed"] = None
+    if not {"thr", "speed"} <= have or m["tp"] >= w1:
+        m["tp"] = None                               # never back to full throttle inside the corner: no point to compare
+    if "t" not in have or not ok(m["seg"]):
+        m["seg"] = None
+    return m
+
+
+def driver_compare(coach, lap=None):
+    """The driver's best lap against the chosen driver's lap, corner by corner (the corners of the coaching
+    reference, measured on both laps with corner_metrics). None when nobody is chosen, there's no lap of theirs for
+    this sim / track / car, or the driver has no lap yet. Differences are you minus them: "dt" s (+ = you lose),
+    "bp" and "tp" metres along the lap (+ = you brake / get back to full throttle later), "vmin" km/h."""
+    if lap is None:
+        lap = compare_lap_for(coach.cfg, coach.key, getattr(coach, "compare_dir", None), coach.store_dir)
+    if not lap or not isinstance(lap.get("ref"), dict):
+        return None
+    corners = [tuple(c) for c in coach.corners]
+    them_full, them_have = _cmp_lap(lap["ref"])
+    them = {ci: _cmp_metrics(them_full, them_have, c) for ci, c in enumerate(corners)}
+    if coach.ref and coach.ref_source == "own" and coach.best_time:
+        you_time, you_trace, you_label = coach.best_time, coach.ref, "Your best lap"
+        full, have = _cmp_lap(coach.ref)
+        you = {ci: _cmp_metrics(full, have, c) for ci, c in enumerate(corners)}
+    else:                                            # coached against someone else's lap: this session's best clean lap
+        laps = [h for h in coach.history if not (h.get("pit") or h.get("invalid") or h.get("partial"))]
+        if not laps:
+            return None
+        h = min(laps, key=lambda x: x["time"])
+        you_time, you_label = h["time"], "Your best lap this session"
+        you_trace = coach.last_filled if (h is coach.history[-1] and coach.last_filled) else None
+        you = {}
+        for ci, c in enumerate(corners):
+            m = dict((h.get("corners") or {}).get(ci) or {})
+            if m.get("tp") is not None and m["tp"] >= min(BINS - 1, c[2] + _W1_PAD):
+                m["tp"] = None
+            you[ci] = m
+    per_bin = (coach.track_len or 4000.0) / BINS
+    rows = []
+    for ci in range(len(corners)):
+        y, t = you.get(ci) or {}, them[ci]
+
+        def diff(k, scale=1.0):
+            a, b = y.get(k), t.get(k)
+            return (a - b) * scale if ok(a) and ok(b) else None
+        rows.append({"ci": ci, "turn": ci + 1, "dt": diff("seg"), "bp": diff("bp", per_bin), "vmin": diff("min_speed"),
+                     "tp": diff("tp", per_bin)})
+    gap = you_time - float(lap["best_time"])
+    known = [r["dt"] for r in rows if r["dt"] is not None]
+    cmp = {"name": str(lap.get("driver") or ""), "you_time": you_time, "them_time": float(lap["best_time"]), "gap": gap,
+           "you_label": you_label, "rows": rows, "rest": (gap - sum(known)) if len(known) == len(rows) and rows else None,
+           "you_trace": you_trace if (you_trace and "speed" in _cmp_lap(you_trace)[1]) else None,
+           "them_trace": them_full if "speed" in them_have else None, "corners": corners}
+    cmp["summary"] = compare_summary(cmp)
+    return cmp
+
+
+def _cmp_secs(x):
+    return f"{abs(x):.2f} s" if abs(x) < 0.095 else f"{abs(x):.1f} s"
+
+
+def compare_summary(cmp):
+    """Two or three sentences on where the time against the chosen driver is."""
+    name, gap, rows = cmp["name"], cmp["gap"], [r for r in cmp["rows"] if r["dt"] is not None]
+    sign = 1 if gap > 0 else -1
+    if abs(gap) < 0.05:
+        out = [f"You and {name} are level on lap time."]
+        sign = 1
+    else:
+        out = []
+    # the corners where the gap is made (lost when you're slower, gained when you're quicker), biggest first
+    main = sorted((r for r in rows if r["dt"] * sign > 0.03), key=lambda r: -r["dt"] * sign)
+    picked, total = [], 0.0
+    for r in main[:3]:
+        picked.append(r)
+        total += abs(r["dt"])
+        if total >= 0.6 * abs(gap):
+            break
+    if picked:
+        turns = sorted(r["turn"] for r in picked)
+        where = ("turn " if len(turns) == 1 else "turns ") + (
+            str(turns[0]) if len(turns) == 1 else ", ".join(map(str, turns[:-1])) + f" and {turns[-1]}")
+        how = []
+        for k, unit, words in (("bp", "m", ("brake {} earlier", "brake {} later")),
+                               ("vmin", "km/h", ("carry {} less at the apex", "carry {} more at the apex")),
+                               ("tp", "m", ("get back to full throttle {} sooner", "get back to full throttle {} later"))):
+            vals = [r[k] for r in picked if r[k] is not None]
+            if len(vals) == len(picked) and (all(v > 0 for v in vals) or all(v < 0 for v in vals)):
+                avg = sum(vals) / len(vals)
+                if abs(avg) >= (2.0 if k == "vmin" else 3.0):
+                    how.append(words[avg > 0].format(f"{abs(avg):.0f} {unit}"))
+        detail = (": you " + (", ".join(how[:-1]) + " and " + how[-1] if len(how) > 1 else how[0])) if how else ""
+        if out:
+            out.append(f"The biggest differences are in {where}{detail}.")
+        elif sign > 0:
+            lead = "Most of the" if total >= 0.5 * gap else "The biggest part of the"
+            out.append(f"{lead} {_cmp_secs(gap)} to {name} is in {where}{detail}.")
+        else:
+            out.append(f"You're {_cmp_secs(gap)} quicker than {name}, mostly in {where}{detail}.")
+    elif not out:
+        out.append(f"You're {_cmp_secs(gap)} {'slower' if sign > 0 else 'quicker'} than {name}, and it isn't in any one "
+                   f"corner: it's spread around the lap.")
+    other = sorted((r for r in rows if r["dt"] * sign < -0.03), key=lambda r: r["dt"] * sign)
+    if other:
+        r = other[0]
+        out.append(f"You {'gain' if sign > 0 else 'still lose'} {_cmp_secs(r['dt'])} {'on' if sign > 0 else 'to'} {name} "
+                   f"in turn {r['turn']}.")
+    rest = cmp.get("rest")
+    if rest is not None and abs(gap) >= 0.05 and rest * sign >= max(0.1, 0.25 * abs(gap)):
+        out.append(f"{_cmp_secs(rest)} of it is on the straights between the corners.")
+    return " ".join(out)
+
+
+def driver_compare_html(cmp):
+    """The report's "You vs <name>" section, or "" when there's nothing to compare."""
+    import html
+    if not cmp:
+        return ""
+    name = html.escape(cmp["name"])
+
+    def clock(s):
+        m = int(s // 60)
+        return f"{m}:{s - 60 * m:06.3f}" if m else f"{s:.3f}"
+
+    def where(x, unit, less, more):
+        if x is None:
+            return "—"
+        return "same" if abs(x) < 0.5 else f"{abs(x):.0f} {unit} {more if x > 0 else less}"
+    trs = "".join(
+        f"<tr><td>Turn {r['turn']}</td><td>{'—' if r['dt'] is None else f'''{r['dt']:+.2f}s'''}</td>"
+        f"<td>{where(r['bp'], 'm', 'earlier', 'later')}</td>"
+        f"<td>{'—' if r['vmin'] is None else f'''{r['vmin']:+.0f} km/h'''}</td>"
+        f"<td>{where(r['tp'], 'm', 'sooner', 'later')}</td></tr>" for r in cmp["rows"])
+    if cmp.get("rest") is not None:
+        trs += f"<tr><td>Rest of the lap</td><td>{cmp['rest']:+.2f}s</td><td></td><td></td><td></td></tr>"
+    table = (f'<div class="wrap"><table><tr><th>Corner</th><th>Time vs {name} (+ = you lose)</th><th>You brake</th>'
+             f'<th>Your minimum speed</th><th>You\'re back on full throttle</th></tr>{trs}</table></div>'
+             if cmp["rows"] else "")
+    you_tr, them_tr = cmp.get("you_trace"), cmp.get("them_trace")
+    clean = lambda tr: {"speed": [x if x == x else 0.0 for x in tr["speed"]]}
+    chart = ""
+    if you_tr or them_tr:
+        legend = ('<span><i style="background:var(--acc)"></i>You</span>' if you_tr else "") + (
+            f'<span><i style="background:var(--acc{2 if you_tr else ""})"></i>{name}</span>' if them_tr else "")
+        chart = (f'<div class="legend">{legend}</div>'
+                 + (_svg_trace(clean(you_tr), clean(them_tr) if them_tr else None, cmp["corners"]) if you_tr
+                    else _svg_trace(clean(them_tr), None, cmp["corners"])))
+    return (f'<h2>You vs {name}</h2><div class="kpis"><div class="k"><span>{html.escape(cmp["you_label"])}</span>'
+            f'<b>{clock(cmp["you_time"])}</b></div><div class="k"><span>{name}</span><b>{clock(cmp["them_time"])}</b></div>'
+            f'<div class="k"><span>Gap</span><b>{cmp["gap"]:+.3f}s</b></div></div>'
+            f'<p>{html.escape(cmp["summary"])}</p>{chart}{table}')
+
+
+def choose_compare(cfg, coach, said, compare_dir=None):
+    """Set who the driver is compared with from a typed or spoken name (matched tolerantly); "" clears the choice.
+    Returns (the name chosen or None, what to say)."""
+    if not _compare_name(said):
+        had = _compare_name(cfg.get("compare_with"))
+        cfg["compare_with"] = ""
+        return None, (f"Copy, no longer comparing you with {had}." if had else "I'm not comparing you with anyone.")
+    names = compare_names(compare_dir)
+    said_low = _compare_name(said).casefold()
+    name = (LIBRARY_COMPARE_NAME if re.fullmatch(r"(the )?(simcoach )?library( lap)?('s lap)?", said_low)
+            else match_driver_name(said, names))
+    if name is None:
+        have = names[:-1]
+        return None, (f"I don't have a lap from {_compare_name(said)}. " + (
+            "I have laps from " + ", ".join(have[:4]) + "." if have else
+            "Add a driver's lap on the References tab first."))
+    cfg["compare_with"] = name
+    key = getattr(coach, "key", None)
+    lap = compare_lap_for(cfg, key, compare_dir, getattr(coach, "store_dir", None)) if key else None
+    if lap:
+        return name, f"Comparing you with {name}, {fmt_time(float(lap['best_time']))} here. It's in the Coach Report."
+    return name, (f"Comparing you with {name}, but I have no lap of theirs for this car and track yet." if key else
+                  f"Comparing you with {name}. It'll be in the Coach Report.")
+
+
 def write_report(coach, sessions, existing_path=None):
     import html
 
@@ -11861,6 +12217,14 @@ svg{{width:100%;height:auto;border:1px solid var(--line);border-radius:10px}} .b
 <h2>Laps</h2><div class="wrap"><table><tr><th>Lap</th><th>Time</th><th>Gap to best</th></tr>{lrows}</table></div>
 <h2>Progress</h2><div class="wrap"><table><tr><th>Session</th><th>Best</th><th>Laps</th><th>Pace vs target</th><th>Consistency</th></tr>{prog}</table></div>
 </main></body></html>"""
+    try:
+        cmp_html = driver_compare_html(driver_compare(coach))       # "You vs <name>", when a driver is chosen
+    except Exception as e:
+        file_log(f"Driver comparison left out of the report: {type(e).__name__}: {e}")
+        cmp_html = ""
+    if cmp_html:
+        head, sep, tail = doc.rpartition("<h2>Laps</h2>")
+        doc = head + cmp_html + sep + tail if sep else doc
     if existing_path and os.path.dirname(existing_path) == REPORT_DIR:
         path = existing_path
     else:
@@ -15207,6 +15571,34 @@ class Conversation:
             return None
         return int(w) if w.isdigit() else self._NUM_WORDS.get(w)
 
+    # "compare me with <name>": who the Coach Report's "You vs <name>" section is against (see choose_compare)
+    _RE_COMPARE = re.compile(r"^((ok|okay|right|coach|please),? )*(can you |could you )?(please )?"
+                             r"compare (me |my laps? |my driving |us )?(with|to|against|versus|vs)\.? "
+                             r"(?P<who>.+?)(,? please)?$")
+    _RE_COMPARE_STOP = re.compile(r"^((ok|okay|right|coach|please),? )*(please )?"
+                                  r"(stop comparing( me| us)?( (with|to|against) .+)?|"
+                                  r"compare (me |us )?(with|to|against) (nobody|no one|no-one|none)|"
+                                  r"(no|clear|cancel|stop|turn off) (the )?(driver )?comparison)(,? please)?$")
+
+    def _compare_cmd(self, t):
+        """The reply to a "compare me with <name>" command, or None when `t` isn't one."""
+        if self._RE_COMPARE_STOP.search(t):
+            who = ""
+        else:
+            m = self._RE_COMPARE.search(t)
+            if not m:
+                return None
+            who = re.sub(r"^(driver|my (friend|mate|teammate|team mate)) ", "", m.group("who"))
+            who = re.sub(r"('s|s')( best)?( lap)?$", "", who).strip()
+            if re.match(r"(my|the|this|that|last|your|a|an|other|others|everyone|anyone)\b", who) \
+                    and "library" not in who:
+                return None                      # "compare my last lap to my best": a question, not a name
+        before = self.cfg.get("compare_with") or ""
+        _name, reply = choose_compare(self.cfg, self.coach, who)
+        if (self.cfg.get("compare_with") or "") != before:
+            save_config_async(self.cfg)
+        return reply
+
     def local(self, t):
         """Instant commands. Anything that changes settings or data must be a short, explicit command,
         so questions like "should I reset my brake bias?" go to the engineer instead."""
@@ -15345,6 +15737,9 @@ class Conversation:
         if self._RE_RESET_REF.search(t):
             c.clear_reference(delete_file=True)
             return "Reference cleared. Next clean lap becomes the new one."
+        cmp_reply = self._compare_cmd(t)
+        if cmp_reply is not None:
+            return cmp_reply
         cap = getattr(c, "capture", None)
         m = self._RE_CAPTURE.search(t) if cap is not None else None
         if m:
@@ -18652,6 +19047,7 @@ class App:
                           "driver's export to be coached against their lap. New laps shared to the SimCoach library "
                           "are added automatically (your own laps are never replaced).",
                   wraplength=1150, justify="left")).pack(anchor="w", pady=(4, 0))
+        self._compare_row(t)
         self.ref_tv = self._tree(t, [("sim", "Sim"), ("track", "Track"), ("car", "Car"), ("best", "Best lap"),
                                      ("corners", "Corners"), ("source", "Source"), ("saved", "Updated")],
                                  (110, 260, 240, 90, 70, 80, 140), 6)
@@ -19152,6 +19548,93 @@ class App:
             return
         self.log(f"Imported reference: {' / '.join(d['key'])}")
         self.load_refs()
+
+    # ---- References tab: "Compare with" a named driver (the Coach Report's "You vs <name>" section) ----
+    COMPARE_NOBODY = "Nobody"
+
+    def _compare_row(self, parent):
+        ttk = self.ttk
+        row = ttk.Frame(parent)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Compare with:").pack(side="left")
+        self.compare_var = self.tk.StringVar(value=self.COMPARE_NOBODY)
+        cb = self.compare_combo = self._combo(row, self.compare_var, [self.COMPARE_NOBODY])
+        cb.configure(postcommand=lambda: (self.load_compare(), self._combo_post(cb)))
+        cb.pack(side="left", padx=8)
+        cb.bind("<<ComboboxSelected>>", lambda _e: self.set_compare(self.compare_var.get()))
+        cb.bind("<Map>", lambda _e: self.load_compare(), add="+")
+        ttk.Button(row, text="Add a driver's lap…", command=self.add_compare).pack(side="left")
+        ttk.Button(row, text="Remove driver", command=self.remove_compare).pack(side="left", padx=8)
+        self.compare_lbl = ttk.Label(row, text="", style="BgMut.TLabel")
+        self.compare_lbl.pack(side="left", padx=4)
+        self.load_compare()
+
+    def load_compare(self):
+        """Fill the "Compare with" list and show the current choice (it can also be changed by voice)."""
+        names = compare_names()
+        cur = _compare_name(self.cfg.get("compare_with"))
+        cur = next((n for n in names if n.casefold() == cur.casefold()), cur)
+        self.compare_combo.configure(values=[self.COMPARE_NOBODY] + names + ([cur] if cur and cur not in names else []))
+        self.compare_var.set(cur or self.COMPARE_NOBODY)
+        self._combo_fit(self.compare_combo)
+        key = getattr(self.coach, "key", None)
+        if not cur:
+            note = "The Coach Report gets a \"You vs\" section against the driver you pick."
+        elif key and compare_lap_for(self.cfg, key, None, self.coach.store_dir):
+            note = f"The Coach Report shows You vs {cur} for this car and track."
+        elif key:
+            note = "No lap of theirs for the car and track you're driving."
+        else:
+            note = f"The Coach Report shows You vs {cur} wherever there is a lap of theirs."
+        self.compare_lbl.configure(text=note)
+
+    def set_compare(self, name):
+        """Choose who to compare with ("Nobody" or "" for no one). The coaching reference isn't changed."""
+        name = "" if name == self.COMPARE_NOBODY else _compare_name(name)
+        if name != (self.cfg.get("compare_with") or ""):
+            self.cfg["compare_with"] = name
+            save_config(self.cfg)
+            self.log("Comparison driver changed." if name else "Comparison off.")
+        self.load_compare()
+
+    def add_compare(self):
+        """Add a lap another driver exported (References → Export…) under their name, and compare with them."""
+        from tkinter import filedialog, messagebox, simpledialog
+        src = filedialog.askopenfilename(filetypes=[("SimCoach reference", "*.json")])
+        if not src:
+            return
+        try:
+            with open(src, encoding="utf-8") as fh:
+                d = json.load(fh)
+            prob = ref_problem(d)
+        except Exception as e:
+            d, prob = None, f"unreadable ({e})"
+        if prob:
+            messagebox.showerror("SimCoach", f"That file isn't a usable SimCoach reference export: {prob}.")
+            return
+        name = simpledialog.askstring("SimCoach", "Whose lap is this? (The name is only kept on this PC.)",
+                                      initialvalue=_compare_name(d.get("driver")), parent=self.root)
+        if not _compare_name(name):
+            return
+        try:
+            add_compare_lap(d, name)
+        except (ValueError, OSError) as e:
+            messagebox.showerror("SimCoach", f"Couldn't add that lap: {e}.")
+            return
+        self.log(f"Added a lap to compare with: {' / '.join(d['key'])}")
+        self.set_compare(name)
+
+    def remove_compare(self):
+        """Delete the laps kept under the chosen driver's name (the library's lap isn't one of them)."""
+        from tkinter import messagebox
+        name = _compare_name(self.cfg.get("compare_with"))
+        if not name or name == LIBRARY_COMPARE_NAME:
+            self.compare_lbl.configure(text="Pick a driver you added first.")
+            return
+        if not messagebox.askyesno("SimCoach", f"Delete the laps you added for {name}?"):
+            return
+        remove_compare_driver(name)
+        self.set_compare("")
 
     def _reports(self):
         ttk = self.ttk
