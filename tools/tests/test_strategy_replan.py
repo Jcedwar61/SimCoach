@@ -163,8 +163,8 @@ r.step(1, flag="fcy")
 check(not caution_lines(r.said(n0)), "nothing in the first moment of a caution (race control speaks first)")
 r.step(12, flag="fcy")
 lines = caution_lines(r.said(n0))
-check(len(lines) == 1 and has(lines, "Box this lap", "cheap under caution", "good to the end"),
-      f"full-course yellow with a stop owed and room for the fuel: box this lap ({lines})")
+check(len(lines) == 1 and has(lines, "Box this lap", "good to the end") and not has(lines, "cheap") and not has(lines, "costs"),
+      f"full-course yellow with a stop owed and room for the fuel: box this lap, no claim about its cost with no number ({lines})")
 check(has(lines, "Take 41 litres") or has(lines, "Take 42 litres"), f"and it says how much to take ({lines})")
 r.step(150, use=1.0, flag="fcy")
 check(len(caution_lines(r.said(n0))) == 1, "one call per caution period")
@@ -198,7 +198,7 @@ r = Race(fuel=50.0, fuel_cap=0.0).laps(6).step(20)
 n0 = r.mark()
 r.step(15, flag="fcy")
 lines = caution_lines(r.said(n0))
-check(len(lines) == 1 and has(lines, "Box this lap", "costs less under caution") and not has(lines, "to the end"),
+check(len(lines) == 1 and has(lines, "Box this lap", "still owe a stop") and not has(lines, "costs") and not has(lines, "to the end"),
       f"no tank size: box for the stop that's owed, no promise about the end ({lines})")
 
 co = FakeCoach()
