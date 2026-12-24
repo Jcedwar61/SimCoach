@@ -2199,6 +2199,7 @@ class ACEvoReader(Reader):
         self._left_ms = None                    # the clock at the last look
         self._zero_lap = None                   # the lap the clock ran out on (timed race)
         self._chk_lap, self._laps_seen, self._laps_changed = None, None, -99.0
+        self._gaps = None                       # the cars' trails, for the gaps (_EvoGaps)
 
     def close(self):
         if self.m:
@@ -2349,6 +2350,257 @@ class ACEvoReader(Reader):
             if (ox or oy or oz) and abs(ox - mx) <= 10.0 and abs(oz - mz) <= 10.0:
                 others.append((ox, oy, oz))
         fr.others = others
+        self._evo_gaps(fr, g, n, mine)
+
+    def _evo_gaps(self, fr, g, n, mine):
+        """Gaps to the cars ahead and behind in the race. The game shares no gap, lap count or place for the other
+        cars, only where each one is, so the gaps are timed from that (see _EvoGaps)."""
+        length = fr.track_len
+        if fr.session != "race" or not length:
+            self._gaps = None
+            return
+        now, cars = self._clock(), {}
+        for k in range(n):
+            if k == mine:
+                continue
+            cid = _U_2Q(g, 3940 + 16 * k)
+            ox, oy, oz = _U_3f(g, 3124 + 12 * k)
+            if cid != (0, 0) and (ox or oy or oz) and math.isfinite(ox) and math.isfinite(oz):
+                cars[cid] = (ox, oz)
+        tk = self._gaps
+        for _ in range(2):
+            if tk is None or tk.length != length or now - tk.t > 3.0 or now < tk.t:
+                tk = self._gaps = _EvoGaps(length, fr.laps_done == 0)
+            if tk.update(now, fr.pos[0], fr.pos[2], cars, fr):
+                break
+            tk = None                               # the driver's own car jumped (back to the pits, a restart)
+        tk.fill(fr)
+
+
+class _EvoGaps:
+    """Time gaps for AC EVO, which shares every car's world position and nothing else about the other cars.
+
+    Each car leaves a trail of (metres driven, when, x, z). When the driver reaches a spot another car has been, the
+    time since that car was there is the gap to it, and the metres it has driven since are how far ahead it is; the
+    driver's own trail gives the same for the cars behind. Between such fixes the distance is carried on from how
+    far each car moves, and a new fix only corrects it within the lap, so a car that laps the driver (or is lapped)
+    stays a lap away and is never taken for the next car in the order.
+
+    Followed from the first lap of a race the order is exact. Picked up later, every car is taken to be within half
+    a lap of the driver, and nothing is said until that agrees with the driver's place for three seconds. Cars
+    standing still (the grid, a pit box, a retirement) are not counted as the car ahead or behind."""
+    LAT2, WIN = 20.0 * 20.0, 80.0
+
+    def __init__(self, length, fresh):
+        self.length, self.ok, self.t, self.p = float(length), bool(fresh), -1e9, None
+        self.me, self.cars, self.tick, self.slot, self.streak = [], {}, 0, 0, 0
+        self.sm, self.out = {}, ((None, None), (None, None))
+
+    @staticmethod
+    def _add(tr, now, x, z, dt):
+        if not tr:
+            tr.append((0.0, now, x, z))
+            return
+        s, t, lx, lz = tr[-1]
+        d = math.hypot(x - lx, z - lz)
+        if d >= 1.0:
+            if now - t > 1.0:
+                tr[-1] = (s, now - dt, lx, lz)      # it stood here until just now
+            tr.append((s + d, now, x, z))
+
+    @staticmethod
+    def _heading(tr):
+        if len(tr) < 2:
+            return None
+        a, b = tr[-2], tr[-1]
+        d = b[0] - a[0]
+        return (b[2] - a[2]) / d, (b[3] - a[3]) / d
+
+    def _locate(self, tr, px, pz, h, lo, hi):
+        """Where along a trail the point (px, pz) is, heading h: (metres driven, when) there, or None when the trail
+        doesn't pass within 20 m going the same way, or the point is past the trail's end or short of its start."""
+        n = len(tr)
+        if n < 2 or h is None:
+            return None
+        hx, hz = h
+        best, bd = -1, self.LAT2
+        for i in range(max(lo, 0), min(hi, n)):
+            q = tr[i]
+            dx, dz = px - q[2], pz - q[3]
+            d2 = dx * dx + dz * dz
+            if d2 < bd:
+                a, b = (q, tr[i + 1]) if i + 1 < n else (tr[i - 1], q)
+                if (b[2] - a[2]) * hx + (b[3] - a[3]) * hz > 0.5 * (b[0] - a[0]):
+                    best, bd = i, d2
+        if best < 0:
+            return None
+        i = best
+
+        def along(a, b):
+            sx, sz = b[2] - a[2], b[3] - a[3]
+            return ((px - a[2]) * sx + (pz - a[3]) * sz) / (sx * sx + sz * sz)
+        if i + 1 < n:
+            a, b = tr[i], tr[i + 1]
+            u = along(a, b)
+            if u < 0.0:
+                if i == 0:
+                    return None
+                a, b = tr[i - 1], tr[i]
+                u = along(a, b)
+        else:
+            a, b = tr[i - 1], tr[i]
+            u = along(a, b)
+            if (u - 1.0) * (b[0] - a[0]) > 1.0:
+                return None
+        u = max(0.0, min(1.0, u))
+        return a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1])
+
+    def _measure(self, c, mh, mx, mz, x, z, now):
+        length, tr, me, rel = self.length, c["tr"], self.me, c["R"]
+        ch = self._heading(tr)
+        a = b = None
+        full = now >= c["scan"]
+        if rel is not None:
+            r = (rel + length / 2.0) % length - length / 2.0        # how far ahead on the road, within half a lap
+            if abs(r) >= 400.0 and self.tick % 10 != c["slot"]:
+                return
+            for kind in ("AB" if r >= 0.0 else "BA"):
+                if kind == "A":
+                    tgt = tr[-1][0] - max(0.0, r)
+                    a = self._locate(tr, mx, mz, mh, bisect_left(tr, (tgt - self.WIN,)), bisect_left(tr, (tgt + self.WIN,)) + 1)
+                    if a:
+                        break
+                else:
+                    tgt = me[-1][0] - max(0.0, -r)
+                    b = self._locate(me, x, z, ch, bisect_left(me, (tgt - self.WIN,)), bisect_left(me, (tgt + self.WIN,)) + 1)
+                    if b:
+                        break
+            if a or b:
+                full = False
+        if full:                                    # not found where expected, or not found yet: look everywhere
+            c["scan"] = now + 1.0
+            a = self._locate(tr, mx, mz, mh, 0, len(tr))
+            b = self._locate(me, x, z, ch, 0, len(me))
+            if a and b:
+                if tr[-1][0] - a[0] <= me[-1][0] - b[0]:
+                    b = None
+                else:
+                    a = None
+        if a:
+            d = tr[-1][0] - a[0]                    # the car has driven this far since it was where the driver is
+            c["R"] = d + (round((rel - d) / length) * length if rel is not None else 0.0)
+            c["m"] = ("A", now - a[1], now)
+        elif b:
+            d = me[-1][0] - b[0]
+            c["R"] = -d + (round((rel + d) / length) * length if rel is not None else 0.0)
+            c["m"] = ("B", now - b[1], now)
+
+    def _gap(self, key, cid, c, sign, lap_ref, now):
+        """The smoothed time gap to the car chosen as ahead (sign 1) or behind (-1), held for two seconds when a
+        fix is missed; None when there is nothing to go on."""
+        dist, m, g = c["R"] * sign, c["m"], None
+        if m and now - m[2] < 1.25:
+            if m[0] == ("A" if sign > 0 else "B"):
+                if dist < 0.6 * self.length:
+                    g = m[1]
+            elif lap_ref and dist < self.length:
+                g = lap_ref - m[1]                  # more than half a lap away: a lap less the time the other way
+        if g is not None and not 0.0 < g < 600.0:
+            g = None
+        st = self.sm.get(key)
+        if g is None:
+            if st and st[0] == cid and now - st[2] < 2.0:
+                return st[1]
+            self.sm.pop(key, None)
+            return None
+        if st and st[0] == cid and abs(g - st[1]) < 1.0:
+            g = st[1] + 0.4 * (g - st[1])
+        self.sm[key] = (cid, g, now)
+        return g
+
+    def update(self, now, mx, mz, cars, fr):
+        """Take in where every car is now. False when the driver's own car jumped: the trails mean nothing then."""
+        dt = now - self.t
+        if dt < 0.09:
+            return True
+        if self.p is not None and math.hypot(mx - self.p[0], mz - self.p[1]) > 12.0 + 130.0 * dt:
+            return False
+        first = self.p is None
+        self.p, self.t = (mx, mz), now
+        self.tick += 1
+        if first:
+            dt = 0.0
+        me, length = self.me, self.length
+        s0 = me[-1][0] if me else 0.0
+        self._add(me, now, mx, mz, dt)
+        dme = me[-1][0] - s0
+        mh = self._heading(me)
+        for cid in [k for k in self.cars if k not in cars]:
+            del self.cars[cid]
+        for cid, (x, z) in cars.items():
+            c = self.cars.get(cid)
+            if c is None or math.hypot(x - c["p"][0], z - c["p"][1]) > 12.0 + 130.0 * dt:
+                # new, or it jumped (to the pits): where it stands in the race has to be found again
+                c = self.cars[cid] = {"tr": [], "R": None, "m": None, "p": (x, z), "slot": self.slot % 10,
+                                      "scan": now + 0.1 * (self.slot % 10)}
+                self.slot += 1
+            tr = c["tr"]
+            s0 = tr[-1][0] if tr else 0.0
+            self._add(tr, now, x, z, dt)
+            c["p"] = (x, z)
+            if c["R"] is not None:
+                c["R"] += (tr[-1][0] - s0) - dme
+            self._measure(c, mh, mx, mz, x, z, now)
+        if self.tick % 100 == 0:
+            for tr in [me] + [c["tr"] for c in self.cars.values()]:
+                k = bisect_left(tr, (tr[-1][0] - 0.6 * length,))
+                if k > 0:
+                    del tr[:k]
+        ahead = behind = None
+        n_ahead = unknown = unknown_moving = 0
+        for cid, c in self.cars.items():
+            tr, rel = c["tr"], c["R"]
+            moving = len(tr) >= 2 and now - tr[-1][1] < 3.0
+            if rel is None:
+                unknown += 1
+                unknown_moving += moving
+            elif rel > 0.0:
+                n_ahead += 1
+                if moving and (ahead is None or rel < ahead[1]["R"]):
+                    ahead = (cid, c)
+            elif moving and (behind is None or rel > behind[1]["R"]):
+                behind = (cid, c)
+        pos = fr.position
+        if not self.ok:
+            agrees = (pos >= 1 and self.cars and fr.cars == len(self.cars) + 1 and not unknown_moving
+                      and n_ahead <= pos - 1 <= n_ahead + unknown)
+            self.streak = self.streak + 1 if agrees else 0
+            self.ok = self.streak >= 30
+        out = [(None, None), (None, None)]
+        if self.ok:
+            lap_ref = fr.last_time if fr.last_time > 10.0 else None
+            agree = unknown == 0 and pos in (0, n_ahead + 1)
+            for j, (key, pick, sign) in enumerate((("a", ahead, 1.0), ("b", behind, -1.0))):
+                if pick is None or (j == 0 and pos == 1):
+                    self.sm.pop(key, None)
+                    continue
+                cid, c = pick
+                gap = self._gap(key, cid, c, sign, lap_ref, now)
+                if gap is None:
+                    continue
+                if agree:
+                    place = 1 + sum(1 for o in self.cars.values() if o["R"] > c["R"]) + (1 if c["R"] <= 0.0 else 0)
+                else:
+                    place = (pos - 1 if pos > 1 else 0) if j == 0 else (pos + 1 if pos else 0)
+                out[j] = (gap, {"name": "", "position": place, "car": "",
+                                "distance_m": round(max(1.0, abs(c["R"]))), "gap_s": gap})
+        else:
+            self.sm.clear()
+        self.out = tuple(out)
+        return True
+
+    def fill(self, fr):
+        (fr.gap_ahead, fr.car_ahead), (fr.gap_behind, fr.car_behind) = self.out
 
 
 
