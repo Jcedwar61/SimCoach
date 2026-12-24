@@ -179,8 +179,13 @@ Not in the download yet.
 | AC Rally | No | No | % | Rally stage | Yes |
 | EA WRC, DiRT Rally 2.0 | No | No | % | Rally stage | No |
 
-"No" means SimCoach has no confirmed source for it in that sim. All of this has been tested with simulated data,
+"No" means SimCoach has no confirmed source for it in that sim. Steering falls back to % when a sim doesn't give the
+wheel's range. All of this has been tested with simulated data,
 not yet in the games themselves.
+
+- **Shared laps are added by themselves again:** GitHub switched off the trigger the library's check used on
+  2 December. The check now runs twice an hour instead, so a lap you share is usually in the library within the hour.
+- **Fixed:** the line under the buttons on the Reports tab is no longer cut off when the folder's path is long.
 
 ### What's new in 6.36
 

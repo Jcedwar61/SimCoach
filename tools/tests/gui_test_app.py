@@ -291,10 +291,20 @@ def run():
               and app.cfg["overlay_pos"] == [1150, 700], "parked by the screen's edge, all of it still shows")
         check(sc.App._ov_fit(-500, 900, 776, 326, (-1920, 0, 0, 1080)) == (-776, 754)
               and sc.App._ov_fit(100, 50, 776, 326, (0, 0, 1920, 1080)) == (100, 50), "on its own monitor; untouched when it fits")
+        cv = app.ov_cv
+        ex, ey = o_.winfo_rootx() + 100, o_.winfo_rooty() + 120
+        cv.event_generate("<ButtonPress-1>", x=100, y=120, rootx=ex, rooty=ey)
+        cv.event_generate("<ButtonRelease-1>", x=100, y=120, rootx=ex, rooty=ey)
+        pump(0.1)
+        check(app.cfg["overlay_pos"] == [1150, 700], "a plain click doesn't change the saved spot")
         app.cfg["overlay_pos"] = [40, 40]
         app._ov_place()
+        show(3, abs_on=True, steer_deg=90.0)
+        check(app.ov_aid["abs"]["state"] == "on" and app.ov_cv.itemcget(app.ov_steer["val"], "text") == "90°  R", "ABS and steering live")
         co.frame_mono = -1e9
         pump(0.4)
+        check(app.ov_aid["abs"]["state"] == "none" and app.ov_cv.itemcget(app.ov_steer["val"], "text") == "",
+              "telemetry stopped: the ABS lamp goes out and the steering reading clears")
         check(app._ov_idle and not errs, f"no sim: idle, and no overlay errors ({errs[:2]})")
         app.log = real_log
         # phone page

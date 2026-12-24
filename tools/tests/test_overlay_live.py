@@ -65,6 +65,7 @@ def evo_frame(tc=0, ab=0, deg=0, steer=0.0):
 a, b = evo_frame(tc=1, deg=-95, steer=-0.2), evo_frame(ab=1)
 check((a.tc_on, a.abs_on, a.steer_deg) == (True, False, -95.0) and (b.tc_on, b.abs_on, b.steer_deg) == (False, True, 0.0),
       "AC EVO: TC at 45, ABS at 46, degrees at 156")
+check(evo_frame(deg=95, steer=-0.2).steer_deg == -95.0, "AC EVO: the side always matches the steering trace")
 check(evo_frame(tc=200).tc_on is None, "AC EVO: a byte that isn't a bool means a changed layout: unknown")
 check(evo_frame(steer=0.4).steer_deg is None, "AC EVO: 0 degrees with the wheel turned isn't believed")
 
@@ -210,6 +211,20 @@ check(v["right"] and not v["left"], "a car alongside on the right lights the rig
 v = drive(0.7, CARS, swap=True)
 check(v["left"] and not v["right"] and close(v["cars"], [(-x, y) for x, y in CARS]), "the spotter's left / right swap turns the radar too")
 check(close(drive(0.7, CARS, gear=-1)["cars"], CARS), "reversing doesn't turn the picture round")
+
+def shunt(moves):
+    """Drive along +z in quarter-metre steps, [(gear, steps)], with a car 3 m right and 10 m ahead all the time."""
+    v_, z, seen = sc.RadarView(), 0.0, []
+    for gear, steps in moves:
+        for _ in range(steps):
+            z += 0.25 if gear == 1 else -0.25
+            got = v_.update(F(pos=(0.0, 0.0, z), around=[(3.0, 0.0, z + 10.0)], gear=0 if gear == "N" else gear, speed=5.0))
+            seen.append(got is None or close(got["cars"], [(3.0, 10.0)]))
+    return seen
+
+
+check(all(shunt([(1, 40), (-1, 40), (1, 40)])), "forward, back out, forward again: the picture never turns round")
+check(all(shunt([(1, 40), (-1, 20), ("N", 20), (-1, 10)])), "...nor when it rolls on backwards in neutral")
 same = drive(1.1, CARS, right=lambda a_, b_: (a_, b_))
 check(close(same["cars"], CARS), "F1: the sim's own right-hand direction is used")
 check(close(drive(1.1, CARS, right=lambda a_, b_: (-a_, -b_))["cars"], [(-x, y) for x, y in CARS]),
@@ -228,7 +243,12 @@ v = sc.RadarView().update(F("iRacing", side_cars=(True, False), along=[1.5, -12.
 check(v["cars"] == [(-3.0, 1.5)] and v["bars"] == [-12.0] and v["left"] and not v["right"],
       f"iRacing: beside you on its side, the car behind as a bar with no side claimed ({v})")
 v = sc.RadarView().update(F("iRacing", side_cars=(False, False), along=[]))
-check(v == {"cars": [], "bars": [], "left": False, "right": False}, "iRacing: nobody near is an empty radar, not a missing one")
+check(v == {"cars": [], "bars": [], "left": False, "right": False, "near": None}, "iRacing: nobody near is an empty radar, not a missing one")
+v = sc.RadarView().update(F("iRacing", side_cars=(True, True), along=[4.0, -4.5, 13.0]))
+check(v["cars"] == [(-3.0, 0.0), (3.0, 0.0)] and v["bars"] == [13.0], f"iRacing, three wide: no guess about who is on which side ({v})")
+v = sc.RadarView().update(F("iRacing", side_cars=(True, False), along=[]))
+check(v["near"] is None and sc.RadarView().update(F("iRacing", side_cars=(False, False), along=[12.0]))["near"] == 12.0,
+      "iRacing: no distance is made up for a car alongside")
 check(sc.RadarView().update(F("EA WRC")) is None, "a sim without other cars gives none")
 
 # --- tyre colours --------------------------------------------------------------------------------------------------

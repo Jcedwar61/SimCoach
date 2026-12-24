@@ -79,6 +79,9 @@ What's new (latest updates)
       middle and right of the tread in Assetto Corsa, Le Mans Ultimate, rFactor 2 and RaceRoom.
     * The overlay says so when a sim doesn't share something. All of this has been tested with simulated data,
       not yet in the games themselves.
+    * Shared laps are added by themselves again: GitHub switched off the trigger the library's check used on
+      2 December. The check now runs twice an hour, so a lap you share is usually in within the hour.
+    * Fixed: the line under the buttons on the Reports tab is no longer cut off when the folder's path is long.
   - Real racing drivers' laps, expert reference laps (6.36):
     * Expert reference laps: six laps recorded in Assetto Corsa by quick human drivers are now in
       the library: the BMW Z4 GT3 and the Dallara F317 at Barcelona, the Red Bull Ring and Monza.
@@ -366,7 +369,7 @@ On track: live coaching & voice commands
   - Best laps tab: your best lap for every sim / track / car, kept ready to share in Documents\SimCoach
     Reports\Best laps, with its library status (Not shared / Sent, waiting for approval / In the library).
     Share selected or Share all new uploads them to the library from the app: the first time, sign in to
-    GitHub with the code SimCoach shows. Laps are checked on GitHub within a minute or two (only a lap faster
+    GitHub with the code SimCoach shows. Laps are checked on GitHub, usually within the hour (only a lap faster
     than the library's lap for that car and track gets in) and go into the library straight away. Shared: sim,
     track, car and the lap trace only.
   - SimCoach reference library: the first time you drive a sim / track / car with no lap of your own, SimCoach

@@ -2348,7 +2348,8 @@ class ACEvoReader(Reader):
             fr.tc_on, fr.abs_on = bool(g[45]), bool(g[46])
         sd = _i(g, 156)
         if -2000 < sd < 2000 and (sd or abs(fr.steer) < 0.02):
-            fr.steer_deg = float(sd)
+            # which way comes from steerAngle, so the number and the trace can never disagree
+            fr.steer_deg = math.copysign(sd, fr.steer) if abs(fr.steer) >= 0.02 else float(sd)
         if not any(t > 200 for t in _U_4f(p, 152)):     # brakeTemp[4] at 348, °C, as in Assetto Corsa's page
             fr.brake_temps = _brake_c(_U_4f(p, 348))
         self._race_state(fr, g, st)
@@ -6409,7 +6410,7 @@ class PedalMeter:
             arr = ref.get("steer")
             if arr:
                 rv = arr[i]
-                r_st = rv if rv == rv else None
+                r_st = max(-1.0, min(1.0, rv)) if rv == rv else None
         a0, a1 = self._aids or aids or (0, 0), aids or (0, 0)
         self._aids = aids
         self.hist.append((thr, brk, r_thr, r_brk, st, r_st, bool(f.abs_on) or a1[0] > a0[0],
@@ -6435,6 +6436,7 @@ class RadarView:
     def reset(self):
         self.trail = deque(maxlen=9)
         self.fwd = None
+        self.way = 1.0          # -1 in reverse; neutral keeps the last one
 
     def _heading(self, f, x, z):
         """Update which way the car points (self.fwd): the way it has just moved, or the other way in reverse. With a
@@ -6443,13 +6445,16 @@ class RadarView:
         if t and (x - t[-1][0]) ** 2 + (z - t[-1][1]) ** 2 > 900.0:
             self.reset()                        # back to the pits, a restart: the old trail means nothing
             t = self.trail
+        way = -1.0 if f.gear < 0 else 1.0 if f.gear > 0 else self.way
+        if way != self.way:                     # the trail so far was driven the other way round
+            self.way = way
+            t.clear()
         if not t or (x - t[-1][0]) ** 2 + (z - t[-1][1]) ** 2 >= self.STEP2:
             t.append((x, z))
             dx, dz = x - t[0][0], z - t[0][1]
             n = math.hypot(dx, dz)
             if n >= 1.0:
-                sgn = -1.0 if f.gear < 0 else 1.0
-                moved = (sgn * dx / n, sgn * dz / n)
+                moved = (way * dx / n, way * dz / n)
         if f.right is None:
             self.fwd = moved or self.fwd
             return
@@ -6465,8 +6470,8 @@ class RadarView:
         self.fwd = (px * self.ahead, pz * self.ahead) if self.ahead else None
 
     def update(self, f, swap=False):
-        """{"cars": [(metres right, metres ahead)], "bars": [metres ahead], "left": bool, "right": bool}, nearest car
-        first, or None when this sim doesn't say where the other cars are (or it isn't known yet which way is up)."""
+        """{"cars": [(metres right, metres ahead)], "bars": [metres ahead], "left": bool, "right": bool, "near": metres
+        to the nearest car, None when there is none or the sim doesn't say}, nearest car first, or None when this sim doesn't say where the other cars are (or it isn't known yet which way is up)."""
         if f is None:
             return None
         if f.pos is not None and f.around is not None:
@@ -6498,17 +6503,19 @@ class RadarView:
                 if -self.LEN < lon < self.LEN and 0.8 < abs(lat) < 6.0:
                     left, right = left or lat < 0, right or lat > 0
             cars.sort(key=lambda c: c[0] * c[0] + c[1] * c[1])
-            return {"cars": cars, "bars": [], "left": left, "right": right}
+            return {"cars": cars, "bars": [], "left": left, "right": right, "near": math.hypot(*cars[0]) if cars else None}
         if f.side_cars is not None or f.along is not None:
             sides = f.side_cars or (False, False)
             left, right = bool(sides[0]), bool(sides[1])
             near = sorted((d for d in f.along or () if math.isfinite(d) and abs(d) <= self.RANGE), key=abs)
-            cars = []
-            for on, lat in ((left, -3.0), (right, 3.0)):
-                if on:
-                    lon = near.pop(0) if near and abs(near[0]) < self.LEN + 1.0 else 0.0
-                    cars.append((lat, lon))
-            return {"cars": cars, "bars": near, "left": left, "right": right}
+            beside = []
+            while near and abs(near[0]) < self.LEN + 1.0 and len(beside) < left + right:
+                beside.append(near.pop(0))
+            # with a car on each side nobody says which is which, so both are drawn level with you
+            lon = beside[0] if len(beside) == 1 and not (left and right) else 0.0
+            cars = ([(-3.0, lon)] if left else []) + ([(3.0, lon)] if right else [])
+            return {"cars": cars, "bars": near, "left": left, "right": right,
+                    "near": abs(near[0]) if near and not cars else None}
         return None
 
 
@@ -24348,7 +24355,7 @@ class App:
             parts.append(f"{added} added to the library (everyone gets {'them' if added > 1 else 'it'} at their "
                          f"next library check)")
         if sent:
-            parts.append(f"{sent} sent: checked and added to the library automatically in a minute or two")
+            parts.append(f"{sent} sent: checked and added to the library automatically, usually within the hour")
         for n, r in refused.items():
             parts.append(f"{n[:-5].replace('__', ' · ')} not added: {r['url']}")
         for name, msg, st in errors:
@@ -24526,8 +24533,8 @@ class App:
         ttk.Button(bar, text="Write report now", command=self.write_report_now).pack(side="left")
         ttk.Button(bar, text="Delete selected", command=self.delete_report).pack(side="left", padx=8)
         ttk.Button(bar, text="Refresh", command=self.load_reports).pack(side="left")
-        self.rep_status = ttk.Label(bar, text="", foreground=C["mut"])
-        self.rep_status.pack(side="left", padx=12)
+        self.rep_status = ttk.Label(t, text="", style="BgMut.TLabel")     # its own line: the folder's path can be long
+        self._wrap(self.rep_status).pack(anchor="w", pady=(2, 4))
         self.rep_tv = self._tree(t, [("date", "Date"), ("name", "Session")], (160, 820), 16)
         self.rep_tv.bind("<Double-1>", lambda e: self.open_report())
         self.rep_tv.bind("<Delete>", lambda e: self.delete_report())
@@ -25676,7 +25683,7 @@ class App:
             return
         tx0, ty0, tx1, ty1 = 18, 150, 362, 232
         self._round_rect(cv, tx0, ty0, tx1, ty1, 10, fill=C["panel"], outline=C["line"])
-        cv.create_text(tx0 + 10, ty0 + 10, text="PEDAL TRACE  ·  dashed = reference lap", anchor="w",
+        cv.create_text(tx0 + 10, ty0 + 10, text="PEDALS  ·  dashed = reference lap", anchor="w",
                        fill=C["mut"], font=self._font(7, True))
         self.ov_aid = {}
         for k, (key, label) in enumerate((("tc", "TC"), ("abs", "ABS"))):      # lamps: lit while the system cuts in
@@ -25723,7 +25730,7 @@ class App:
         cv.create_line(bx0, mid, bx1, mid, fill=C["line2"])
         cv.create_text(x0 + 11, by0 + 5, text="L", fill=C["faint"], font=self._font(7, True))
         cv.create_text(x0 + 11, by1 - 5, text="R", fill=C["faint"], font=self._font(7, True))
-        self.ov_steer = {"box": (bx0, by0, bx1, by1), "val": val, "scale": 0.25, "xs": None, "key": None,
+        self.ov_steer = {"box": (bx0, by0, bx1, by1), "val": val, "text": "", "scale": 0.25, "xs": None, "key": None,
                          "ref": cv.create_line(0, 0, 0, 0, fill=C["faint"], width=2, dash=(4, 3), state="hidden"),
                          "line": cv.create_line(0, 0, 0, 0, fill=C["acc_hi"], width=2, state="hidden")}
         self._ov_hidden |= {self.ov_steer["ref"], self.ov_steer["line"]}
@@ -25773,20 +25780,23 @@ class App:
             n = h.maxlen or nh
             dx = (x1 - x0) / (n - 1)
             S["xs"], S["key"] = [x1 - dx * (nh - 1 - k) for k in range(nh)], nh
-        top = max(max(abs(q[4]) for q in h), max((abs(q[5]) for q in h if q[5] is not None), default=0.0))
+        mine = [q[4] for q in h]
+        ref = [(x, q[5]) for x, q in zip(S["xs"], h) if q[5] is not None]
+        top = max(max(mine), -min(mine))
+        if ref:
+            top = max(top, max(v for _x, v in ref), -min(v for _x, v in ref))
         S["scale"] = next((v for v in (0.125, 0.25, 0.375, 0.5, 0.75) if top <= v), 1.0)
         mid, half = (y0 + y1) / 2, (y1 - y0) / 2 / S["scale"]
-        for idx, item in ((5, S["ref"]), (4, S["line"])):
-            pts = []
-            for x, q in zip(S["xs"], h):
-                if q[idx] is not None:
-                    pts += (x, mid + max(-S["scale"], min(S["scale"], q[idx])) * half)
-            self._ov_line(item, pts)
+        self._ov_line(S["ref"], [q for x, v in ref for q in (x, mid + v * half)])
+        self._ov_line(S["line"], [q for x, v in zip(S["xs"], mine) for q in (x, mid + v * half)])
         deg = f.steer_deg
         v = abs(deg) if deg is not None else abs(h[-1][4]) * 100.0
         side = deg if deg is not None else h[-1][4]
         word = "" if round(v) == 0 else ("  L" if side < 0 else "  R")
-        cv.itemconfigure(S["val"], text=f"{v:.0f}{'°' if deg is not None else '%'}{word}")
+        text = f"{v:.0f}{'°' if deg is not None else '%'}{word}"
+        if text != S["text"]:
+            S["text"] = text
+            cv.itemconfigure(S["val"], text=text)
 
     def _ov_line(self, item, pts):
         """Draw a line through the points, or hide it when there aren't two of them."""
@@ -25799,6 +25809,14 @@ class App:
             self.ov_cv.itemconfigure(item, state="hidden")
             self._ov_hidden.add(item)
 
+    def _ov_lamp(self, key, state):
+        """The ABS or TC lamp: "on", "off", or "none" when nobody says."""
+        A = self.ov_aid[key]
+        if state != A["state"]:
+            A["state"] = state
+            self.ov_cv.itemconfigure(A["box"], fill=self.AID_COL[key] if state == "on" else C["panel2"])
+            self.ov_cv.itemconfigure(A["txt"], fill={"on": "#0b0f14", "off": C["mut"]}.get(state, C["line2"]))
+
     def _ov_aids(self, f):
         """ABS and TC: the lamps in the corner, and the stretches of the brake and throttle lines where they cut in."""
         cv, h = self.ov_cv, self.ov_meter.hist
@@ -25809,10 +25827,7 @@ class App:
         for key, known, line, on in (("abs", f.abs_on is not None, 1, 6), ("tc", f.tc_on is not None, 0, 7)):
             A, col = self.ov_aid[key], self.AID_COL[key]
             state = "on" if any(q[on] for q in smp[-3:]) else ("off" if known else "none")
-            if state != A["state"]:
-                A["state"] = state
-                cv.itemconfigure(A["box"], fill=col if state == "on" else C["panel2"])
-                cv.itemconfigure(A["txt"], fill={"on": "#0b0f14", "off": C["mut"]}.get(state, C["line2"]))
+            self._ov_lamp(key, state)
             runs, k, n = [], 0, len(smp)
             while k < n:
                 if not smp[k][on]:
@@ -25866,8 +25881,8 @@ class App:
             cv.itemconfigure(item, state="normal")
         for side, item in R["glow"].items():
             cv.itemconfigure(item, state="normal" if view and view[side] else "hidden")
-        far = [math.hypot(*c) for c in cars[:1]] + [abs(b) for b in bars[:1]]
-        cv.itemconfigure(R["near"], text=f"{min(far):.0f} m" if far else "")
+        near = view["near"] if view else None
+        cv.itemconfigure(R["near"], text=f"{near:.0f} m" if near is not None else "")
         cv.itemconfigure(R["msg"], text=why if view is None else "")
 
     def _ov_tyres_draw(self, f):
@@ -25921,6 +25936,12 @@ class App:
                         self._ov_radar_draw(None)
                     if self.ov_ty:
                         self._ov_tyres_draw(None)
+                    if self.ov_g:
+                        for key in self.ov_aid:
+                            self._ov_lamp(key, "none")
+                    if self.ov_steer:
+                        self.ov_steer["text"] = ""
+                        self.ov_cv.itemconfigure(self.ov_steer["val"], text="")
             elif f is not None:
                 self._ov_idle = False
                 own = c.ref_source not in ("library", "starter") and not c.ref_provisional
@@ -25953,7 +25974,7 @@ class App:
             return "A rally stage: no other cars"
         if f.game == "AC":
             return "Needs Custom Shaders Patch or the CrewChiefEx app"
-        return "This sim doesn't share the other cars' positions"
+        return "Waiting for the other cars' positions"
 
     def _ov_gauge(self, key, g, flash):
         G, cv = self.ov_g[key], self.ov_cv
@@ -26019,13 +26040,8 @@ class App:
         smp = list(h)
         has_ref = self.coach.ref is not None
         for idx, name in ((0, "thr"), (1, "brk"), (2, "ref_thr"), (3, "ref_brk")):
-            pts = []
-            if idx < 2 or has_ref:
-                for x, s_ in zip(xs, smp):
-                    v = s_[idx]
-                    if v is not None:
-                        pts.append(x)
-                        pts.append(y1 - v * span)
+            pts = [q for x, s_ in zip(xs, smp) if s_[idx] is not None for q in (x, y1 - s_[idx] * span)] if (
+                idx < 2 or has_ref) else ()
             self._ov_line(L[name], pts)
 
     def _ov_drag_start(self, e):
@@ -26035,9 +26051,11 @@ class App:
         except Exception:
             hit = False
         self._ov_press = (e.x_root, e.y_root) if hit else None
+        self._ov_moved = False
 
     def _ov_drag(self, e):
         dx, dy = getattr(self, "_ov_drag0", (0, 0))
+        self._ov_moved = True
         self.overlay_win.geometry(f"+{e.x_root - dx}+{e.y_root - dy}")
 
     def _ov_drag_end(self, e):
@@ -26045,6 +26063,8 @@ class App:
         if press is not None and e is not None and abs(e.x_root - press[0]) + abs(e.y_root - press[1]) < 6:
             self.post(setup_toggle=True)       # a tap on SETUP (a drag that starts on it still moves the overlay)
             return
+        if not getattr(self, "_ov_moved", False):
+            return                             # only a click: where it is now can be a nudge from _ov_place
         self.cfg["overlay_pos"] = [self.overlay_win.winfo_x(), self.overlay_win.winfo_y()]
         save_config(self.cfg)
 
