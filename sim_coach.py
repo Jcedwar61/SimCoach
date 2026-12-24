@@ -10115,6 +10115,40 @@ def nice_name(raw):
 
 
 
+@dataclass
+class RacePlan:
+    """The race plan as it stands right now, worked out again from the car's fuel, the laps left and the stops
+    the setup sheet planned. Small and explicit so the re-plan (and its tests) can compare one with the next."""
+    stops: int                          # pit stops still to make
+    stop_by: Optional[int]              # latest lap (as the driver counts them) to make the next one; None with no stop
+    fuel_add: Optional[float]           # fuel to take at the next stop; None for "fill it", 0.0 for none
+    reason: str                         # "fuel", "planned" (a stop the setup sheet owes), "save" or "none"
+    save: float = 0.0                   # fuel to save each lap to reach the end without a stop
+    short: float = 0.0                  # fuel missing to reach the end from here (negative: spare)
+    fits_now: Optional[bool] = None     # would a stop right now take enough to finish? None: tank size unknown
+    last_lap: int = 0                   # the lap the race ends on
+    fpl: float = 0.0                    # fuel a lap this was worked out with
+    game: str = ""
+
+    def words(self):
+        """The plan in one or two short sentences."""
+        u = fuel_unit(self.game)
+        if not self.stops:
+            if self.reason == "save":
+                return f"No stop. Save {self.save:.2f} {u} a lap and we make the end."
+            return "No more stops. Fuel's good to the end."
+        if self.reason == "planned":
+            n = "One planned stop" if self.stops == 1 else f"{self.stops} planned stops"
+            fuel = (f"Add about {self.fuel_add:.0f} {fuel_unit(self.game, round(self.fuel_add))} when you do."
+                    if self.fuel_add else "Fuel's fine to the end.")
+            return f"{n} still to make, by lap {self.stop_by} at the latest. {fuel}"
+        if self.stops == 1:
+            add = (f", adding about {self.fuel_add:.0f} {fuel_unit(self.game, round(self.fuel_add))}"
+                   if self.fuel_add else "")
+            return f"One stop to go for fuel, by lap {self.stop_by} at the latest{add}."
+        return f"{self.stops} stops to go for fuel, the next by lap {self.stop_by}. Fill it up each time."
+
+
 class Crew:
     """Engineer (fuel, tyres, damage), strategist (race plan, pit window, positions, gaps, laps to go, weather)
     and spotter (cars alongside), each with their own voice and personality.
@@ -10664,6 +10698,7 @@ class Crew:
                 if self.report_due is not None and now >= self.report_due:
                     self.report_due = None
                     self.reports(f, now)
+                self._replan(f, now, line)
                 self.spotter(f, now)
                 self.flags(f, now)
                 self.banter(f, now)
@@ -11420,6 +11455,264 @@ class Crew:
         if laps_fuel is None and not wear:
             return "Stay out — nothing in the data says you need to stop right now."
         return "Stay out — fuel and tyres look healthy right now."
+
+    # --- mid-race re-planning ------------------------------------------------------------------------------------
+    CAUTION_FLAGS = ("fcy", "sc", "vsc")
+
+    def _planned_stops_owed(self):
+        """Stops the applied setup sheet planned that haven't been made yet in this race (0 when no sheet was
+        applied, or it was applied for another car or track)."""
+        st = getattr(self.coach, "applied_setup", None) if self.coach is not None else None
+        if not isinstance(st, dict):
+            return 0
+        seen = getattr(self, "_rp_setup", None)
+        if seen is None or seen[0] is not st:
+            seen = self._rp_setup = (st, self.key)
+        if seen[1] != self.key:
+            return 0
+        try:
+            return max(0, int(st.get("pit_stops") or 0) - self.stint)
+        except (TypeError, ValueError):
+            return 0
+
+    def race_plan(self, f):
+        """The plan from here to the flag as a RacePlan, or None when it can't be known: not a race, a rally
+        stage, no fuel reading, no fuel-per-lap yet or no race length."""
+        if f is None or f.session != "race" or f.game in RALLY_GAMES or self.race_finished:
+            return None
+        togo, fpl = self.laps_to_go(f), self.fuel_per_lap()
+        if not fpl or togo is None or togo <= 0 or f.fuel <= 0:
+            return None
+        lap_no = f.laps_done + 1
+        last = max(lap_no, int(round(f.laps_done + f.pct + togo)))
+        owed = self._planned_stops_owed() if togo >= 1.0 else 0
+        short = togo * fpl + 0.3 * fpl - f.fuel
+        refuel = f.game not in NO_REFUEL_GAMES
+        usable = max(f.fuel_cap - 0.5, fpl) if f.fuel_cap > 0 else None
+        fuel_stops, save = 0, 0.0
+        if short > 0:
+            per = short / max(togo, 1)
+            if not refuel or per < 0.08 * fpl:
+                save = per
+            else:
+                fuel_stops = max(1, math.ceil(short / usable)) if usable else 1
+        fits = None
+        if short <= 0:
+            fits = True
+        elif refuel and usable:
+            fits = short <= usable - f.fuel + 0.05
+        stops = max(fuel_stops, owed)
+        if not stops:
+            return RacePlan(0, None, 0.0, "save" if save else "none", save=save, short=short, fits_now=fits,
+                            last_lap=last, fpl=fpl, game=f.game)
+        if fuel_stops:
+            reason = "fuel"
+            stop_by = max(lap_no, min(last, int(f.laps_done + f.pct + f.fuel / fpl - 0.3)))
+            add = float(math.ceil(short)) if fuel_stops == 1 and stops == 1 else None
+        else:
+            reason = "planned"
+            stop_by = max(lap_no, last - 1)
+            add = float(math.ceil(short)) if (short > 0 and refuel) else 0.0
+        return RacePlan(stops, stop_by, add, reason, save=save if not refuel else 0.0, short=short, fits_now=fits,
+                        last_lap=last, fpl=fpl, game=f.game)
+
+    def plan_report(self, f):
+        """Asked over the radio: what's the plan?"""
+        if not f:
+            return "No telemetry yet, so no plan."
+        if f.game in RALLY_GAMES:
+            return "No pit strategy on a rally stage. Just bring it to the finish."
+        if f.session != "race":
+            return "The race plan starts with the race. Nothing to plan in this session."
+        if self.race_finished:
+            return "The race is done. Nothing left to plan."
+        plan = self.race_plan(f)
+        if plan is None:
+            if f.fuel <= 0:
+                return "No fuel data from this sim, so I can't work out a plan."
+            if not self.fuel_per_lap():
+                return "Need a lap or two of fuel numbers before I can call the plan."
+            return "I don't know how long the race is yet, so no plan."
+        return plan.words()
+
+    def _stop_now_fuel(self, f, plan):
+        """What to take if the stop is made right now, as words to follow a call to box."""
+        if plan.short <= 0 or f.game in NO_REFUEL_GAMES:
+            return "No fuel needed, we're good to the end." if plan.stops <= 1 else "We still owe another stop after it."
+        if plan.fits_now is None:
+            return "Take the fuel at the same stop."
+        add = math.ceil(plan.short)
+        if plan.fits_now:
+            return (f"Take {add} {fuel_unit(f.game, add)} and we're good to the end." if plan.stops <= 1 else
+                    f"Take {add} {fuel_unit(f.game, add)}. We still owe another stop after it.")
+        return "Fill it up at the same stop. We'll still need one more for fuel."
+
+    def _caution_call(self, f, plan):
+        """Safety car or full-course yellow: is this the lap to stop? A stop under caution costs less than one
+        at racing speed, so it's worth taking if a stop is owed anyway and the fuel taken now reaches the end."""
+        if not plan.stops:
+            if self.laps_to_go(f) < 2.0:
+                return None
+            if plan.reason == "save":
+                return "No stop needed, stay out. Use the caution to save fuel."
+            return "No stop needed to reach the end. Stay out."
+        if plan.fits_now is None:
+            return "Box this lap. We still owe a stop and it costs less under caution."
+        if plan.fits_now:
+            return "Box this lap, the stop is cheap under caution. " + self._stop_now_fuel(f, plan)
+        if plan.stops == 1 and plan.stop_by > f.laps_done + 1:
+            return "Stay out. It's too early to fuel to the end, so a stop now only adds a second one."
+        return ("Box this lap and fill it up, the stop is cheap under caution. "
+                "That won't reach the end, we still need a second stop.")
+
+    def _replan(self, f, now, line):
+        """Re-plan the race when it changes: a caution, fuel use or race length drifting, rain arriving or
+        stopping, damage. Each is said once, only in a race, and only when the data to work it out is there."""
+        if f.session != "race" or not self.on("strategist") or f.game in RALLY_GAMES or self.race_finished:
+            return
+        tok = (getattr(self, "_gen", 0), self.key)
+        R = getattr(self, "_rp", None)
+        if R is None or R["tok"] != tok:
+            R = self._rp = {"tok": tok, "caution_t": None, "caution_said": False, "clear_t": None, "green": 9,
+                            "line": False, "base": None, "stint": None, "sig": (None, False), "cand": None,
+                            "rain_seen": set(), "dmg_t": None, "dmg_said": set()}
+        S = self.strat
+        # 1. caution: one call per caution period, a moment after race control's own call
+        if f.flag in self.CAUTION_FLAGS:
+            R["clear_t"], R["green"] = None, 0
+            if R["caution_t"] is None:
+                R["caution_t"] = now
+            if not R["caution_said"] and now - R["caution_t"] >= 2.0:
+                R["caution_said"] = True
+                plan = None if f.in_pit else self.race_plan(f)
+                if plan is not None:
+                    self.say("strategist", self._caution_call(f, plan), now)
+        elif R["caution_t"] is not None:
+            if R["clear_t"] is None:
+                R["clear_t"] = now
+            elif now - R["clear_t"] >= 5.0:
+                R["caution_t"], R["caution_said"] = None, False
+        # 3. weather: add the plan to the strategist's own rain calls when a stop is still owed
+        rain_now = S["said"] & {"rain_10", "pit_wet", "pit_dry"}
+        new_rain = rain_now - R["rain_seen"]
+        R["rain_seen"] = rain_now
+        if new_rain and not f.in_pit:
+            plan = self.race_plan(f)
+            if plan is not None and plan.stops:
+                if "pit_wet" in new_rain:
+                    self.say("strategist", "Make it our stop for wets and fuel. " + self._stop_now_fuel(f, plan), now)
+                elif "pit_dry" in new_rain:
+                    self.say("strategist", "Make it our stop for slicks and fuel. " + self._stop_now_fuel(f, plan), now)
+                else:
+                    lap = self.avg_lap()
+                    if lap:
+                        reach = (plan.stop_by - f.laps_done - f.pct) * lap
+                        race = self.laps_to_go(f) * lap
+                        if reach >= 480.0:
+                            self.say("strategist", "Hold the stop until the rain arrives, then take wets. "
+                                     f"Fuel's fine until lap {plan.stop_by}.", now)
+                        elif plan.reason == "fuel" and race >= 480.0 and plan.stop_by > f.laps_done + 1:
+                            self.say("strategist", f"We can't wait for the rain on fuel. Box by lap {plan.stop_by} "
+                                     "as planned, and expect a second stop for wets.", now)
+        # 4. damage that costs time: bring a stop that's owed anyway forward
+        heavy = (f.damage is not None and f.damage >= 0.35) or bool(
+            f.damage_parts and sum(max(0.0, x) for x in f.damage_parts) >= 18.0)
+        if not heavy:
+            R["dmg_t"] = None
+        elif self.stint not in R["dmg_said"] and not f.in_pit:
+            if R["dmg_t"] is None:
+                R["dmg_t"] = now
+            elif now - R["dmg_t"] >= 5.0 and f.speed > 30:
+                R["dmg_said"].add(self.stint)
+                plan = self.race_plan(f)
+                if plan is not None and plan.stops and self.laps_to_go(f) >= 2.0:
+                    told = self.eng.get("heavy") or f"pit_dmg_{self.stint}" in S["said"]
+                    S["said"].add(f"pit_dmg_{self.stint}")
+                    lead = ("Make the repair stop our planned stop too." if told else
+                            "That damage will cost us time and we owe a stop anyway. Bring it forward, "
+                            "box this lap for repairs.")
+                    self.say("strategist", f"{lead} {self._stop_now_fuel(f, plan)}", now)
+        # 2. fuel plan drift: once the lap's own reports are out
+        if line:
+            R["line"] = True
+            if f.flag not in self.CAUTION_FLAGS:
+                R["green"] += 1
+        if R["line"] and self.report_due is None:
+            R["line"] = False
+            self._replan_drift(f, now, R)
+
+    def _replan_drift(self, f, now, R):
+        """Has the plan changed since it was last said? The existing fuel plan already calls a stop that has
+        become necessary, a window closing earlier and a stop turning into fuel saving; this adds the rest:
+        a different number of stops, a stop no longer needed, and a stop that can now be made later."""
+        S = self.strat
+        plan = self.race_plan(f)
+        sig = (S["plan"], "plan" in S["said"])
+        was, R["sig"] = R["sig"], sig
+        if plan is None:
+            return
+        base = R["base"]
+        if base is None or R["stint"] != self.stint:
+            if sig[1]:                          # the plan for this stint has been said: measure drift from it
+                R["base"], R["stint"], R["cand"] = plan, self.stint, None
+            return
+        if sig != was and sig[1] and (sig[0] is not None or not was[1]):
+            # the fuel plan has just spoken; "box by lap N" doesn't say that it's now more stops
+            window = bool(was[0] and sig[0] and was[0][0] == "stop" and sig[0][0] == "stop")
+            if window and plan.stops > max(1, base.stops):
+                self.say("strategist", f"That makes it {plan.stops} stops to the end.", now)
+            R["base"], R["cand"] = plan, None
+            return
+        if R["green"] < 3:                      # caution laps bend the fuel numbers
+            R["cand"] = None
+            return
+        togo = self.laps_to_go(f)
+        comfy = f.fuel >= (togo + 0.5) * plan.fpl
+        kind = None
+        if base.stops and base.reason == "fuel" and plan.reason in ("none", "planned"):
+            kind = "clear" if comfy else None
+        elif base.reason == "save" and plan.reason == "none":
+            kind = "nosave" if comfy else None
+        elif base.reason == "fuel" and plan.reason == "fuel":
+            if plan.stops != base.stops:
+                kind = "more" if plan.stops > base.stops else "fewer"
+            elif plan.stops == 1 and plan.stop_by >= base.stop_by + 2:
+                kind = "later"
+        if kind is None:
+            R["cand"] = None
+            return
+        cand = (kind, plan.stops)
+        if R["cand"] != cand:                   # wait a lap: one odd lap isn't a new plan
+            R["cand"] = cand
+            return
+        d_laps = plan.last_lap - base.last_lap if not f.race_laps else 0
+        if d_laps:
+            n = _say_laps(abs(d_laps))
+            lead = f"The race is {n} longer than we thought." if d_laps > 0 else f"The race is {n} shorter than we thought."
+        elif kind in ("more",):
+            lead = "Fuel use has gone up."
+        elif plan.fpl < base.fpl - 0.005:
+            lead = "Fuel use has come down."
+        else:
+            lead = "Fuel update."
+        if kind == "clear":
+            S["plan"] = None
+            text = (f"{lead} We can make it to the end without another fuel stop." if plan.reason == "none" else
+                    f"{lead} Fuel's good to the end now, but we still owe the planned stop.")
+        elif kind == "nosave":
+            text = f"{lead} No need to save any more, we make the end."
+        elif kind == "more":
+            text = f"{lead} We now need {plan.stops} stops, the next by lap {plan.stop_by}."
+        elif kind == "fewer":
+            text = (f"{lead} We're down to one stop, by lap {plan.stop_by} at the latest." if plan.stops == 1 else
+                    f"{lead} We're down to {plan.stops} stops, the next by lap {plan.stop_by}.")
+        else:
+            old = S["plan"]
+            if old and old[0] == "stop":
+                S["plan"] = ("stop", min(old[1], plan.stop_by), plan.stop_by)
+            text = f"{lead} We can now run to lap {plan.stop_by} before the stop."
+        R["base"], R["cand"], R["sig"] = plan, None, (S["plan"], "plan" in S["said"])
+        self.say("strategist", text, now)
 
     def banter(self, f, now):
         if now - self.last_spoken < 50 or f.in_pit or f.speed < 60 or not self.lap_times:
@@ -15167,6 +15460,8 @@ class Conversation:
     _RE_NEAREST = re.compile(r"\b(nearest cars?|cars? around( me)?|who('s| is) (ahead|in front|behind)|car (ahead|in front|behind))\b")
     _RE_PIT_COST = re.compile(r"\b(how (long|much time) (is|does|will) (a|the|my) (pit ?stop|stop)|pit ?(stop|lane)? ?(loss|cost)"
                               r"|what does (a|the) (pit ?stop|stop) cost|(cost|lose|losing) (of|in|for|with) (a|the) (pit ?stop|stop|pits))\b")
+    _RE_PLAN = re.compile(r"\b(what('s| is| are) (the|our|my) (race |fuel )?(plan|strategy|stops)|(race|fuel) (plan|strategy)|"
+                          r"strategy (update|check|report)|how many (more )?(pit ?)?stops)\b")
     _RE_PIT = re.compile(r"\b(should i (pit|box)|when (to|should i) (pit|box)|pit (window|stop|strategy|now)|good time to (make a )?pit( stop)?|box this lap)\b")
     _RE_DEBRIEF = re.compile(r"\b(after[- ]?race (report|debrief)|race debrief|full debrief)\b")
     _RE_SHEET = re.compile(r"\b(setup sheet|written setup|(show|open|bring up|display|see)( me)? (the |my )?"
@@ -15430,6 +15725,8 @@ class Conversation:
                 out_lines.append(f"Car behind is {desc}{gap_s}." if desc else f"Car behind is {f.gap_behind:.1f} seconds back."
                                  if f.gap_behind is not None else "There's a car behind, no gap yet.")
             return " ".join(out_lines) if out_lines else "No cars close ahead or behind right now."
+        if self._RE_PLAN.search(t) and c.last_frame and c.crew:
+            return c.crew.plan_report(c.last_frame)
         if self._RE_PIT_COST.search(t) and c.last_frame and c.crew:
             loss = c.crew.pit_loss(c.last_frame)
             if loss is None:
