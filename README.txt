@@ -81,6 +81,13 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Share best laps without a GitHub account (6.38):
+    * Share selected, Share all new and automatic sharing work without signing in to anything. Getting laps
+      from the library never needed an account. Signing in to GitHub is optional.
+    * Without an account a lap goes through ntfy.sh, a free drop-off service that deletes it after 12 hours.
+      Your name isn't sent. The library's check picks the lap up, usually within the hour.
+    * Known limits: tested against stand-ins for GitHub and the drop-off, not yet with a real driver's lap.
+      ntfy.sh takes 250 messages a day from one internet address, and a lap needs about five.
   - Overlay: ABS and traction control, steering, radar, tyres (6.37):
     * ABS and traction control on the pedal trace: ACC, AC EVO, Le Mans Ultimate, RaceRoom, and Assetto
       Corsa with Custom Shaders Patch. ABS only: iRacing and Automobilista 2.

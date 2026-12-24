@@ -19,7 +19,7 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.37)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.38)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -29,7 +29,7 @@ Support the project (for free!): If you find this update useful, please leave a 
 
 ## See it in action
 
-Screens from SimCoach 6.37, running a simulated session at Spa. The [100-second tour](docs/media/tour.mp4) and the clips
+Screens from SimCoach 6.38, running a simulated session at Spa. The [100-second tour](docs/media/tour.mp4) and the clips
 show the same tabs in an earlier version (6.24).
 
 | | |
@@ -183,6 +183,23 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in 6.38
+
+- **Share best laps without a GitHub account:** *Share selected*, *Share all new* and automatic sharing now work
+  without signing in to anything. Getting laps from the library never needed an account. Signing in to GitHub is
+  optional: your username then shows on the submission.
+- **How it travels:** without an account a lap goes through ntfy.sh, a free drop-off service that deletes it after 12
+  hours. Your name isn't sent; like any website, ntfy.sh sees your internet address. The library's check on GitHub picks
+  the lap up, usually within the hour. A lap that doesn't arrive is sent again by itself.
+- **Made-up laps kept out:** a lap sent without an account also has to have speeds and times that belong together, and
+  can't be far quicker than any lap known at that circuit.
+- **New pictures and a beginner section in the README:** every screen of the app, a close-up of each overlay with what it
+  shows, and [Beginner mode](https://github.com/Jcedwar61/SimCoach#beginner-mode-new-to-sim-racing) in one place.
+- **Known limits:** tested against stand-ins for GitHub and the drop-off, not yet with a real driver's lap. ntfy.sh takes 250
+  messages a day from one internet address, and a lap needs about five.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
 ### What's new in 6.37
 
