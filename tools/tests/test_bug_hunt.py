@@ -2830,4 +2830,43 @@ for a_, s_, ch, want in (("Aero", "Rear wing", "Increase 3", ("rear_wing", "delt
                          ("Tyres", "Allocation", "3 sets of mediums available", ("custom",)), ("Tyres", "Sets available", "2 new hards, 1 used medium", ("custom",))):
     check(item(a_, s_, ch)[:len(want)] == want, f"{a_} | {s_} | {ch!r} -> {want} (got {item(a_, s_, ch)})")
 
+# after 6.32, seventh review round
+for line, want in (
+        ("Lower the ABS one. Lower the rear wing one. And go 2 litres lighter.", [("abs", "delta", -1), ("rear_wing", "delta", -1), ("fuel_load", "delta", -2.0)]),
+        ("And add 2 litres.", [("fuel_load", "delta", 2.0)]),
+        ("The Lambo next to you is light on fuel, maybe 40 litres. We've got 65 in. Don't race him early.", [("fuel_load", "set", 65.0)]),
+        ("Two stops, 88 litres to start, hards first. We'll go to mediums in the middle stint.", [("pit_stops", "set", 2), ("fuel_load", "set", 88.0), ("tyre_compound", "set", "hard")]),
+        ("Fuel to 59 litres, please. One stop. During the stop we change to hards.", [("fuel_load", "set", 59.0), ("pit_stops", "set", 1)]),
+        ("Don't worry about the wets, we stay on slicks.", [("tyre_compound", "set", "slick")]),
+        ("Traction control was cutting too much on exit yesterday.", []),
+        ("If the rears start to go, come up a click on TC during the stint.", []),
+        ("If it gets slippery later, go up one on the ABS.", []),
+        ("During the race, come down a click on TC as the fuel burns off.", []),
+        ("Rears are overheating, bleed 0.3 psi out of them.", [("press_rear", "delta", -0.3)]),
+        ("Fronts are cold, add 0.4 psi to them.", [("press_front", "delta", 0.4)]),
+        ("In the wet you'll want more TC. Add two clicks. Start on wets.", [("tc", "delta", 2), ("tyre_compound", "set", "wet")]),
+        ("I want you on full wets when the lights go out.", [("tyre_compound", "set", "wet")]),
+        ("After reviewing telemetry, I suggest lowering front tyre pressures by 0.3 psi.", [("press_front", "delta", -0.3)]),
+        ("I suggest raising the front pressures by 0.3 psi.", [("press_front", "delta", 0.3)]),
+        ("Rear pressures minus 0.2.", [("press_rear", "delta", -0.2)]),
+        ("Take all four tyres down 0.2.", [("press_all", "delta", -0.2)]),
+        ("Drop the rears 0.3.", [("press_rear", "delta", -0.3)]),
+        ("Top up with an extra 2 litres.", [("fuel_load", "delta", 2.0)]),
+        ("Soften the roll bars one step each end.", [("arb_both", "delta", -1)]),
+        ("Box on lap 22 for fuel and tyres, that's our only stop.", [("pit_stops", "set", 1)]),
+):
+    got = [r for _st, r in steps_(line) if r[0] != "custom" and not (r[2] == 0 and r[0] != "pit_stops")]
+    check(sorted(map(str, got)) == sorted(map(str, want)), f"spoken {line!r} -> {want} (got {got})")
+for a_, s_, ch, want in (("Tyre pressures", "Fronts", "Lower by 0.4", ("press_front", "delta", -0.4)), ("Tyre pressures", "Rears", "Raise by 0.2", ("press_rear", "delta", 0.2)),
+                         ("Tyre strategy", "Start", "Mediums", ("tyre_compound", "set", "medium")), ("Tyre strategy", "Opening stint", "Hards", ("tyre_compound", "set", "hard"))):
+    check(item(a_, s_, ch)[:len(want)] == want, f"{a_} | {s_} | {ch!r} -> {want} (got {item(a_, s_, ch)})")
+
+for line, want in (
+        ("Plus two clicks on the rear wing and plus one on traction control for the rain.", [("rear_wing", "delta", 2), ("tc", "delta", 1)]),
+        ("Soften the front roll bar two clicks and the rear one click.", [("arb_front", "delta", -2), ("arb_rear", "delta", -1)]),
+        ("There's too little rear wing. Add two clicks.", [("rear_wing", "delta", 2)]),
+):
+    got = [r for _st, r in steps_(line) if r[0] != "custom" and not (r[2] == 0 and r[0] != "pit_stops")]
+    check(sorted(map(str, got)) == sorted(map(str, want)), f"spoken {line!r} -> {want} (got {got})")
+
 done()
