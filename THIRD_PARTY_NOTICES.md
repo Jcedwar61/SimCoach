@@ -23,7 +23,7 @@ by Sector3 Studios / KW Studios, the makers of RaceRoom Racing Experience. Only 
 
 ## Starter-lap tracks in the library
 
-148 starter-lap tracks in the library (`references/tracks/`: Adria, Ahvenisto, Albi, Anderstorp,
+150 starter-lap tracks in the library (`references/tracks/`: Adria, Ahvenisto, Albi, Anderstorp,
 AngleseyCoastal, AngleseyInternational, Aragon, Area27, Ascari, Assen, Autopolis, Barber, Bathurst, BilsterBerg,
 Binetto, BrandsHatchIndy, Brno, Buddh, Buriram, CadwellPark, Calabogie, Calafat, CampoGrande, CarolinaMP,
 Cascavel, CastleCombe, Charade, CharlotteRoval, Chuckwalla, Cremona, Curitiba, DaytonaRoad, Dijon, Donington,
@@ -32,15 +32,17 @@ IndianapolisGP, IndianapolisRoad, Inje, Jarama, Jerez, Karlskoga, Killarney, Kir
 Kuwait, KymiRing, LagunaSeca, Lakeside, Lausitzring, LeMans, LeMansBugatti, Ledenon, Levels, LimeRock, Londrina,
 LongBeach, Madras, Magione, Mandalika, Mantorp, Mettet, MidOhio, Mine, Misano, Mondello, Monteblanco, Mosport,
 Most, Motegi, NOLA, Navarra, Nordschleife, Nurburgring24h, NurburgringEndurance, NurburgringSprint, Okayama,
-Ordos, OultonPark, Pannonia, Pau, Pembrey, Pergusa, PhillipIsland, Pittsburgh, Portland, Poznan, Pukekohe,
-QueenslandRaceway, RoadAmerica, RoadAtlanta, Rockingham, RoeblingRoad, Ruapuna, Rudskogen, Sachsenring,
-Salzburgring, Sandown, SantaCruz, Sebring, Sentul, Serres, SilverstoneInternational, Slovakiaring, Smolensk,
-Snetterton, Snetterton200, Sonoma, SonomaIndy, Sugo, SummitPoint, SydneyMotorsportPark, SymmonsPlains, Taruma,
-Taupo, Teretonga, Termas, TheBend, TheRidge, Thruxton, Thunderhill, Tokachi, Tremblant, Tsukuba, UtahFull,
-UtahOuter, VIR, ValDeVienne, Valencia, Valerbanen, Vallelunga, Varano, VeloCitta, WakefieldPark, Wanneroo,
-WillowSprings, Winton, Yeongam, Zolder, Zwartkops) are derived from **OpenStreetMap** data, © OpenStreetMap
-contributors, available under the **Open Database License (ODbL 1.0)** (https://www.openstreetmap.org/copyright,
-https://opendatacommons.org/licenses/odbl/1-0/). Those files are a derived database and are themselves available
+Ordos, OultonPark, Pannonia, Pau, PaulRicard, Pembrey, Pergusa, PhillipIsland, Pittsburgh, Portland, Poznan,
+Pukekohe, QueenslandRaceway, RoadAmerica, RoadAtlanta, Rockingham, RoeblingRoad, Ruapuna, Rudskogen,
+Sachsenring, Salzburgring, Sandown, SantaCruz, Sebring, Sentul, Serres, SilverstoneInternational, Slovakiaring,
+Smolensk, Snetterton, Snetterton200, Sonoma, SonomaIndy, Sugo, SummitPoint, SydneyMotorsportPark, SymmonsPlains,
+Taruma, Taupo, Teretonga, Termas, TheBend, TheRidge, Thruxton, Thunderhill, Tokachi, Tremblant, Tsukuba,
+UtahFull, UtahOuter, VIR, ValDeVienne, Valencia, Valerbanen, Vallelunga, Varano, VeloCitta, WakefieldPark,
+Wanneroo, WatkinsGlen, WillowSprings, Winton, Yeongam, Zolder, Zwartkops) are derived from **OpenStreetMap**
+data, © OpenStreetMap contributors, available under the **Open Database License (ODbL 1.0)**
+(https://www.openstreetmap.org/copyright, https://opendatacommons.org/licenses/odbl/1-0/). WatkinsGlen is the
+f1-circuits outline below with OpenStreetMap's Inner Loop.
+Those files are a derived database and are themselves available
 under the ODbL. Changes: each circuit's raceway outline was taken in race direction, smoothed, a racing line
 fitted inside a 10 m corridor, and its curvature stored at 2000 points per lap
 (`tools/references/make_osm_tracks.py`).

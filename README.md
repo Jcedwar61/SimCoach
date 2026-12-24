@@ -19,7 +19,7 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.34)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.35)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -133,6 +133,27 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in 6.35
+
+- **Starter laps at more circuits:** the library now has track shapes for 172 circuits and layouts, on top of
+  the 24 built in, so SimCoach can call braking points from your first lap at far more places. They download by
+  themselves, in earlier versions too.
+- **Every starter lap audited:** the start lines of Monaco, Sonoma, the Daytona road course and the Charlotte
+  Roval were wrong and are fixed. Paul Ricard without the Mistral chicane, Watkins Glen with the Inner Loop and
+  the present Yas Marina were missing and are added; F1 25 gets the present Albert Park and Barcelona.
+- **The right version of a circuit:** where a circuit has several layouts of nearly the same length, SimCoach
+  now uses the one made for your sim, or else the nearest in length. Tracks named as ovals no longer get a road
+  course's starter lap.
+- **Finds the start line anywhere:** if a sim starts its lap somewhere other than expected, SimCoach now looks
+  round the whole lap for the place that fits, and drops the starter lap if none clearly does.
+- **Known limits:** starter laps are calculated, not driven. Against 70 real lap times they are 1.9 % out on
+  average, but most of the smaller circuits have no real time to check against, so treat their braking points as
+  approximate until your first clean lap replaces them. The line-up was tested on simulated drivers, not in a
+  game. Outside F1 25, the old and new Barcelona and Albert Park are too close in length to tell apart, so the
+  older layout is used.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
 ### What's new in 6.34
 
