@@ -1,7 +1,7 @@
 """Build starter-lap track files for the library (references/tracks/*.json) from OpenStreetMap circuit outlines.
 
 Input: a JSON file {track id: {"len": metres, "lonlat": [[lon, lat], ...]}} with each circuit's racing loop in race
-direction, starting near the middle of the pit straight. Those loops were taken from OpenStreetMap's raceway ways
+direction, starting near the start line (see "Start lines" in references/tracks/README.md). Those loops were taken from OpenStreetMap's raceway ways
 (highway=raceway, in race direction from their one-way tags; pit lanes excluded; the loop whose length matches the
 circuit). The shape is smoothed and a racing line fitted exactly as in make_library_tracks.py.
 
