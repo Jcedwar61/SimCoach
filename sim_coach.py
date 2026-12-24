@@ -6165,6 +6165,7 @@ class Lap:
                 self.max_temp = hi
             if spd > 80 and (self.min_temp is None or lo < self.min_temp):
                 self.min_temp = lo
+            _heat_sample(self, i, tt)
 
     def has_off_in(self, lo: int, hi: int) -> bool:
         """O(log K) check whether any off-track bin lies within [lo, hi]."""
@@ -7565,6 +7566,146 @@ def ok(x):
 
 
 
+# --- tyre heat by corner: which corners put the temperature into a hot tyre, and what the driver does there ------
+TYRE_HOT_C = 105.0          # the crew's own "running hot" mark
+_HEAT_LAPS = 5              # clean laps kept
+_HEAT_MIN_LAPS = 3          # laps that have to agree before anything is said
+_HEAT_CALL_GAP = 4          # laps between two calls
+_HEAT_WORSE_C = 5.0         # the same tyre and corner again only when it is this much hotter
+_HEAT_CAUSES = {"scrub": "you're carrying a lot of steering on the throttle there",
+                "trail": "you're braking deep into it with a lot of steering on",
+                "lock": "you're locking the fronts on the way in",
+                "rear_lock": "the rears are locking on the way in",
+                "spin": "you're spinning the rears on the way out"}
+
+
+def _heat_sample(lap, i, tt):
+    """Called for every frame that has tyre temperatures: the four temperatures at this point of the lap."""
+    h = lap.__dict__.get("heat")
+    if h is None:
+        h = lap.heat = {}
+        lap._heat_i = i
+    elif i < lap._heat_i:                       # a rewind or a restart: what was ahead of here never happened
+        for k in [k for k in h if k > i]:
+            del h[k]
+    lap._heat_i = i
+    if len(tt) == 4:
+        h[i] = tuple(tt)
+
+
+def _heat_cause(filled, c):
+    """What the lap shows at one corner that heats tyres: (front axle, rear axle), each a key of _HEAT_CAUSES
+    or None. Steering is judged against the corner's own peak, so the sim's steering units don't matter."""
+    s, apex, _ex = c
+    lo, hi = _corner_window(c)
+    steer, thr, brk = filled.get("steer"), filled["thr"], filled["brk"]
+    lock, spin = filled.get("lock") or (), filled.get("spin") or ()
+    front = rear = None
+    if len(spin) > hi and sum(spin[apex:hi + 1]) >= 3:
+        rear = "spin"
+    elif len(lock) > hi and sum(1 for k in range(lo, apex + 1) if lock[k] == 2) >= 3:
+        rear = "rear_lock"
+    if len(lock) > hi and sum(1 for k in range(lo, apex + 1) if lock[k] == 1) >= 3:
+        return "lock", rear
+    if not steer:
+        return front, rear
+    st = [abs(x) if x == x else 0.0 for x in steer[lo:hi + 1]]
+    peak = max(st) if st else 0.0
+    if peak < 0.01:
+        return front, rear
+    on = [st[k - lo] for k in range(apex, hi + 1) if thr[k] > 0.7]
+    if len(on) >= 6 and sum(on) / len(on) >= 0.6 * peak:
+        front = "scrub"
+    else:
+        deep = sum(1 for k in range(s, apex + 1) if brk[k] > 0.25 and st[k - lo] >= 0.5 * peak)
+        if deep >= max(6, 0.3 * (apex - s + 1)):
+            front = "trail"
+    return front, rear
+
+
+def tyre_heat_lap(samples, corners, filled=None):
+    """One lap's tyre heat: each tyre's peak, how far each tyre's temperature rose through each corner (entry to
+    the hottest point before the exit), and what the driver did there. None when there is nothing to measure."""
+    if not samples or not corners:
+        return None
+    bins = sorted(samples)
+    peak = [max(samples[b][w] for b in bins) for w in range(4)]
+    rise, cause = {}, {}
+    for ci, c in enumerate(corners):
+        lo, hi = _corner_window(c)
+        seg = bins[bisect_left(bins, lo):bisect_left(bins, hi + 1)]
+        third = max(1, (hi - lo) // 3)
+        if len(seg) < 3 or seg[0] > lo + third or seg[-1] < hi - third:
+            continue                            # the sim didn't show enough of this corner
+        first = samples[seg[0]]
+        rise[ci] = [max(0.0, max(samples[b][w] for b in seg) - first[w]) for w in range(4)]
+        if filled:
+            try:
+                cause[ci] = _heat_cause(filled, c)
+            except (KeyError, IndexError, TypeError):
+                pass
+    return {"peak": peak, "rise": rise, "cause": cause} if rise else None
+
+
+def tyre_heat_finding(laps, n_corners):
+    """From the last few clean laps: the tyre that keeps running hot and the one or two corners most of its heat
+    comes from, lap after lap. None when no tyre is hot, the heat is spread around the lap, or the laps disagree."""
+    laps = list(laps)[-_HEAT_LAPS:]
+    if len(laps) < _HEAT_MIN_LAPS or n_corners < 3:
+        return None
+    hot = [w for w in range(4) if laps[-1]["peak"][w] > TYRE_HOT_C
+           and sum(1 for h in laps if h["peak"][w] > TYRE_HOT_C) >= _HEAT_MIN_LAPS]
+    if not hot:
+        return None
+    w = max(hot, key=lambda k: sum(h["peak"][k] for h in laps))
+    shares = []
+    for h in laps:
+        total = sum(r[w] for r in h["rise"].values())
+        if total >= 2.0 and len(h["rise"]) >= 3:
+            shares.append({ci: r[w] / total for ci, r in h["rise"].items()})
+    if len(shares) < _HEAT_MIN_LAPS:
+        return None
+    avg = {}
+    for sh in shares:
+        for ci, x in sh.items():
+            avg[ci] = avg.get(ci, 0.0) + x / len(shares)
+    order = sorted(avg, key=lambda ci: -avg[ci])
+    one, two = max(0.50, 1.6 / n_corners), max(0.65, 3.2 / n_corners)
+    if len(order) > 1 and two < 0.95 and avg[order[0]] + avg[order[1]] >= two and avg[order[1]] >= 0.6 * avg[order[0]]:
+        cis, need = order[:2], two
+    elif avg[order[0]] >= one:
+        cis, need = order[:1], one
+    else:
+        return None
+    if sum(1 for sh in shares if sum(sh.get(ci, 0.0) for ci in cis) >= 0.75 * need) < _HEAT_MIN_LAPS:
+        return None
+    top = order[0]
+    rises = [h["rise"][top][w] for h in laps if top in h["rise"]]
+    if sum(rises) / len(rises) < 1.0:
+        return None
+    tags = [h["cause"][top][0 if w < 2 else 1] for h in laps if top in h.get("cause", {})]
+    tags = [t for t in tags if t]
+    cause = max(set(tags), key=tags.count) if tags else None
+    if cause is not None and tags.count(cause) < max(2, (len(laps) + 1) // 2):
+        cause = None
+    return {"tyre": w, "corners": sorted(cis), "top": top, "share": sum(avg[ci] for ci in cis),
+            "peak": max(h["peak"][w] for h in laps[-2:]), "rise": sum(rises) / len(rises), "cause": cause,
+            "laps": len(shares)}
+
+
+def tyre_heat_text(fd, again=False):
+    """The finding as the engineer says it."""
+    turns = " and ".join(f"turn {ci + 1}" for ci in fd["corners"])
+    why = _HEAT_CAUSES.get(fd["cause"])
+    if len(fd["corners"]) > 1 and why:
+        why = f"at turn {fd['top'] + 1}, " + why.replace(" there", "").replace(" into it", " into the corner")
+    tail = f": {why}." if why else "."
+    name = WHEELS[fd["tyre"]].capitalize()
+    if again:
+        return f"{name} is hotter still, {fd['peak']:.0f} degrees. It's still {turns}{tail}"
+    return f"{name} is overheating. Most of it comes from {turns}{tail}"
+
+
 class Coach:
     def __init__(self, cfg, voice: Voice, overlay, store_dir, log=print):
         self.cfg, self.voice, self.overlay, self.store_dir, self.log = cfg, voice, overlay, store_dir, log
@@ -7635,6 +7776,7 @@ class Coach:
         self._session_debrief_path = None
         self.pre_race_notes = {}
         self._last_tyre = None
+        self._heat = None                # tyre heat by corner (see _heat_lap)
         self.last_setup_briefing = None
         self.last_setup_sheet = None
         self.applied_setup = None
@@ -9470,6 +9612,57 @@ class Coach:
         self._speak_setup_pair(s_out, c_out, cur_now, self._ai_sheet(sheet, s_out, c_out, src, ai_items) if sheet else None,
                                force=show, popup=pop, start=start)
 
+    # --- tyre heat by corner ------------------------------------------------------------------------------------
+    def _heat_state(self):
+        H = getattr(self, "_heat", None)
+        if H is None or H["corners"] != self.corners:       # the corners were re-mapped: the turn numbers moved
+            H = self._heat = {"corners": list(self.corners), "laps": deque(maxlen=_HEAT_LAPS), "said": {},
+                              "last": None, "finding": None}
+        return H
+
+    def _heat_lap(self, lap, filled, since_pit):
+        """A clean lap is in: keep its tyre heat by corner. Out-laps and laps under yellow say nothing about the
+        driver, and fresh tyres start the record again."""
+        try:
+            H = self._heat_state()
+            if since_pit == 0:
+                H["laps"].clear()
+                H["finding"] = None
+                return
+            if lap.ctx_yellow:
+                return
+            rec = tyre_heat_lap(getattr(lap, "heat", None), self.corners, filled)
+            if rec is None:
+                return
+            H["laps"].append(rec)
+            H["finding"] = tyre_heat_finding(H["laps"], len(self.corners))
+        except Exception as e:
+            file_log(f"Tyre heat by corner: {type(e).__name__}: {e}")
+
+    def tyre_heat(self):
+        """The current finding (see tyre_heat_finding), or None."""
+        H = getattr(self, "_heat", None)
+        return H["finding"] if H and H["corners"] == self.corners else None
+
+    def _heat_call(self, f, quiet):
+        """The line to say about it now, or None: once per tyre and corner unless it has got hotter since, a few
+        laps apart, and not while there's a car to race."""
+        fd = self.tyre_heat()
+        if fd is None or quiet:
+            return None
+        if getattr(self, "_traffic_now", False) or (f is not None and f.session == "race" and any(
+                g is not None and g < 1.0 for g in (f.gap_ahead, f.gap_behind))):
+            return None
+        H = self._heat
+        if H["last"] is not None and self.lap_no - H["last"] < _HEAT_CALL_GAP:
+            return None
+        key = (fd["tyre"], fd["top"])
+        was = H["said"].get(key)
+        if was is not None and fd["peak"] < was + _HEAT_WORSE_C:
+            return None
+        H["said"][key], H["last"] = fd["peak"], self.lap_no
+        return tyre_heat_text(fd, again=was is not None)
+
     def finish_lap(self, lap_time, now):
         lap = self.lap
         self.lap_no += 1
@@ -9606,6 +9799,7 @@ class Coach:
         per = {ci: corner_metrics(filled, c) for ci, c in enumerate(self.corners)}
         self.history.append({"time": lap_time, "corners": per, "fuel": fuel_used,
                              "invalid": False, "pit": False})
+        self._heat_lap(lap, filled, since_pit)
         improved = []
         changed = False
         for ci, m in per.items():
@@ -9719,7 +9913,12 @@ class Coach:
                 extras.append("Tyre pressures are high, drop them in the next stop.")
             elif lap.min_press < 25.5 and self.lap_no > 3:
                 extras.append("Tyre pressures are low.")
-        if crew_eng:
+        heat_line = self._heat_call(f, bool(excuse) or not (crew_eng or self.cfg.get("talk_level", 1) > 0))
+        if heat_line and crew_eng:
+            self.crew.say("engineer", heat_line, now)
+        elif heat_line:
+            parts.append(heat_line)
+        elif crew_eng:
             pass
         elif lap.max_temp and lap.max_temp > 105:
             extras.append("Tyres are running hot, be smoother on entry.")
@@ -9982,6 +10181,11 @@ class Coach:
                 "fuel_l": round(f.fuel, 1) if f else None,
                 "fuel_unit": fuel_unit(f.game) if f else None,
                 "tyre_core_temps_c": [round(x) for x in f.tyre_temps] if f and f.tyre_temps else None,
+                "tyre_heat_by_corner": ((lambda h_: {"tyre": WHEELS[h_["tyre"]], "peak_c": round(h_["peak"]),
+                                                     "turns": [ci + 1 for ci in h_["corners"]],
+                                                     "share_of_heat_pct": round(h_["share"] * 100),
+                                                     "likely_cause": _HEAT_CAUSES.get(h_["cause"])} if h_ else None)
+                                        (self.tyre_heat())),
                 "track_length_m": self.track_len,
                 "lap_time_consistency_s": round(stdev([h["time"] for h in self.history[-6:] if not h.get("pit") and not h.get("invalid")] or [h["time"] for h in self.history[-6:]]), 3),
                 "coach_personality": self.cfg.get("coach_personality", DEFAULT_CONFIG["coach_personality"]),
@@ -11862,6 +12066,15 @@ def write_report(coach, sessions, existing_path=None):
                    + "".join(f"<tr><td>Turn {d['turn']}</td><td>{d['laps']} of {d['planned']}</td><td>{_sgn(d['before'])}</td>"
                              f"<td>{_sgn(d['avg'])}</td><td>{_sgn(d['best'])}</td></tr>" for d in drills)
                    + "</table></div>") if drills else ""
+    heat = coach.tyre_heat() if hasattr(coach, "tyre_heat") else None
+    heat_html = ""
+    if heat:
+        why = _HEAT_CAUSES.get(heat["cause"])
+        heat_html = (f"<p><strong>Tyre heat:</strong> {WHEELS[heat['tyre']]} peaks at {heat['peak']:.0f}°C. About "
+                     f"{heat['share'] * 100:.0f}% of the heat it picks up in the corners comes from "
+                     f"{' and '.join(f'Turn {ci + 1}' for ci in heat['corners'])}"
+                     + (f": at Turn {heat['top'] + 1}, {html.escape(why.replace(' there', '').replace(' into it', ' into the corner'))}"
+                        if why else "") + f" (last {heat['laps']} clean laps).</p>")
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Coach Report · {html.escape(track)}</title><style>
 :root{{--bg:#fafaf7;--fg:#1d1d1b;--mut:#6b6b66;--line:#e3e2dc;--acc:#2f6f9f;--acc2:#c2552d}}
@@ -11882,7 +12095,7 @@ svg{{width:100%;height:auto;border:1px solid var(--line);border-radius:10px}} .b
 <div class="k"><span>Theoretical best</span><b>{fmt_time(tb).replace(' ', ':') if tb else '—'}</b></div>
 <div class="k"><span>Laps</span><b>{len(times)}</b></div>
 {pace_kpi}<div class="k"><span>Consistency{cons_note}</span><b>{f"±{cons['sd']:.2f}s" if cons else f"{stdev(ref_times):.2f}s"}</b></div></div>{verdict}
-{goals_html}<p><strong>Next focus:</strong> {focus}.</p>{_AI_MARK[0]}{analysis_html(getattr(coach, "ai_analysis", None))}{_AI_MARK[1]}{setup_sheet_html(sheet_with_measured_fuel(getattr(coach, "last_setup_sheet", None), measured_fpl, game))}{f'<p><strong>Pre-race setup (Strategist &amp; Coach):</strong> {html.escape(coach.last_setup_briefing["strategist"].replace("k p h", "km/h"))} {html.escape(coach.last_setup_briefing["coach"].replace("k p h", "km/h"))}</p>' if getattr(coach, "last_setup_briefing", None) else ''}
+{goals_html}<p><strong>Next focus:</strong> {focus}.</p>{heat_html}{_AI_MARK[0]}{analysis_html(getattr(coach, "ai_analysis", None))}{_AI_MARK[1]}{setup_sheet_html(sheet_with_measured_fuel(getattr(coach, "last_setup_sheet", None), measured_fpl, game))}{f'<p><strong>Pre-race setup (Strategist &amp; Coach):</strong> {html.escape(coach.last_setup_briefing["strategist"].replace("k p h", "km/h"))} {html.escape(coach.last_setup_briefing["coach"].replace("k p h", "km/h"))}</p>' if getattr(coach, "last_setup_briefing", None) else ''}
 {drills_html}<h2>Speed trace</h2><div class="legend"><span><i style="background:var(--acc)"></i>Best lap</span><span><i style="background:var(--acc2)"></i>Last lap</span></div>{svg}
 <h2>Turn by turn</h2><div class="wrap"><table><tr><th>Corner</th><th>Avg loss vs your best</th><th>Variation</th><th>Best min speed (km/h)</th><th>Lock-ups</th><th>Wheelspin</th><th>Most common issue</th></tr>{trows}</table></div>
 <h2>Laps</h2><div class="wrap"><table><tr><th>Lap</th><th>Time</th><th>Gap to best</th></tr>{lrows}</table></div>
