@@ -162,11 +162,15 @@ def review(number, approved_sha=None):
                 if e.code != 404:
                     raise
                 cur_meta, current = {}, None
-            prob = sc.library_submission_problem(d, name, current)
+            k, prob = d.get("key"), None
+            if current is None or sc.share_payload(d) != sc.share_payload(current):   # the same lap: an earlier run put it in
+                prob = sc.library_submission_problem(d, name, current)
             if prob:
                 raise ValueError(prob)
-            k = d["key"]
             when = sc.fmt_time(d['best_time']).replace(' ', ':')
+            if current is not None and sc.share_payload(d) == sc.share_payload(current):
+                added.append(f"{k[0]} · {k[1]} · {k[2]} ({when})")
+                continue
             if not write:
                 waiting.append(f"{k[0]} · {k[1]} · {k[2]} ({when})")
                 continue
@@ -184,6 +188,10 @@ def review(number, approved_sha=None):
                         raise
                     time.sleep(3)
             added.append(f"{k[0]} · {k[1]} · {k[2]} ({sc.fmt_time(d['best_time']).replace(' ', ':')})")
+        except (HTTPFail, OSError) as e:
+            if not isinstance(e, HTTPFail) or e.code >= 500 or e.code in (401, 403, 409, 429):
+                raise                                # GitHub's trouble, not the lap's: left open for the next run
+            refused.append(f"{name}: {e}")
         except Exception as e:
             refused.append(f"{name}: {e}")
     lines = []

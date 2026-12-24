@@ -69,7 +69,7 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
-  - Overlay: ABS and traction control, steering, radar, tyres (next release):
+  - Overlay: ABS and traction control, steering, radar, tyres (6.37):
     * ABS and traction control on the pedal trace: ACC, AC EVO, Le Mans Ultimate, RaceRoom, and Assetto
       Corsa with Custom Shaders Patch. ABS only: iRacing and Automobilista 2.
     * Steering trace: every sim. In degrees in AC EVO, Le Mans Ultimate, rFactor 2, RaceRoom and iRacing, as a
@@ -84,6 +84,22 @@ What's new (latest updates)
     * Shared laps are added by themselves again: GitHub switched off the trigger the library's check used on
       2 December. The check now runs twice an hour, so a lap you share is usually in within the hour.
     * Fixed: the line under the buttons on the Reports tab is no longer cut off when the folder's path is long.
+    * Claude Max, Ultra and Team plans include monthly API credits: Settings shows how to claim them when Claude is
+      the AI provider. Anthropic doesn't let other apps sign in with a Claude plan, so an API key is still needed.
+    * Fixed: "Box this lap" for fuel or energy came one lap too late.
+    * Fixed: iRacing and AC EVO layouts of one circuit shared a saved lap. Your laps move to the right layout.
+    * Fixed: the crew compared gaps to different cars, took safety car laps for worn tyres, suggested stops on
+      the last lap and got the best lap wrong in sims that report it late, such as iRacing.
+    * Fixed: a drill lost its corner after a new map or an invalid lap.
+    * Fixed: "don't work on turn two" started a drill; questions about target pressures, a good lap time or fuel
+      per lap got the wrong answer; one-word commands could be lost.
+    * Fixed: quiet mode, tones, splits and personality changed by voice or wheel button were lost on restart.
+    * Fixed: wheel buttons stopped after a short USB dropout; an unplugged microphone didn't fall back to the
+      Windows default.
+    * Fixed: LMP2 and LMP3 at Le Mans were measured against a Hypercar, and F2 against Formula 1.
+    * Fixed: overlays placed against the left or top edge jumped away.
+    * Fixed: updating with an overlay open didn't save the session.
+    * Fixed: a crash when your only saved lap at a track wasn't clean, and several smaller things.
   - Real racing drivers' laps, expert reference laps (6.36):
     * Expert reference laps: six laps recorded in Assetto Corsa by quick human drivers are now in
       the library: the BMW Z4 GT3 and the Dallara F317 at Barcelona, the Red Bull Ring and Monza.

@@ -378,7 +378,31 @@ def run():
         app.post(ov_cmd="radar")
         pump(0.2)
         check(rad.win is not None and [rad.win.winfo_x(), rad.win.winfo_y()] == app.cfg["radar_pos"], "and it comes back where it was")
+        app.cfg["radar_pos"] = [-70, 391]                    # pushed against an edge: moved in, not off to a corner
+        rad.place()
+        pump(0.1)
+        check((rad.win.winfo_x(), rad.win.winfo_y()) == (0, 391), f"an overlay over the left edge is moved in ({rad.win.geometry()})")
+        app.cfg["tyres_pos"] = [200, -20]
+        ty.place()
+        pump(0.1)
+        check((ty.win.winfo_x(), ty.win.winfo_y()) == (200, -20), f"the tyres can sit flush with the top ({ty.win.geometry()})")
+        app.cfg["tyres_pos"] = [-900, -900]
+        ty.place()
+        pump(0.1)
+        check(ty.win.winfo_x() == 40, "off every screen: back to the main one")
+        app.post(tip="Brake a little earlier for turn three and let the car settle before you turn in. " * 6)
+        pump(0.2)
+        box = app.ov_cv.bbox(app.ov_tip)
+        check(box[3] <= 150 and app.ov_cv.itemcget(app.ov_tip, "text").endswith("…"), f"a long tip ends above the pedals ({box})")
         rad.reset_pos()
+        ty.reset_pos()
+        for what, want in (("mute", {"talk_level": 0}), ("tones", {"brake_callouts": "off"})):     # wheel buttons: kept after a restart
+            saved.clear()
+            app.controls.handlers[what]()
+            pump(0.3)
+            check(all(saved.get(k) == v for k, v in want.items()), f"wheel button {what!r}: the setting is saved ({ {k: saved.get(k) for k in want} })")
+            app.controls.handlers[what]()
+            pump(0.2)
         co.frame_mono = -1e9
         pump(0.4)
         check(rad.idle and not any(shown(i, rad.cv) for i in rad.cars), "no sim: the radar is empty")

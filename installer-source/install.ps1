@@ -32,16 +32,21 @@ function Get-SimCoachProcs {
 function Close-SimCoach {
     $procs = Get-SimCoachProcs
     if ($procs.Count -eq 0) { return $false }
-    foreach ($p in $procs) {
-        if ($p.Name -like 'python*') {
-            try {
-                $gp = Get-Process -Id $p.ProcessId -ErrorAction Stop
-                if ($gp.MainWindowHandle -ne [IntPtr]::Zero) { [void]$gp.CloseMainWindow() }
-            } catch {}
+    # Windows names one window per program, and that can be an overlay on top of the others: closing it leaves SimCoach
+    # running. So ask again until the main window has had its turn, which saves the session.
+    $deadline = (Get-Date).AddSeconds(12)
+    while ((Get-Date) -lt $deadline -and $procs.Count -gt 0) {
+        foreach ($p in $procs) {
+            if ($p.Name -like 'python*') {
+                try {
+                    $gp = Get-Process -Id $p.ProcessId -ErrorAction Stop
+                    if ($gp.MainWindowHandle -ne [IntPtr]::Zero) { [void]$gp.CloseMainWindow() }
+                } catch {}
+            }
         }
+        Start-Sleep -Milliseconds 400
+        $procs = @(Get-SimCoachProcs)
     }
-    $deadline = (Get-Date).AddSeconds(8)
-    while ((Get-Date) -lt $deadline -and @(Get-SimCoachProcs).Count -gt 0) { Start-Sleep -Milliseconds 300 }
     # what's left: the launcher first (it waits on SimCoach and would report the others closing), then uv, then Python
     $left = @(Get-SimCoachProcs | Sort-Object { if ($_.Name -like 'SimCoach*') { 0 } elseif ($_.Name -like 'uv*') { 1 } else { 2 } })
     foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }

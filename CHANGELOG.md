@@ -2,6 +2,74 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.37
+
+- **ABS and traction control on the pedal trace:** where ABS cuts in, the brake line turns amber; where traction
+  control cuts in, the throttle line turns violet. ABS and TC lamps above the trace light up at the same moment.
+- **Steering trace:** the last few seconds of your steering, with the wheel's angle, over your best lap's (dashed)
+  when that lap is your own.
+- **Proximity radar:** the cars within 20 metres, seen from above with your car pointing up. A car alongside turns
+  red and lights up that side. A see-through overlay of its own.
+- **Tyres:** each tyre's temperature and pressure, live, in another see-through overlay. Blue is cold, green is in the
+  window, red is too hot, and where the sim shares them you see the left, middle and right of the tread. The colours
+  use RaceRoom's own cold and hot marks there, and 60 and 105 °C in every other sim.
+- **On the race screen, where you want them:** the Overlay button puts all three on the screen: pedals and telemetry,
+  radar, tyres. Drag each one anywhere, right-click it to hide it (or to pick one of three sizes for the radar and the
+  tyres), then lock them: clicks pass through to the game. Wheel buttons can show and hide the radar and the tyres too.
+  If you had hidden the pedal gauges, the new parts start hidden too.
+- **Only what your sim shares:** the overlay says so when a sim doesn't share something.
+
+| Sim | ABS | Traction control | Steering | Radar | Tyres |
+|---|---|---|---|---|---|
+| Assetto Corsa | With Custom Shaders Patch | With Custom Shaders Patch | % | With Custom Shaders Patch or CrewChiefEx | Yes, with tread |
+| ACC | Yes | Yes | % | Yes | Yes |
+| AC EVO | Yes | Yes | Degrees | Yes | Yes |
+| Le Mans Ultimate | Yes | Yes | Degrees | Yes | Yes, with tread |
+| rFactor 2 | No | No | Degrees | Yes | Yes, with tread |
+| RaceRoom | Yes | Yes | Degrees | Yes | Yes, with tread |
+| Automobilista 2 | Yes | No | % | Yes | Yes |
+| iRacing | Yes | No | Degrees | Part: cars alongside on their side, others as a bar ahead or behind | No |
+| F1 25 | No | No | % | Yes | Yes |
+| AC Rally | No | No | % | Rally stage | Yes |
+| EA WRC, DiRT Rally 2.0 | No | No | % | Rally stage | No |
+
+"No" means SimCoach has no confirmed source for it in that sim. Steering falls back to % when a sim doesn't give the
+wheel's range. The overlays have been tested with simulated data, not yet in the games themselves.
+
+- **Claude for plan subscribers:** Claude Max, Ultra and Team plans include monthly API credits. Settings now shows how to
+  claim them when Claude is the AI provider. Anthropic doesn't let other apps sign in with a Claude plan, so SimCoach
+  still needs an API key.
+- **Shared laps are added by themselves again:** GitHub had switched off the trigger the library's check used. The check
+  now runs twice an hour, so a lap you share is usually in within the hour. A passing GitHub error no longer gets a good
+  lap turned down.
+
+**Bugs fixed after going through the whole app:**
+
+- **Fuel:** "Box this lap" now comes on the last lap your fuel or energy covers. It came one lap too late.
+- **Track layouts:** iRacing and AC EVO layouts of the same circuit no longer share one saved lap. Laps you already have
+  move to the layout they were driven on.
+- **Race crew:** gaps are only compared for the same car, slow laps behind a safety car aren't taken for worn tyres, no
+  stop is suggested on the last lap, a stop for wets doesn't mention fuel you don't need, and a race restarted on its
+  first lap starts afresh. In sims that report the last lap late, such as iRacing, the engineer's best lap is right.
+- **Drills:** a drill stays on its corner when the corners are mapped again or a lap is invalid.
+- **Voice commands:** "don't work on turn two" no longer starts a drill, and questions about a good lap time, target tyre
+  pressures or fuel per lap get the right answer. A one-word command isn't lost any more, and a quick tap of push-to-talk
+  is ignored.
+- **Settings:** quiet mode, braking tones, split times and the coach's personality are kept after a restart when you
+  change them by voice or wheel button.
+- **Wheel and microphone:** wheel buttons keep working after a short USB dropout, and an unplugged microphone falls back
+  to the Windows default.
+- **Targets:** LMP2 and LMP3 cars at Le Mans aren't measured against a Hypercar's lap, nor F2 against Formula 1.
+- **Overlays:** one placed against the left or top edge stays there, and a long tip no longer runs under the pedals.
+- **Installer:** updating or uninstalling with an overlay open now saves your session first.
+- **Also fixed:** a crash when your only saved lap here wasn't clean; the starter lap's time shown as your best in the
+  report; F1 25 introducing itself twice when you join a session late; a rally restart just before the finish saved as a
+  finished run; and the iRacing setup command saying it had applied changes it can't make.
+
+- **Shared laps are added by themselves again:** GitHub switched off the trigger the library's check used on
+  2 December. The check now runs twice an hour instead, so a lap you share is usually in the library within the hour.
+- **Fixed:** the line under the buttons on the Reports tab is no longer cut off when the folder's path is long.
+
 ## What's new in 6.36
 * **Expert reference laps:** six laps recorded in Assetto Corsa by quick human drivers are now in the library:
   the BMW Z4 GT3 and the Dallara F317 at Barcelona, the Red Bull Ring and Monza. They come from a published

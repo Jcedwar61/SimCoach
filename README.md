@@ -19,7 +19,7 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.36)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.37)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -149,9 +149,7 @@ and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 ## What's new
 
-### What's new in the next release
-
-Not in the download yet.
+### What's new in 6.37
 
 - **ABS and traction control on the pedal trace:** where ABS cuts in, the brake line turns amber; where traction
   control cuts in, the throttle line turns violet. ABS and TC lamps above the trace light up at the same moment.
@@ -183,8 +181,37 @@ Not in the download yet.
 | EA WRC, DiRT Rally 2.0 | No | No | % | Rally stage | No |
 
 "No" means SimCoach has no confirmed source for it in that sim. Steering falls back to % when a sim doesn't give the
-wheel's range. All of this has been tested with simulated data,
-not yet in the games themselves.
+wheel's range. The overlays have been tested with simulated data, not yet in the games themselves.
+
+- **Claude for plan subscribers:** Claude Max, Ultra and Team plans include monthly API credits. Settings now shows how to
+  claim them when Claude is the AI provider. Anthropic doesn't let other apps sign in with a Claude plan, so SimCoach
+  still needs an API key.
+- **Shared laps are added by themselves again:** GitHub had switched off the trigger the library's check used. The check
+  now runs twice an hour, so a lap you share is usually in within the hour. A passing GitHub error no longer gets a good
+  lap turned down.
+
+**Bugs fixed after going through the whole app:**
+
+- **Fuel:** "Box this lap" now comes on the last lap your fuel or energy covers. It came one lap too late.
+- **Track layouts:** iRacing and AC EVO layouts of the same circuit no longer share one saved lap. Laps you already have
+  move to the layout they were driven on.
+- **Race crew:** gaps are only compared for the same car, slow laps behind a safety car aren't taken for worn tyres, no
+  stop is suggested on the last lap, a stop for wets doesn't mention fuel you don't need, and a race restarted on its
+  first lap starts afresh. In sims that report the last lap late, such as iRacing, the engineer's best lap is right.
+- **Drills:** a drill stays on its corner when the corners are mapped again or a lap is invalid.
+- **Voice commands:** "don't work on turn two" no longer starts a drill, and questions about a good lap time, target tyre
+  pressures or fuel per lap get the right answer. A one-word command isn't lost any more, and a quick tap of push-to-talk
+  is ignored.
+- **Settings:** quiet mode, braking tones, split times and the coach's personality are kept after a restart when you
+  change them by voice or wheel button.
+- **Wheel and microphone:** wheel buttons keep working after a short USB dropout, and an unplugged microphone falls back
+  to the Windows default.
+- **Targets:** LMP2 and LMP3 cars at Le Mans aren't measured against a Hypercar's lap, nor F2 against Formula 1.
+- **Overlays:** one placed against the left or top edge stays there, and a long tip no longer runs under the pedals.
+- **Installer:** updating or uninstalling with an overlay open now saves your session first.
+- **Also fixed:** a crash when your only saved lap here wasn't clean; the starter lap's time shown as your best in the
+  report; F1 25 introducing itself twice when you join a session late; a rally restart just before the finish saved as a
+  finished run; and the iRacing setup command saying it had applied changes it can't make.
 
 - **Shared laps are added by themselves again:** GitHub switched off the trigger the library's check used on
   2 December. The check now runs twice an hour instead, so a lap you share is usually in the library within the hour.

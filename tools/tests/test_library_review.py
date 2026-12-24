@@ -238,6 +238,14 @@ check(rv.sweep() == 0 and k5 in files, "...past the first hundred too")
 for n in range(200, 305):
     prs[n]["state"] = "closed"
 
+real_call, hiccups = rv.call, [502, 403]                      # GitHub has a moment: not the lap's fault
+k = opened(106, ("ACC", "imola", "e2_gt3"), 139.0)
+rv.call = lambda method, path, *a, **kw: (_ for _ in ()).throw(rv.HTTPFail(hiccups.pop(), "busy")) if method == "PUT" and hiccups else \
+    real_call(method, path, *a, **kw)
+check(rv.sweep() == 1 and prs[106]["state"] == "open" and not prs[106]["comments"] and rv.sweep() == 1,
+      "a passing GitHub error leaves the pull request open")
+check(rv.sweep() == 0 and k in files and prs[106]["state"] == "closed", "...and the lap goes in at a later sweep")
+rv.call = real_call
 os.environ["LIBRARY_AUTO_APPROVE"] = "false"                 # laps wait for the owner's label
 k = opened(110, ("ACC", "imola", "f_gt3"), 139.0)
 rv.sweep(), rv.sweep()

@@ -3028,4 +3028,23 @@ check(A_.row_readings(sh_, 0) == ("+3 clicks", "wing position 3"), "the row says
 sh_["applied"] = set()
 check(A_.set_reading(sh_, 0, False) and A_._row_commands(sh_, 0) == [(7, 2, 3.0)], "and it switches back")
 
+# --- the greeting after a session whose only lap wasn't clean (6.37) ----------------------------------------
+from _common import headless_coach  # noqa: E402
+_c, v_, c_ = headless_coach(sc)
+heard = []
+v_.say = lambda text, *a, **k: heard.append(str(text))
+key_ = ("ACC", "Spa", "Audi R8")
+n_ = 200
+c_.key, c_.ref, c_.best_time, c_.ref_source, c_.ref_provisional = key_, {
+    "speed": [150.0] * n_, "thr": [1.0] * n_, "brk": [0.0] * n_, "steer": [0.0] * n_, "t": [i * 0.7 for i in range(n_)]}, 140.0, "own", True
+c_.corners = [(20, 40, 30)]
+c_.load = lambda: True
+c_.reset_session = lambda: None
+c_.key = None
+try:
+    c_.update(sc.Frame("ACC", "Spa", "Audi R8", 0, 0.01, 50.0, 0.2, 0.0, 0.0, 2, 4000.0, 1.0, 0.0, False, False, track_len=7000.0), 1000.0)
+except TypeError as e:
+    heard.append(f"crashed: {e}")
+check(any("no clean lap here yet, so I'm working from your 2 20.0" in h for h in heard), f"no clean lap yet: a proper greeting ({heard})")
+
 done()

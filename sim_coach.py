@@ -71,7 +71,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.36"
+APP_VERSION = "6.37"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -2346,7 +2346,7 @@ class ACEvoReader(Reader):
         temps = list(_U_4f(p, 152))
         temps = [t - 273.15 if t > 200 else t for t in temps]
         press = list(_U_4f(p, 88))
-        fr = Frame("AC EVO", _cstr(st, 136, 33), _cstr(g, 3086, 33), _i(g, 2384),
+        fr = Frame("AC EVO", _with_layout(_cstr(st, 136, 33), _cstr(st, 169, 33)), _cstr(g, 3086, 33), _i(g, 2384),
                      max(0.0, min(0.99999, _f(g, 1244))), _f(p, 28), _f(p, 4), _f(p, 8), _f(p, 24),
                      _i(p, 16) - 1, float(_i(p, 20)), _i(g, 188) / 1000.0, max(0, _i(g, 2396)) / 1000.0,
                      bool(g[3120]), False, _f(p, 12), tl if 500 < tl < 40000 else None,
@@ -3358,16 +3358,25 @@ _IR_FLAG_YELLOW, _IR_FLAG_BLUE, _IR_FLAG_YELLOW_WAVING = 0x8, 0x20, 0x100
 _IR_FLAG_CAUTION, _IR_FLAG_CAUTION_WAVING = 0x4000, 0x8000
 
 
+def _with_layout(track, layout):
+    """The track's name with its layout, "Okayama International Circuit (Short)": each layout has its own laps."""
+    layout = (layout or "").strip()
+    if not layout or layout.lower() in ("null", "~", "none") or layout.lower() in track.lower():
+        return track
+    return f"{track} ({layout})"
+
+
 def _ir_session_info(text):
     """The few fields SimCoach needs from iRacing's session YAML, without a YAML library."""
     def field(name, src=text):
-        m = re.search(rf"^\s*{name}:\s*(.*?)\s*$", src, re.MULTILINE)
+        m = re.search(rf"^[ \t]*{name}:[ \t]*(.*?)[ \t\r]*$", src, re.MULTILINE)     # an empty value stays empty
         return m.group(1).strip().strip('"') if m else None
 
     def num(v):
         m = re.match(r"-?\d+(?:\.\d+)?", v or "")
         return float(m.group(0)) if m else None
     info = {"track": field("TrackDisplayName") or field("TrackName") or "iRacing track"}
+    info["track"] = _with_layout(info["track"], field("TrackConfigName"))
     km = num(field("TrackLength"))
     info["track_len"] = km * 1000.0 if km else None
     info["redline"] = num(field("DriverCarRedLine")) or 0.0
@@ -3838,7 +3847,7 @@ class _StageTracker:
             if self.done:
                 self.done = False
                 restart = True
-            elif self.prev_pct > 0.98:
+            elif self.prev_pct > 0.999:         # over the line, but the last packet before the finish was lost
                 self.runs += 1
                 self.last_time = self.prev_t
             else:
@@ -3944,6 +3953,20 @@ class F1Reader(_UDPReader):
         self.car_ahead, self.car_behind = None, None
         self._uid = None
         super().__init__(port, fallback)
+
+    _car_wait = None                 # when the first frame without the car's name came in
+
+    def read(self):
+        """The car's name comes in a packet sent every five seconds. Until it's here (joining a session already under
+        way) there are no frames, as the car is part of what the lap is saved under."""
+        f = super().read()
+        if f is None or f.car != "F1 car":
+            self._car_wait = None if f is not None else self._car_wait
+            return f
+        now = time.monotonic()
+        if self._car_wait is None:
+            self._car_wait = now
+        return f if now - self._car_wait > 6.0 else None
 
     @staticmethod
     def _forecast(d, st):
@@ -5451,6 +5474,19 @@ class Controls:
                 self.cfg["buttons"][action] = binding
             save_config(self.cfg)
 
+    _seen_ids = None
+
+    @staticmethod
+    def _ids(pygame):
+        """What's plugged in now. A wheel that drops out and comes back gets a new id, even when it does so between two
+        looks and the count is the same; its old object would read "not pressed" for ever."""
+        js = pygame.joystick
+        n = js.get_count()
+        try:
+            return [js.Joystick(i).get_instance_id() for i in range(n)]
+        except AttributeError:
+            return n
+
     def _scan(self, pygame):
         pygame.joystick.quit()
         pygame.joystick.init()
@@ -5463,6 +5499,7 @@ class Controls:
             seen[guid] = n + 1
             devs.append((j, j.get_name(), guid, n))
         self.devices = devs
+        self._seen_ids = self._ids(pygame)
         self.log("Controllers: " + (", ".join(d[1] for d in devs) or "none found"))
 
     def _find(self, b):
@@ -5496,7 +5533,7 @@ class Controls:
                 now = time.monotonic()
                 if now - last_scan > 3:
                     last_scan = now
-                    if pygame.joystick.get_count() != len(self.devices):
+                    if self._ids(pygame) != self._seen_ids:
                         self._scan(pygame)
                         prev, base = {}, None
                 if self._watch_axes:
@@ -5510,8 +5547,11 @@ class Controls:
                         base = {id(j): [j.get_button(k) for k in range(j.get_numbuttons())] for j, *_ in self.devices}
                     hit = None
                     for j, name, guid, idx in self.devices:
+                        was = base.setdefault(id(j), [0] * j.get_numbuttons())
                         for k in range(j.get_numbuttons()):
-                            if j.get_button(k) and not base.get(id(j), [0] * (k + 1))[k]:
+                            if not j.get_button(k):
+                                was[k] = 0          # a switch that was on is off now: on again counts as a press
+                            elif not was[k]:
                                 hit = {"device": name, "guid": guid, "index": idx, "button": k}
                                 break
                         if hit:
@@ -5615,8 +5655,8 @@ def _input_devices(sd, cfg):
     rank = {k: i for i, k in enumerate(apis)}
     out = []
     try:
-        hosts = sd.query_hostapis()
-        devices = sd.query_devices()
+        with _SD_LOCK:
+            hosts, devices = sd.query_hostapis(), sd.query_devices()
         devices = [devices[i] for i in range(len(devices))] if isinstance(devices, dict) else devices
         for i, d in enumerate(devices):
             if d["max_input_channels"] > 0 and d["hostapi"] < len(hosts):
@@ -5649,11 +5689,25 @@ def _live_mic(name):
     -> "Headset Microphone (Astro A20 V"), so the saved short name is matched back to the real device."""
     try:
         import sounddevice as sd
-        names = [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0]
+        with _SD_LOCK:
+            names = [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0]
     except Exception:
         return name
     longer = [n for n in names if n.startswith(name)]
     return max(longer, key=len) if longer else name
+
+
+_SD_LOCK = threading.Lock()        # PortAudio is never restarted while another thread is reading its list
+
+
+def _refresh_inputs(sd):
+    """Look for microphones again: PortAudio only makes its list when it starts. Called with no stream open."""
+    try:
+        with _SD_LOCK:
+            sd._terminate()
+            sd._initialize()
+    except Exception as e:
+        file_log(f"Couldn't look for microphones again: {type(e).__name__}: {e}")
 
 
 def _input_candidates(cfg, name):
@@ -5672,7 +5726,7 @@ def _input_candidates(cfg, name):
         return n == name or n.startswith(name) or name.startswith(n)
     best = [(i, k) for i, n, k in _input_devices(sd, cfg) if matches(n)]
     rest = [(i, k) for i, n, k in _input_devices(sd, every) if matches(n) and (i, k) not in best]
-    return best + rest or default
+    return best + rest + default             # Windows still lists a headset that has just been unplugged
 
 
 def open_input(cfg, device, callback, blocksize=1024):
@@ -5881,6 +5935,7 @@ class Listener:
                             mic_err = None
                         except Exception as e:           # no microphone: say so once, and look again now and then
                             mic_retry = time.monotonic() + 15.0
+                            _refresh_inputs(sd)         # so one plugged in since then is found next time
                             msg = f"{type(e).__name__}: {e}"
                             if msg != mic_err:
                                 mic_err = msg
@@ -5925,7 +5980,7 @@ class Listener:
             return
         clip = np.concatenate(pre + chunks)
         audio = prep_speech(np, clip, self._rate or SPEECH_RATE, self.cfg.get("mic_gain", 1.0))
-        if audio is None or len(audio) < SPEECH_RATE * 0.25:
+        if audio is None or held < 0.25:              # the clip itself has silence added, so its length says nothing
             self._event(rc_fail=("mic", "Too short. Keep holding the button while you speak."))
             return
         if self.peak < MIN_PEAK:
@@ -5976,6 +6031,8 @@ class Listener:
                     break
                 if not text and argued:
                     break                                         # twice empty: nothing more to find
+        if tries and tries[0] and (not text or text.lower().strip(" .!?") in HALLUCINATIONS):
+            text = stt_fallback(tries[0])           # the second listen heard nothing: a short command was right the first time
         text = tidy_speech(text)
         if text.lower().strip(" .!?") in HALLUCINATIONS or (len(text) > 25 and text.strip() in WHISPER_PROMPT):
             self._event(rc_fail=("stt", "Didn't catch any words. Speak a little louder or closer."))
@@ -7599,6 +7656,8 @@ def benchmark_lap(game, car, cls, tid):
             continue
         if phrases is not None and not any(f" {ph}" in n for ph in phrases):
             continue
+        if phrases is None and cls == "proto" and _class_tier(cls, car) != CLASS_TIER["proto"]:
+            continue                                 # a Hypercar's time says nothing about an LMP2 or LMP3
         rank = (sim == game, phrases is not None)
         if best is None or rank > best[0]:
             best = (rank, float(secs), phrases is not None)
@@ -7899,9 +7958,9 @@ def raceroom_class(car):
     return hit[1] if hit else None
 
 
-def car_class(game, car):
+def car_class(game, car, f2=False):
     if game == "F1 25":
-        return "f1"
+        return "formula" if f2 else "f1"
     if game == "RaceRoom":
         return raceroom_class(car) or "gt3"
     n = _plain_name(car)
@@ -8183,7 +8242,7 @@ class RealLife:
                     + (layout if r["other_layout"] else self._versus(r["time"])))
         race = next((x for x in same if x["kind"] == "race"), None)
         return (f"In real life, the quickest {_REAL_CLASS[r['cls']]} lap I know of here is {fmt_time(r['time'])}, by {r['driver']} "
-                f"in a {r['car']}, {self._month(r['date'])}."
+                f"in {_a(r['car'])}, {self._month(r['date'])}."
                 + (f" In a race, it's {fmt_time(race['time'])}, by {race['driver']}." if race else "")
                 + (layout if r["other_layout"] else self._versus(r["time"])))
 
@@ -8277,7 +8336,7 @@ class RealLife:
         if got is None:
             return f"The real-life telemetry isn't clear enough at {c.turn(ci)}."
         old = lap.get("car")                     # not a Formula 1 car: what it was
-        who = (f"In real life, {lap['driver']} in a {old}, on track in {lap['year']}," if old else
+        who = (f"In real life, {lap['driver']} in {_a(old)}, on track in {lap['year']}," if old else
                f"In real life, {lap['driver']}'s Formula 1 car, qualifying in {lap['year']},")
         if got["how"] == "flat":
             line = f"{who} barely slowed at {c.turn(ci)}: about {got['min']} k p h."
@@ -8288,7 +8347,7 @@ class RealLife:
                 f", braking about {got['brake_m']} metres before its slowest point." if got["brake_m"] else ".")
         b = c.best_corner.get(ci, {})
         if ok(b.get("min_speed")):
-            whose = "The reference lap's" if c.ref_source == "library" else "The starter lap's" if c.ref_source == "starter" else "Your best"
+            whose = "The reference lap's" if c.ref_source == "library" else "The starter lap's" if c.ref_source == "starter" else "Your best lap's"
             line += f" {whose} slowest there is {b['min_speed']:.0f}."
         if old:
             line += " It's a very different car from most in the sim, so don't copy the speed or the braking point."
@@ -10243,11 +10302,18 @@ class Rookie:
     _AID = {"tc": "traction control", "abs": "A B S"}
 
     def _suggest_aid(self, f):
-        got = self._pick_aid(f)
+        a = self.aid                         # asked again while they're still trying the last one: the same answer
+        now_ = {"tc": f.tc_level, "abs": f.abs_level}.get(a["aid"]) if a and f else None
+        if now_ == 0:
+            a = None                         # that one is off now: the other's turn, if it isn't off too
+        if a and a["from"] is not None and now_ is not None and now_ < a["from"]:
+            return f"You've just turned the {self._AID[a['aid']]} down. Get used to that for a few laps before you change anything else."
+        got = (a["aid"], a["from"]) if a else self._pick_aid(f)
         if got is None:
             return None
         aid, lvl = got
-        self.aid = {"aid": aid, "from": lvl, "laps": 0, "spins": 0, "ok": lvl is None}
+        if not a:
+            self.aid = {"aid": aid, "from": lvl, "laps": 0, "spins": 0, "ok": lvl is None}
         self.cfg["aid_last"] = aid
         self._save()
         name = self._AID[aid]
@@ -10418,6 +10484,7 @@ class Rookie:
             self.streak.append(lap_time)
         else:
             self.streak = []
+            self.next_aid_at = min(self.next_aid_at, 5)     # counted on the streak, which starts again
 
     def lap_line(self, kind, filled, lap_time, now, tip=None, drill=None, best=False):
         """What a new driver hears at the end of a lap. kind: "invalid", "messy" (the first lap, off the track), "first"
@@ -10504,8 +10571,9 @@ class Rookie:
         if f is not None and f.position:
             out.append(f"You finished {f.position}{_ordinal(f.position)}" + (f" out of {f.cars}." if f.cars else "."))
         if H:
-            out.append(f"{clean} of your {len(H)} laps were clean." if clean < len(H) else "Every lap you drove was clean, which is the hard part."
-                       if len(H) > 1 else "")
+            out.append(("" if clean else "That lap went off the track, and that's normal at the start.") if len(H) == 1 else
+                       "Every lap you drove was clean, which is the hard part." if clean == len(H) else
+                       f"{clean or 'None'} of your {len(H)} laps {'was' if clean == 1 else 'were'} clean.")
         worst = max(self.c.issue_counts.items(), key=lambda kv: sum(kv[1].values()), default=None)
         if worst and worst[1]:
             tip = plain_tip(max(worst[1].items(), key=lambda kv: kv[1])[0])
@@ -10647,9 +10715,43 @@ class Coach:
         except Exception as e:
             self.log(f"Couldn't move the old RaceRoom reference: {e}")
 
+    def _adopt_layout_legacy(self):
+        """Before 6.37 all layouts of a circuit shared one name in iRacing and AC EVO. A lap saved under that name moves
+        to this layout's when the distance it covers is this layout's length; otherwise it stays where it is."""
+        key = self.key
+        if not key or key[0] not in ("iRacing", "AC EVO") or not key[1].endswith(")") or " (" not in key[1] \
+                or not self.track_len:
+            return
+        was = (key[0], key[1].rsplit(" (", 1)[0], key[2])
+        try:
+            if os.path.exists(self._path()):
+                return
+            old = ref_file_path(self.store_dir, was)
+            with open(old, encoding="utf-8") as fh:
+                d = json.load(fh)
+            if d.get("key") != list(was) or ref_problem(d):
+                return
+            v, t = d["ref"]["speed"], d["ref"]["t"]
+            dist = sum((t[i] - t[i - 1]) * (v[i] + v[i - 1]) / 7.2 for i in range(1, BINS))
+            if not abs(dist / self.track_len - 1.0) <= 0.04:
+                return
+            d["key"] = list(key)
+            new = self._path()
+            write_file_atomic(new, json.dumps(d, separators=(",", ":")))
+            os.remove(old)
+            olds, news = old.replace(".json", ".sessions.json"), self._sessions_path()
+            if os.path.exists(olds) and not os.path.exists(news):
+                os.replace(olds, news)
+            self.log(f"Saved lap moved to its own layout: {key[1]}")
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            self.log(f"Couldn't move the saved lap to its layout: {e}")
+
     def load(self):
         try:
             self._adopt_raceroom_legacy()
+            self._adopt_layout_legacy()
             self._ref_keep, self._ref_locked = None, False
             try:
                 for attempt in range(4):
@@ -10774,6 +10876,8 @@ class Coach:
                 eb.setdefault(b_idx, []).append(item)
         self._exit_bins = eb
         self._state_rev += 1
+        if self.drill:                          # and the drill, on the corner the driver is working on
+            self._move_drill()
         if getattr(self, "goals", None):        # corners re-mapped (new reference): keep goals on the same corners
             old_ci = {id(g): g["ci"] for g in self.goals}
             self.goals = remap_goals(self.goals, self.corners)
@@ -10781,6 +10885,19 @@ class Coach:
             self._goals_said = {moved[ci] for ci in getattr(self, "_goals_said", ()) if ci in moved}
             for g in self.goals:
                 g.pop("_src", None)
+
+    def _move_drill(self):
+        """The corners were mapped again: the drill follows its corner, and is measured against the new lap's time there.
+        If the numbers changed what counts, the laps so far start again; if the corner is gone, the drill ends."""
+        d = self.drill
+        if 0 <= d["ci"] < len(self.corners) and int(self.corners[d["ci"]][1]) == d["apex"]:
+            return
+        near = min(((abs(int(c[1]) - d["apex"]), ci) for ci, c in enumerate(self.corners)), default=None)
+        seg = (self.best_corner.get(near[1]) or {}).get("seg") if near and near[0] <= GOAL_APEX_TOL else None
+        if not ok(seg):
+            self.drill = None
+            return
+        d.update(ci=near[1], apex=int(self.corners[near[1]][1]), ref_seg=seg, base=None, results=[], done=0)
 
     def _big_stops(self, n):
         """The n corners with the biggest speed drop on the reference: where most lap time usually is.
@@ -10878,7 +10995,7 @@ class Coach:
                          if (h.get("corners") or {}).get(ci) and not h.get("pit")), None)
             tip = (self.diagnose(last, best, cue=True) if last else None) or \
                 "One thing at a time: hit your marker and carry speed to the apex."
-            self.drill = {"ci": ci, "laps": laps, "done": 0, "ref_seg": ref, "tip": tip, "results": [],
+            self.drill = {"ci": ci, "apex": int(self.corners[ci][1]), "laps": laps, "done": 0, "ref_seg": ref, "tip": tip, "results": [],
                           "base": (sum(base) / len(base)) if base else None}
             self._set_focus([(ci, tip)])
             self._state_rev += 1
@@ -11397,7 +11514,7 @@ class Coach:
         tid = starter_track(f.game, f.track, f.track_len)
         if tid is None:
             return False
-        cls = car_class(f.game, f.car)
+        cls = car_class(f.game, f.car, f.f2)
         grip, bench = starter_grip(tid, f.game, f.car, cls)
         st = starter_reference(tid, cls, grip=grip)
         if not st or len(st["corners"]) < 3:
@@ -11522,7 +11639,8 @@ class Coach:
         key, tl = self.key, self.track_len
         if not key:
             return None
-        sig = (key, tl, id(benchmarks()), len(starter_tracks()))
+        f2 = bool(self.last_frame is not None and self.last_frame.f2)
+        sig = (key, tl, id(benchmarks()), len(starter_tracks()), f2)
         if getattr(self, "_target_sig", None) != sig:
             hit = None
             try:
@@ -11531,7 +11649,7 @@ class Coach:
                 if tid is None:
                     bt = benchmark_track(game, track, tl)
                     tid = bt[0] if bt else None
-                cls = car_class(game, car)
+                cls = car_class(game, car, f2)
                 b = benchmark_lap(game, car, cls, tid) if tid else None
                 hit = (b[0], b[1], cls) if b else None
             except Exception:
@@ -11577,7 +11695,7 @@ class Coach:
         """Your best lap with every corner replaced by your best-ever run through that corner."""
         if not self.ref or self.best_time is None:
             return None
-        if self.ref_source == "library":         # the corners on file are the library driver's: use this session's laps
+        if self.ref_source in ("library", "starter"):     # the corners on file aren't this driver's: use this session's laps
             clean = [h for h in self.history if not h.get("pit") and not h.get("invalid") and h.get("corners")]
             if len(clean) < 2:
                 return None
@@ -11727,7 +11845,8 @@ class Coach:
                 extra = f" Last session you did {fmt_time(past[-1]['best'])}." if past else ""
                 self._past_best, self.pedal_laps = None, []
                 mine = self.own_best()
-                here = (f"your best here is {fmt_time(mine)}" if self.ref_source != "library" else
+                here = (f"your best here is {fmt_time(mine)}" if self.ref_source != "library" and mine else
+                        f"no clean lap here yet, so I'm working from your {fmt_time(self.best_time)}" if self.ref_source != "library" else
                         f"you're on a {fmt_time(self.best_time)} reference lap {'you imported' if self.ref_imported else 'from the library'}"
                         + (f", and your own best here is {fmt_time(mine)}" if mine else ""))
                 self.goals = carry_goals(past, self.corners)
@@ -11735,12 +11854,12 @@ class Coach:
                 self.overlay.post(goal=goal_text(self))
                 self.say(self.rookie.greeting("back", name, f) if self.rookie.on else
                          f"Radio check, {name}. {f.track}, {here}.{extra} "
-                         f"{len(self.corners)} corners mapped, coaching is live.{self._goal_line()}", now, force=True)
+                         f"{len(self.corners)} corner{'s' if len(self.corners) != 1 else ''} mapped, coaching is live.{self._goal_line()}", now, force=True)
             elif not self._try_starter(f, now, name):
                 target = ""
                 bt = benchmark_track(f.game, f.track, f.track_len) if self.cfg.get("starter_laps", True) else None
                 if bt:
-                    cls = car_class(f.game, f.car)
+                    cls = car_class(f.game, f.car, f.f2)
                     target = self._target_line(benchmark_lap(f.game, f.car, cls, bt[0]), cls, f"at {bt[1]}")
                 self.say(self.rookie.greeting("new", name, f) if self.rookie.on else
                          f"Radio check, {name}.{target} Give me a clean lap and I'll map the corners.", now, force=True)
@@ -11822,6 +11941,8 @@ class Coach:
             restart = True
         self._prev_pct, self._prev_cur = f.pct, f.cur_time
         if restart:
+            if f.session == "race" and f.laps_done == 0 and f.game not in RALLY_GAMES:
+                self._rs = self._new_start_state()          # a new start: grid reminder and start review again
             self.lap = Lap()
             self._crossing_frames.clear()
             self.spoken_exit.clear()
@@ -12318,7 +12439,8 @@ class Coach:
                     items += [("Tyres", "Hot pressures", "27.0 to 27.4 psi on slicks"),
                               ("Brakes", "Brake ducts", "Balanced")]
 
-            grid_txt = f"starting P{f.position} of {f.cars}, " if (f and f.position and f.cars) else (f"starting P{f.position}, " if (f and f.position) else "")
+            grid = f.position if f and f.session not in ("practice", "qualifying") else 0      # there it's the timing screen's place
+            grid_txt = f"starting P{grid} of {f.cars}, " if grid and f.cars else f"starting P{grid}, " if grid else ""
             target_fuel = math.ceil((race_laps + 1.2) * fpl) if race_laps > 0 else None
             cap = f.fuel_cap if (f and f.fuel_cap and f.fuel_cap > 0) else 120.0
             stop_plan = "no-stop"
@@ -12483,7 +12605,7 @@ class Coach:
             else:
                 race_txt = "Race"
             sheet = {"title": f"{track} · {car}", "sim": sim_name, "race": race_txt, "conditions": cond_txt.capitalize(),
-                     "grid": f"Start P{f.position}" + (f" of {f.cars}" if f.cars else "") if (f and f.position) else "",
+                     "grid": f"Start P{grid}" + (f" of {f.cars}" if f.cars else "") if grid else "",
                      "items": items, "strategist": strat_line, "coach": coach_line, "source": "Built-in advisor",
                      "made": time.strftime("%d %b %H:%M"), "key": (self.key, self.session_id)}
             api_key = ai_key(self.cfg, ai_provider(self.cfg, "setup")) if ai_any_key(self.cfg) else ""
@@ -12848,7 +12970,7 @@ class Coach:
                         tip = self.diagnose(per[ci], self.best_corner[ci], cue=True)
                         if tip:
                             focus_inv.append((loss_c, ci, tip))
-            if focus_inv and not self.rookie.lessons_on():
+            if focus_inv and not self.drill and not self.rookie.lessons_on():
                 self._set_focus([(ci, tip) for _, ci, tip in sorted(focus_inv, reverse=True)[:2]])
             self._state_rev += 1
             if corner_pb:
@@ -12889,7 +13011,7 @@ class Coach:
             self._keep_filled()
             self._ref_changed()
             self.save()
-            self._set_focus(self.starter_focus())
+            self._set_focus([(self.drill["ci"], self.drill["tip"])] if self.drill else self.starter_focus())
             first = f" First up, {self.turn(self.focus[0][0])}: {self.focus[0][1]}" if self.focus else ""
             if was_starter:
                 msg = (f"{fmt_time(lap_time)}. That's your own reference now, {len(self.corners)} corners, so I'll coach "
@@ -13073,8 +13195,9 @@ class Coach:
         if aid_line:
             parts.append(aid_line)
         if f and f.game not in RALLY_GAMES and fuel_used > 0.2 and f.fuel / fuel_used < 2.5 and not crew_eng:
-            n_fl = max(1, int(f.fuel / fuel_used))
-            parts.append(f"Fuel for about {'one more lap' if n_fl == 1 else f'{n_fl} more laps'}.")
+            n_fl = int(f.fuel / fuel_used)
+            parts.append("Not enough fuel for another lap. Box now." if n_fl == 0 else
+                         f"Fuel for about {'one more lap' if n_fl == 1 else f'{n_fl} more laps'}.")
         self.say(" ".join(parts), now, force=True)
         self._set_focus(self.focus)
 
@@ -13388,6 +13511,11 @@ SPOT_PHRASES = ["Car left.", "Car right.", "Three wide, you're in the middle.", 
 
 def _say_laps(n):
     return "one lap" if n == 1 else f"{n} laps"
+
+
+def _a(name):
+    """The name with "a" or "an" in front."""
+    return f"{'an' if name[:1].upper() in 'AEIOU' else 'a'} {name}" if name else "a car"
 
 
 def _laps_left(x):
@@ -14041,6 +14169,8 @@ class Crew:
         self.temps = {"base": {}, "lap": {}, "said": {}, "hot_t": {}}
         self.tl = {"last": None, "t": -99.0, "pen": None, "stops": None}
         self.lap_times = []
+        self.green_laps, self._lap_flag = [], False       # laps in a row of this stint with no caution or yellow in them
+        self._last_mid, self._lap_hi, self._lap_step = None, 0.0, 0.0     # _lap_step: the lap clock's step between frames
         self.best_lap = None
         self.lap_pit = False
         self.lap_invalid = False
@@ -14243,6 +14373,12 @@ class Crew:
         if self.lap_times:
             d["last_lap"] = fmt_time(self.lap_times[-1]).replace(" ", ":")
         return d
+
+    @staticmethod
+    def _rivals(f):
+        """Who is ahead and who is behind (the name, else the driver's own place), so gaps to two different cars are
+        never compared."""
+        return tuple(((c or {}).get("name") or "").strip() or f.position for c in (f.car_ahead, f.car_behind))
 
     def _nearest_car_desc(self, f: Frame, which: str) -> str:
         """Format the nearest car ahead or behind with driver name, position, car driven, and distance in metres."""
@@ -14634,6 +14770,9 @@ class Crew:
         if (f.restart or (self.last_laps == f.laps_done and self._prev_pct is not None
                 and abs(f.pct - self._prev_pct) > 0.2 and f.cur_time < self._prev_cur - 2.0
                 and not (self._prev_pct > 0.88 and f.pct < 0.12))):
+            if f.session == "race" and f.laps_done == 0 and f.game not in RALLY_GAMES and not self.race_finished:
+                self._new_race(f)                   # the race was restarted on its first lap
+            self._lap_flag, self._lap_hi, self._last_mid = False, 0.0, None
             self.fuel_at_line = f.fuel if (f.fuel > 0 and f.pct < 0.08) else None
             self.energy_at_line = f.energy if (f.energy is not None and f.energy > 0 and f.pct < 0.08) else None
             self.lap_pit = f.in_pit and moving
@@ -14643,6 +14782,13 @@ class Crew:
             self.fuel_at_line = f.fuel
         if self.energy_at_line is None and f.energy is not None and f.energy > 0 and f.pct < 0.08:
             self.energy_at_line = f.energy
+        if f.flag in self.CAUTION_FLAGS or f.flag == "yellow":
+            self._lap_flag = True
+        if same_lap and self.last_laps is not None:
+            if f.cur_time > self._lap_hi:
+                self._lap_step, self._lap_hi = min(1.5, f.cur_time - self._lap_hi), f.cur_time
+            if f.cur_time > 5.0:
+                self._last_mid = f.last_time
         self._track_stops(f, now, moving)
         if f.energy is not None and self.energy_at_line is not None and f.energy > self.energy_at_line + 0.05:
             self.energy_at_line = None
@@ -14657,6 +14803,7 @@ class Crew:
                 self.lap_invalid = bool(f.off_track or f.lap_invalid)
                 self.report_due = None
             self.last_laps = f.laps_done
+            self._lap_flag, self._lap_hi, self._last_mid = False, 0.0, None
         elif self.last_laps is None:
             self.last_laps = f.laps_done
         if line:
@@ -14673,13 +14820,24 @@ class Crew:
                     self.energy_laps.append(ea - f.energy)
                 self.energy_at_line = f.energy
             self._temps_lap(f)
-            if f.last_time > 10 and not self.lap_pit:
+            # the sim's last-lap time can lag a moment behind its lap counter (see Coach.finish_lap): it still shows the
+            # lap before, so this lap's own clock is used
+            last, own = f.last_time, self._lap_hi
+            if own > 10 and self._last_mid is not None and abs(last - self._last_mid) < 1e-4 \
+                    and abs(last - own) > 0.05 + self._lap_step:
+                last = own
+            if last > 10 and not self.lap_pit:
                 if not self.lap_invalid:
-                    if self.best_lap is not None and f.last_time < self.best_lap - 0.05:
+                    if self.best_lap is not None and last < self.best_lap - 0.05:
                         self.chatter("engineer", "pb", self.facts(f), now, reaction=True)
-                    if self.best_lap is None or f.last_time < self.best_lap:
-                        self.best_lap = f.last_time
-                self.lap_times.append(f.last_time)
+                    if self.best_lap is None or last < self.best_lap:
+                        self.best_lap = last
+                self.lap_times.append(last)
+                self.green_laps = [] if self._lap_flag else self.green_laps + ([] if self.lap_invalid else [last])
+            elif self.lap_pit:
+                self.green_laps = []
+            self._lap_flag = False
+            self._lap_hi = f.cur_time
             self.lap_pit = f.in_pit and moving
             self.lap_invalid = bool(f.off_track or f.lap_invalid)
             self.report_due = now + 4.0
@@ -14776,7 +14934,7 @@ class Crew:
                 self.coach.collaborate_race_setup(f, now, speak=False, use_openai=False, session_start=True)
                 if mode != "off":
                     sh = self.coach.last_setup_sheet or {}
-                    fuel = next((f"{st.lower()} {ch}" for ar, st, ch in sh.get("items") or [] if ar == "Fuel" and st), None)
+                    fuel = next((f"{st.lower()} " + (ch if ch[:1].isdigit() else f"is {ch[:1].lower()}{ch[1:]}") for ar, st, ch in sh.get("items") or [] if ar == "Fuel" and st), None)
                     where = "on your screen" if self.cfg.get("sheet_autopop", True) else "on the overlay's setup button"
                     line = (f"Same plan as your earlier session here{f', {fuel}' if fuel else ''}. "
                             f"Setup sheet's {where}. Say full briefing for the rest.")
@@ -14945,7 +15103,7 @@ class Crew:
                 g = S["gaps"]
                 trend = ""
                 cur_line_gap = g[-1][0] if (g and g[-1][0] is not None) else f.gap_ahead
-                if cur_line_gap is not None and len(g) >= 2 and g[-2][0] is not None:
+                if cur_line_gap is not None and len(g) >= 2 and g[-2][0] is not None and g[-2][2] == self._rivals(f)[0]:
                     rate = g[-2][0] - cur_line_gap
                     trend = (f", you're taking {rate:.1f} a lap" if rate > 0.05 else
                              f", he's pulling {-rate:.1f} a lap" if rate < -0.05 else ", holding steady")
@@ -15059,18 +15217,21 @@ class Crew:
                         and "last" in self.strat["said"]):
                     left = 1.0              # timed race, clock run out: this is the last lap
                 for mark, text, urgent in () if (f.session == "race" and left is not None
-                                                 and laps_fuel >= left - 0.05) else ((1.15, "Box this lap or you'll run dry.", True),
-                                           (2.0, "Two laps of fuel left. Box soon.", False),
-                                           (3.0, "Fuel for three more laps.", False)):
+                                                 and laps_fuel >= left - 0.05) else (
+                        # these are said on the line: with less than two laps in the tank this lap's pit entry is the
+                        # last one the car can reach
+                        (2.05, "Box this lap or you'll run dry.", True), (3.05, "Two laps of fuel left. Box soon.", False),
+                        (4.05, "Fuel for three more laps.", False)):
                     if laps_fuel < mark and f"fuel{mark}{self.stint}" not in E["said"]:
-                        E["said"].update(f"fuel{m}{self.stint}" for m in (1.15, 2.0, 3.0) if m >= mark)
+                        E["said"].update(f"fuel{m}{self.stint}" for m in (2.05, 3.05, 4.05) if m >= mark)
                         self.say("engineer", text, now, urgent)
                         break
             elif fpl:
                 laps_fuel = f.fuel / fpl
                 plan = self.strat.get("plan")
                 covered = plan is not None and plan[0] == "stop" and f.laps_done + 1 >= plan[2]
-                if laps_fuel < 1.15 and laps_fuel < togo - 0.05 and not covered and f"dry{self.stint}" not in E["said"]:
+                if (laps_fuel < (1.15 if f.game in NO_REFUEL_GAMES else 2.0) and laps_fuel < togo - 0.05 and not covered
+                        and f"dry{self.stint}" not in E["said"]):
                     E["said"].add(f"dry{self.stint}")
                     self.say("engineer", "Fuel's critical. Lift and coast hard or we won't make the flag."
                              if f.game in NO_REFUEL_GAMES else "Box this lap or you'll run dry.", now, True)
@@ -15102,7 +15263,7 @@ class Crew:
         if togo is not None and laps_e >= togo - 0.05:
             return
         st = self.stint
-        if laps_f is not None and laps_e >= 3.0 and f"elimit{st}" not in E["said"]:
+        if laps_f is not None and laps_e >= 4.05 and f"elimit{st}" not in E["said"]:
             E["said"].add(f"elimit{st}")
             self.say("engineer", f"Energy's the limit this stint, not fuel. About {_laps_left(laps_e)} of energy.", now)
         if f.session == "race" and togo is not None and togo - laps_e < 0.6 and togo <= 8:
@@ -15110,11 +15271,11 @@ class Crew:
                 E["said"].add(f"eshort{st}")
                 self.say("engineer", "We're a touch short on energy to the flag. Lift and coast into the big stops.", now)
             return
-        for mark, text, urgent in ((1.15, "Box this lap or you'll run out of energy.", True),
-                                   (2.0, "Two laps of energy left. Box soon.", False),
-                                   (3.0, "Energy for three more laps.", False)):
+        for mark, text, urgent in ((2.05, "Box this lap or you'll run out of energy.", True),
+                                   (3.05, "Two laps of energy left. Box soon.", False),
+                                   (4.05, "Energy for three more laps.", False)):
             if laps_e < mark and f"energy{mark}{st}" not in E["said"]:
-                E["said"].update(f"energy{m}{st}" for m in (1.15, 2.0, 3.0) if m >= mark)
+                E["said"].update(f"energy{m}{st}" for m in (2.05, 3.05, 4.05) if m >= mark)
                 self.say("engineer", text, now, urgent)
                 break
 
@@ -15194,6 +15355,11 @@ class Crew:
             count = f" That's {n} now." if 1 < n < 50 else ""
             self.say("engineer", f"Track limits strike.{count} Keep it inside the white lines.", now)
 
+    def _no_more_stops(self, f):
+        """A rally stage, or a race so nearly over that a stop only loses places."""
+        togo = self.laps_to_go(f)
+        return f.game in RALLY_GAMES or (togo is not None and togo < 1.5)
+
     def _wear_check(self, f, now):
         E = self.eng
         wear = self._wear_pct(f)
@@ -15209,7 +15375,7 @@ class Crew:
                 if wear[worst] >= mark > E["wear_mark"]:
                     E["wear_mark"] = mark
                     self.say("engineer", (f"{WHEELS[worst].capitalize()} is nearly gone, {mark} percent worn."
-                                          + ("" if f.game in RALLY_GAMES else " Think about a stop."))
+                                          + ("" if self._no_more_stops(f) else " Think about a stop."))
                              if mark == 85 else f"{WHEELS[worst].capitalize()} is at {mark} percent wear.", now, urgent=mark == 85)
                     break
 
@@ -15230,7 +15396,7 @@ class Crew:
             base = E["dmg"]
             if lvl >= 0.5 and not E["heavy"]:
                 E["dmg"], E["heavy"], E["dmg_t"] = lvl, True, now
-                self.say("engineer", "Heavy damage. Nurse the car to the finish." if f.game in RALLY_GAMES
+                self.say("engineer", "Heavy damage. Nurse the car to the finish." if self._no_more_stops(f)
                          else "Heavy damage. Box and get it fixed.", now, urgent=True)
             elif (base < 0.05 <= lvl or lvl >= base + 0.15) and now - E["dmg_t"] > 20:
                 first = base < 0.05
@@ -15295,7 +15461,7 @@ class Crew:
                 self._check_pit_opportunity(f, now, f.laps_done + 1)
             return
         lap_no = f.laps_done + 1
-        S["gaps"].append((f.gap_ahead, f.gap_behind))
+        S["gaps"].append((f.gap_ahead, f.gap_behind, *self._rivals(f)))
         n_rep = self.every()
         if not n_rep or f.laps_done % n_rep:
             plan = self.fuel_plan(f)
@@ -15312,7 +15478,8 @@ class Crew:
             if lap and f.time_left < lap and "last" not in S["said"]:
                 S["said"].add("last")
                 self.say("strategist", "Clock's about to run out. This should be your last lap.", now, urgent=True)
-        if f.gap_behind is not None and len(S["gaps"]) >= 2 and S["gaps"][-2][1] is not None:
+        if f.gap_behind is not None and len(S["gaps"]) >= 2 and S["gaps"][-2][1] is not None \
+                and S["gaps"][-2][3] == S["gaps"][-1][3]:
             other_class = f.car_behind and class_gap(f.game, f.car, f.car_behind.get("car"))[0] == -1
             if f.gap_behind < 1.0 and S["gaps"][-2][1] - f.gap_behind > 0.15 and not other_class:
                 desc = self._nearest_car_desc(f, "behind")
@@ -15407,7 +15574,8 @@ class Crew:
         if togo is None or togo >= 2.0:
             wear = self._wear_pct(f)
             max_wear = max(wear) if wear else 0.0
-            pace_drop = (self.lap_times[-1] - self.best_lap) if (len(self.lap_times) >= 2 and self.best_lap) else 0.0
+            # two green laps in a row, so one behind a safety car or in traffic isn't taken for worn tyres
+            pace_drop = (min(self.green_laps[-2:]) - self.best_lap) if (len(self.green_laps) >= 2 and self.best_lap) else 0.0
             if max_wear >= 65 and f"pit_tyre_{self.stint}" not in S["said"]:
                 S["said"].add(f"pit_tyre_{self.stint}")
                 w_idx = max(range(4), key=lambda k: wear[k])
@@ -15696,9 +15864,9 @@ class Crew:
             plan = self.race_plan(f)
             if plan is not None and plan.stops:
                 if "pit_wet" in new_rain:
-                    self.say("strategist", "Make it our stop for wets and fuel. " + self._stop_now_fuel(f, plan), now)
+                    self.say("strategist", f"Make it our stop for wets{' and fuel' if plan.short > 0 else ''}. " + self._stop_now_fuel(f, plan), now)
                 elif "pit_dry" in new_rain:
-                    self.say("strategist", "Make it our stop for slicks and fuel. " + self._stop_now_fuel(f, plan), now)
+                    self.say("strategist", f"Make it our stop for slicks{' and fuel' if plan.short > 0 else ''}. " + self._stop_now_fuel(f, plan), now)
                 else:
                     lap = self.avg_lap()
                     if lap:
@@ -16552,7 +16720,7 @@ def write_report(coach, sessions, existing_path=None):
     times = [h["time"] for h in coach.history]
     clean_times = [h["time"] for h in coach.history if not h.get("pit") and not h.get("invalid")]
     ref_times = clean_times or [h["time"] for h in coach.history if not h.get("pit")] or times
-    best_t = (coach.own_best() if coach.ref_source == "library" else coach.best_time) or min(ref_times)
+    best_t = (coach.own_best() if coach.ref_source in ("library", "starter") else coach.best_time) or min(ref_times)
     tb = coach.theoretical_best()
     rows = corner_rows(coach)
     rows_sorted = sorted(rows, key=lambda r: -(r[1] or 0))
@@ -16803,6 +16971,7 @@ def parse_setup_sheet(raw):
 # --- AI providers (OpenAI, Google Gemini, DeepSeek) -----------------------------------------------------------
 # Gemini and DeepSeek both serve OpenAI-compatible chat endpoints, so the OpenAI client covers all three.
 # Anthropic (Claude) has its own Messages API, so it goes through the official anthropic SDK instead.
+CLAUDE_CREDITS_URL = "https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers"
 AI_PROVIDERS = OrderedDict((
     ("openai", {"name": "OpenAI", "label": "OpenAI (GPT)", "base_url": None, "env": "OPENAI_API_KEY",
                 "models": OPENAI_MODELS, "key_url": "https://platform.openai.com/api-keys",
@@ -20084,6 +20253,8 @@ class Conversation:
     _RE_CHATTY = re.compile(r"\b(talk more|more feedback|more coaching|be chatty)\b")
     _RE_NORMAL = re.compile(r"\b(talk less|less feedback|normal coaching|unmute|radio on|(?:radio|coach|coaching|feedback|talking|talk) back on|come back on)\b|^(?:please )?(?:turn (?:yourself )?)?back on(?: please)?$")
     _RE_LAST_LAP = re.compile(r"\b(last lap|lap time)\b")
+    # "lap time" in a question about something other than the lap just done
+    _RE_LAP_ASK = re.compile(r"(?=.*\blap time\b).*\b(should|good|improve|better|faster|quicker|target|ahead|behind|his|her|their|leader'?s?)\b")
     _RE_BEST_LAP = re.compile(r"\bbest (lap|time)\b")
     _RE_CAPTURE = re.compile(
         r"^((ok|okay|right|coach|please),? )*(can you |could you )?(please )?"
@@ -20165,6 +20336,9 @@ class Conversation:
     _RE_BRIEF_SKIP = re.compile(r"\b(?:skip|stop|cancel|cut|enough of)\s+(?:the\s+|that\s+|this\s+)?(?:setup\s+)?briefing\b")
     _RE_BRIEF_FULL = re.compile(r"\b(?:full|whole|complete)\s+(?:setup\s+)?briefing\b|\b(?:repeat|replay)\s+the\s+(?:setup\s+)?briefing\b")
     _RE_DRILL_STOP = re.compile(r"\b(?:stop|end|cancel|finish|quit)\s+(?:the\s+|this\s+|my\s+)?(?:drill|practice drill)\b")
+
+    _RE_POLITE_END = re.compile(r"[ ,]*(?:please|now|coach|mate)?[ .?!]*")
+    _RE_ASKS_ABOUT = re.compile(r"^(?:should|shall|how|why|what|when|which|is|are|am|do|does|did|was|were|who)\b")
 
     def _num(self, w):
         if w is None:
@@ -20362,7 +20536,9 @@ class Conversation:
         if self._RE_DRILL_STOP.search(t):
             return c.stop_drill()
         m_dr = self._RE_DRILL.search(t)
-        if m_dr and self._num(m_dr.group(1)):
+        if m_dr and m_dr.group(1) in ("to", "too", "for") and not (m_dr.group(2) or self._RE_POLITE_END.fullmatch(t[m_dr.end():])):
+            m_dr = None                          # "focus on turn to apex" isn't turn two
+        if m_dr and self._num(m_dr.group(1)) and not self._RE_NEGATED.search(t) and not self._RE_ASKS_ABOUT.search(t):
             return c.start_drill(self._num(m_dr.group(1)) - 1, self._num(m_dr.group(2)) or 5)
         if self._RE_RADIO.search(t):
             return f"Loud and clear, {self.cfg.get('driver_name') or 'driver'}."
@@ -20397,6 +20573,10 @@ class Conversation:
                     return f"Requested for your next pit stop: {said}. Nothing changes on the car until you stop."
                 if not changes:
                     return "Setup's already applied, nothing to change."
+                if pit is not None:
+                    why = pit["status"].replace(" psi", " P S I").replace(" kPa", "")
+                    return ("Nothing sent. In iRacing I can only ask the pit crew for fuel and tyre pressures; set the rest "
+                            "in the garage." + (f" {why}." if why else ""))
                 said = ", ".join(f"{lbl.split(' FL/')[0].lower()} {a}" for lbl, _b, a in changes[:3])
                 said = said.replace(" L", " litres").replace("%", " percent").replace(" Nm", " newton metres")
                 more = f", and {len(changes) - 3} more on the sheet" if len(changes) > 3 else ""
@@ -20439,7 +20619,9 @@ class Conversation:
                         f". {p['tip'].rstrip('.')}" if p.get("tip") else "")
                 lines.append(f"{c.turn(p['ci'])}: {how}.")
             return "Today's goal. " + " ".join(lines)
-        if self._RE_TARGET.search(t):
+        lap_ask = bool(self._RE_LAP_ASK.search(t)) and not self._RE_LAST_LAP_ONLY.search(t)
+        if (self._RE_TARGET.search(t) or (lap_ask and re.search(r"\b(should|good|target)\b", t))) \
+                and not re.search(r"\b(pressures?|temps?|temperatures?|tyres?|tires?|speed|fuel|ahead|behind)\b", t):
             tg = c.target()
             if not tg:
                 return "I don't have a target time for this car and track."
@@ -20471,7 +20653,7 @@ class Conversation:
             spread = f", laps within {tenths(stdev(clean))}" if len(clean) >= 3 else ""
             return f"Averaging {fmt_time(avg)} over the last {len(clean)} clean laps{spread}. Best of those {fmt_time(min(clean))}."
         ask_best = bool(self._RE_BEST_LAP.search(t)) and not self._RE_LAST_LAP_ONLY.search(t)
-        if self._RE_LAST_LAP.search(t) and hist and not ask_best:
+        if self._RE_LAST_LAP.search(t) and hist and not ask_best and not lap_ask:
             last = hist[-1]
             h, best = last["time"], self._clean_best()
             tag = "a pit lap" if last.get("pit") else "invalid, so it doesn't count" if last.get("invalid") else None
@@ -20557,6 +20739,9 @@ class Conversation:
             fpl = (sum(used) / len(used)) if used else (c.crew.fuel_per_lap() if c.crew else None)
             extra = self._energy_answer(c.last_frame)
             extra = f" {extra}" if extra else ""
+            if re.search(r"\b(per lap|a lap|each lap|every lap|using|burning)\b", t):
+                return (f"About {fpl:.1f} {fuel_unit(c.last_frame.game)} a lap. {amt} {u} left.{extra}" if fpl else
+                        f"I need a full lap to measure that. {amt} {u} in the tank.{extra}")
             if fpl:
                 return f"{amt} {u}, about {_laps_left(c.last_frame.fuel / fpl)}.{extra}"
             return f"{amt} {u} in the tank.{extra}"
@@ -22317,9 +22502,12 @@ def github_device_poll(client_id, start, cancelled=lambda: False, sleep=time.sle
     deadline = time.monotonic() + int(start.get("expires_in") or 900)
     while time.monotonic() < deadline and not cancelled():
         sleep(interval)
-        d = _gh_call("POST", f"{GITHUB_WEB}/login/oauth/access_token",
-                     form={"client_id": client_id, "device_code": start["device_code"],
-                           "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+        try:
+            d = _gh_call("POST", f"{GITHUB_WEB}/login/oauth/access_token",
+                         form={"client_id": client_id, "device_code": start["device_code"],
+                               "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+        except OSError:                          # a dropped connection while the driver types the code: ask again
+            continue
         if d.get("access_token"):
             return d["access_token"]
         err = d.get("error")
@@ -22642,8 +22830,9 @@ class FloatOverlay:
         a, (W, H) = self.app, self.size
         pos = a.cfg.get(self.KEY + "_pos")
         if pos:
-            x, y = a._ov_onscreen(*pos[:2])
-            area = a._ov_monitor(x, y)
+            x, y = a._ov_onscreen(*pos[:2], W, H)
+            left, top, right, bottom = a._ov_monitor(x, y)
+            area = (left, top - self.HANDLE - 4, right, bottom)       # the empty strip on top may hang over the edge
         else:
             area = (0, 0, a.root.winfo_screenwidth(), a.root.winfo_screenheight())
             x, y = int(area[2] * self.AT[0] - W / 2), int(area[3] * self.AT[1])
@@ -24007,6 +24196,10 @@ class App:
             self._combo_fit(self.model_combo)
             if hasattr(self, "key_lbl"):
                 self.key_lbl.configure(text="")
+                if pid == "anthropic":
+                    self.claude_plan.pack(fill="x", pady=(8, 0))
+                else:
+                    self.claude_plan.pack_forget()
         prov_combo.bind("<<ComboboxSelected>>", on_provider)
         self.vars["ai_fallback"] = tk.BooleanVar(value=bool(self.cfg.get("ai_fallback", True)))
         w_ = ttk.Checkbutton(cv, text="If the provider is down or busy, try my other keys",
@@ -24037,6 +24230,13 @@ class App:
         ttk.Button(kb, text="Test key", command=self.test_key).pack(side="left", padx=8)
         self.key_lbl = ttk.Label(kb, text="", style="Mut.TLabel", wraplength=300)
         self.key_lbl.pack(side="left")
+        # Anthropic doesn't let other apps sign in with a Claude plan, but these plans come with credits for API keys
+        pf = self.claude_plan = ttk.Frame(cv, style="Card.TFrame")
+        ttk.Label(pf, text="On a Claude Max, Ultra or Team plan? It includes monthly API credits. Claim them on claude.ai "
+                           "(Settings > Billing, or Organization settings > Billing on Team), then make a key in the "
+                           "organization you linked.", style="Mut.TLabel", wraplength=420, justify="left").pack(anchor="w")
+        ttk.Button(pf, text="How the credits work", style="Small.TButton",
+                   command=lambda: self._open(CLAUDE_CREDITS_URL)).pack(anchor="w", pady=(4, 0))
         on_provider()
 
         w = self._card(right, fill="x", pady=(0, 8))
@@ -25577,6 +25777,7 @@ class App:
             self.talk_pref = max(1, self.talk_pref)
             self.cfg["talk_level"] = self.talk_pref
             self.vars["talk_level"].set(self.talk_pref)
+        save_config_async(self.cfg)
 
     def bind_action(self, action):
         self.bind_lbls[action].configure(text="Press the wheel button now…")
@@ -25895,8 +26096,8 @@ class App:
     def _ov_place(self):
         """Put the overlay where the driver left it, moved in just enough that all of it is on that monitor (it can
         have grown since). The saved spot itself isn't changed."""
-        x, y = self._ov_onscreen(*(self.cfg.get("overlay_pos") or [40, 40])[:2])
         W, H = self.ov_size
+        x, y = self._ov_onscreen(*(self.cfg.get("overlay_pos") or [40, 40])[:2], W, H)
         x, y = self._ov_fit(x, y, W, H, self._ov_monitor(x, y))
         self.overlay_win.geometry(f"{W}x{H}+{x}+{y}")
 
@@ -25907,7 +26108,7 @@ class App:
             x = max(left, right - w)
         if y + h > bottom:
             y = max(top, bottom - h)
-        return x, y
+        return max(left, x), max(top, y)
 
     def _ov_monitor(self, x, y):
         """(left, top, right, bottom) of the monitor the overlay's top-left corner is on."""
@@ -25931,26 +26132,27 @@ class App:
                 pass
         return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
 
-    def _ov_onscreen(self, x, y):
-        """The saved spot, if it's still on a monitor (the overlay has no title bar to drag it back);
+    def _ov_onscreen(self, x, y, w=80, h=40):
+        """The saved spot, if any of the overlay is still on a monitor there (the overlay has no title bar to drag it back);
         otherwise the top-left corner of the main screen."""
         try:
             x, y = int(x), int(y)
         except (TypeError, ValueError):
             return 40, 40
+        spots = [(x + 40, y + 20), (x + w // 2, y + h // 2), (x + w - 20, y + 20), (x + 20, y + h - 10), (x + w - 20, y + h - 10)]
         if sys.platform == "win32" and ctypes is not None:
             try:
                 class _PT(ctypes.Structure):
                     _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
                 mfp = ctypes.windll.user32.MonitorFromPoint
                 mfp.restype = ctypes.c_void_p
-                if mfp(_PT(x + 40, y + 20), 0):
+                if any(mfp(_PT(*q), 0) for q in spots):
                     return x, y
                 return 40, 40
             except Exception:
                 pass
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        return (x, y) if (-20 <= x <= sw - 80 and -20 <= y <= sh - 40) else (40, 40)
+        return (x, y) if any(0 <= px < sw and 0 <= py < sh for px, py in spots) else (40, 40)
 
     def _ov_close(self):
         ov_after = getattr(self, "_ov_after", None)
@@ -25997,6 +26199,7 @@ class App:
         tip0 = self.tip_lbl.cget("text")
         self.ov_tip = cv.create_text(18, 84, text="" if tip0 == "—" else tip0, anchor="nw", fill=C["tip"],
                                      font=self._font(11), width=344)
+        self._ov_fit_tip("" if tip0 == "—" else tip0)
         self.ov_g, self.ov_lines, self._ov_hidden = {}, {}, set()
         self._ov_xs, self._ov_xs_key = [], None
         self.ov_steer = None
@@ -26140,6 +26343,23 @@ class App:
                         pts += (xs[j], y1 - smp[j][line] * span)
                 self._ov_line(item, pts)
 
+    def _ov_fit_tip(self, tip):
+        """The tip, cut at the last word that fits above what's drawn under it."""
+        cv, item, words = self.ov_cv, self.ov_tip, tip.split()
+        cv.itemconfigure(item, text=tip)
+
+        def tall():
+            box = cv.bbox(item)
+            return box is not None and box[3] - 84 > 64
+        if not tall():
+            return
+        lo, hi = 1, len(words)
+        while lo < hi:                              # the most words that fit
+            mid = (lo + hi + 1) // 2
+            cv.itemconfigure(item, text=" ".join(words[:mid]) + "…")
+            lo, hi = (lo, mid - 1) if tall() else (mid, hi)
+        cv.itemconfigure(item, text=" ".join(words[:lo]) + "…")
+
     def _ov_set_text(self, delta=None, color=None, tip=None):
         if self.overlay_win is None:
             return
@@ -26147,7 +26367,7 @@ class App:
             if delta is not None:
                 self.ov_cv.itemconfigure(self.ov_delta, text=delta, fill=color or C["fg"])
             if tip is not None:
-                self.ov_cv.itemconfigure(self.ov_tip, text=tip)
+                self._ov_fit_tip(tip)
         except Exception:
             pass
 
@@ -26326,6 +26546,10 @@ class App:
         if self.running:
             self.stop_coach()
         self._close_readers()
+        try:
+            save_config(self.cfg)
+        except Exception as e:
+            file_log(f"Couldn't save the settings: {type(e).__name__}: {e}")
         self.root.destroy()
 
     def _close_readers(self):
@@ -26426,6 +26650,8 @@ class App:
                 lbl = _LABEL_BY_PERSONALITY.get(merged["persona"])
                 if lbl:
                     self.vars["coach_personality"].set(lbl)
+            if any(k in merged for k in ("mute", "talk", "tones", "splits", "persona")):
+                save_config_async(self.cfg)         # changed by voice, wheel button or SimHub: it lasts past a restart
             if merged.get("ov_cmd") == "toggle":
                 self.toggle_overlays()
             elif merged.get("ov_cmd") in ("radar", "tyres"):
