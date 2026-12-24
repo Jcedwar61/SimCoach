@@ -12458,9 +12458,57 @@ def _tens_words(text):
                   lambda m_s: f"{tens[m_s.group(1).lower()] + ones.get((m_s.group(2) or '').lower(), 0)} ", text or "")
 
 
+_RE_NUM_W = r"\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|zero|no"
+_RE_SAID_NOUN = re.compile(r"(?i)\b(" + _RE_NUM_W + r")[- ]?(stops?|stopper|litres?|liters?|kilos?|kg|clicks?|psi|percent)\b")
+_RE_CHANGED_MIND = re.compile(
+    r"(?i)(?:[,;]?\s*\b(?:but|though|however|only|and)\b)?[,;]?\s*(?:\b(?:i've|i\s+have|we've|we\s+have)\s+(?:now\s+)?changed\s+(?:my|our)\s+minds?"
+    r"|\b(?:scratch|scrap|strike|forget|ignore)\s+that|\bon\s+second\s+thoughts?|\bcorrection|\bchange\s+of\s+plan|\bi\s+take\s+that\s+back"
+    r"|(?<=[,;])\s*(?:no|sorry|wait|actually|i\s+mean)(?=[,;]?\s+(?:no\b|wait\b|sorry\b|actually\b|make\s+(?:it|that)|call\s+it|let's\s+(?:say|do|go|make)|we're\b|we\s+are\b|we'll\b|it's\b)))"
+    r"[,;:.!]?\s+(?:(?:no|wait|sorry|actually)[,;]?\s+)*")
+
+
+def _said_again(text):
+    """A plan corrected as it is said keeps only the correction: "We planned two stops but I've changed my mind,
+    we're doing one" is one stop; "Two clicks of wing. Actually, make that three." is three clicks."""
+    def build(before, after):
+        m_b = None
+        for m_b in _RE_SAID_NOUN.finditer(before):
+            pass
+        if _RE_SAID_NOUN.search(after) or re.search(r"(?i)\b(?:non-?stop|wets?|slicks?|softs?|mediums?|hards?|inters?)\b", after):
+            return after[:1].upper() + after[1:]    # the correction says it all
+        m_a = re.search(r"(?i)\b(" + _RE_NUM_W + r")\b(?=\s*[.!]?\s*$|\s*,|\s+(?:instead|now|today|this\s+time)\b)", after)
+        if not (m_b and m_a):
+            return None
+        n, noun = m_a.group(1), m_b.group(2).lower()
+        if noun.startswith("stop"):
+            return ("No stops" if n.lower() in ("no", "zero", "0") else f"{n.capitalize()} stop{'' if n.lower() in ('one', '1') else 's'}") + "."
+        return before[:m_b.start(1)].rstrip() + f" {n}" + before[m_b.end(1):].rstrip(" .,;") + "."
+
+    sents = re.split(r"(?<=[.!?])\s+", text)
+    for n, sent in enumerate(sents):
+        m = _RE_CHANGED_MIND.search(sent)
+        if m and m.start() > 0 and sent[m.end():].strip(" .!"):
+            new = build(sent[:m.start()], sent[m.end():])
+            if new:
+                sents[n] = new
+        elif n and sents[n - 1]:
+            m_c = re.match(r"(?i)\s*(?:(?:actually|no|sorry|wait|correction|scratch\s+that|scrap\s+that|on\s+second\s+thoughts?|change\s+of\s+plan|i've\s+changed\s+my\s+mind)[,.:;!]?\s+)+"
+                           r"(?=(?:no[,;]?\s+)?(?:make\s+(?:it|that)|call\s+it|let's\s+(?:say|do|go\s+with|make\s+(?:it|that))|we're\s+doing|we'll\s+do|go\s+(?:with|to))\s+(?:" + _RE_NUM_W + r")\b)", sent)
+            if m_c:
+                new = build(sents[n - 1], sent[m_c.end():])
+                if new and new.rstrip(".").lower() != sent[m_c.end():].rstrip(" .!").lower():
+                    sents[n - 1], sents[n] = "", new
+    return " ".join(x for x in sents if x)
+
+
 def _radio_steps(text):
     """A radio call split into the steps it asks for (when GPT gave no written list)."""
     steps = []
+    text = _said_again(text or "")
+    text = re.sub(r"(?i)(\b(?:tc|abs|traction\s+control|wing)\s+(?:(?:to|at|on)\s+)?(?:level\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)),?\s+and\s+"
+                  r"(?=(?:the\s+)?(?:tc|abs|traction\s+control|(?:rear\s+)?wing)\s+(?:(?:to|at|on)\s+)?(?:level\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b(?!\s+clicks?))", r"\1. ", text)
+    # "TC at 6 is too high, lower it one click": the click, not the 6
+    text = re.sub(r"(?i)\b(tc|abs|traction\s+control|(?:rear\s+)?wing)\s+(?:at|on)\s+\d+\s+(?:is|was|feels|felt|seems)\s+[^,.;]*[,;]\s+(lower|raise|drop|reduce|increase|bump|bring|take|turn|wind|put)\s+it\b", r"\2 the \1", text)
     text = re.sub(r"(?i)\banti[ -]roll\b", "anti-roll", text or "")
     text = re.sub(r"(?i)(?<!anti-)\broll\s+bar|\bsway\s+bar", "anti-roll bar", text)
     text = re.sub(r"(?i)(^|(?<=[.!?]\s))(?:because|since|given\s+that)\s+[^,.!?]{5,70},\s+", r"\1", text)      # the reason first, then the call
@@ -12562,7 +12610,7 @@ def _radio_steps(text):
     spans = []
     for sent in re.split(r"(?<=[.!?])\s+", text or ""):
         n_0 = len(steps)
-        toks = re.split(r"(?i)(,\s+(?:and\s+)?|\s+with\s+(?=hot\s+pressures\b)|\s+and\s+(?=(?:the\s+)?(?:fronts?|rears?|tc|abs|traction\s+control|brake\s+bias|not\s+(?:stop|pit))\b|(?:minus|plus)\s+(?:\d|one|two|three)\b|(?:\d|one|two|three|a)\s+clicks?\s+of\s|(?:\d|one|two|three|a)\s+(?:click\s+)?(?:more|less)\s+on\b|(?:\d|one|two|three|a)\s+more\s+clicks?\s+of\s|(?:up|down)\s+(?:\d|one|two|three|a)\s+(?:click\s+)?on\s"
+        toks = re.split(r"(?i)(,\s+(?:and\s+)?|\s+with\s+(?=hot\s+pressures\b)|\s+and\s+(?=(?:the\s+)?(?:fronts?|rears?|tc|abs|traction\s+control|brake\s+bias|not\s+(?:stop|pit))\b|(?:minus|plus)\s+(?:\d|one|two|three)\b|(?:\d|one|two|three|a)\s+clicks?\s+of\s|(?:\d|one|two|three|a)\s+(?:click\s+)?(?:more|less)\s+on\b|(?:\d|one|two|three|a)\s+more\s+clicks?\s+of\s|(?:up|down)\s+(?:\d|one|two|three|a)\s+(?:click\s+)?on\s|(?:the\s+)?(?:tc|abs|traction\s+control|(?:rear\s+)?wing)\s+(?:to|at|on)\s+(?:level\s+)?\d"
                         r"|(?:the\s+)?(?:rake|rear\s+wing|wing|ride\s+height|diff\s+preload|preload|brake\s+ducts|ducts|dampers|(?:front|rear)\s+(?:bar|arb|dampers)|pressures?)\s+(?:up|down|by)\s"
                         r"|(?:\d+|one|two|three|four|half|a)\s+clicks?\s+\w+\s+on\s+the\b|aim\b|aiming\b|look\s+for\b|expect\b|you\s+want\b)"
                         r"|\s+and\s+(?=(?:set|shift|move|run|drop|bump|soften|stiffen|raise|lower|"
@@ -13191,6 +13239,27 @@ class SetupApplier:
     # "Keep at 6 clicks", "Hold at 3": where it already is, not a change of that many
     _RE_STAY = re.compile(r"^\s*(?:please\s+)?(?:keep|hold|stay|stays|leave|maintain|remain|remains)\s+(?:it\s+|them\s+|this\s+)?(?:at|on)\s+\d")
 
+    @staticmethod
+    def _level_said(c_low, noun, named):
+        """The level a row or call sets a control to ("TC to 4", "ABS on 3", "Rear wing | 6"); None if it gives a
+        number of clicks, a direction only, or nothing."""
+        c = c_low
+        for n_w, w_str in enumerate(("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")):
+            c = re.sub(rf"(?<![\w-]){w_str}(?![\w-])", str(n_w), c)
+        c = re.sub(r"\([^)]*\)", " ", c)
+        if re.search(r"click|step|notch|hole|\bturns?\b|\bmore\b|\bless\b|\bextra\b|\banother\b|\bcurrent\b|[+-]\s*\d", c):
+            return None
+        if re.search(r"\b(?:lower|raise|drop|reduce|increase|add|remove|up|down|soften|stiffen|bump|trim|nudge|by)\b", c) \
+                and not re.search(r"\b(?:to|at|on)\s+(?:level\s+|position\s+|setting\s+|number\s+|map\s+)?\d", c):
+            return None                             # "Lower the wing one": an amount, not a level
+        unit = r"(?!\s*(?:%|percent|psi|mm|deg|litres?|liters?|l\b|laps?|kph|mph|c\b|\.\d|/|:|-\d))"
+        m = re.search(rf"\b(?:{noun})\s+(?:(?:up|down|back|straight)\s+)?(?:to|at|on|is|=)\s*(?:level\s+|position\s+|setting\s+|number\s+|map\s+)?(\d{{1,2}})\b{unit}(?!\s+(?:is|was|feels|felt|seems)\b)", c) \
+            or re.search(rf"\b(?:{noun})\s*:?\s+(?:level\s+|position\s+|setting\s+|map\s+)?(\d{{1,2}})\s*(?:$|[,.;]|\band\b|\bfor\b|\bto\s+(?:start|begin))", c)
+        if not m and named:
+            m = re.fullmatch(r"\s*(?:set\s+)?(?:it\s+)?(?:to\s+|at\s+|=\s*)?(?:level\s+|position\s+|setting\s+|map\s+)?(\d{1,2})\s*[.!]?\s*", c) \
+                or re.search(rf"(?:^|\b(?:set|raise|lower|up|down|back|go|run|put)\s+(?:it\s+)?)(?:to|at)\s+(?:level\s+|position\s+|setting\s+|map\s+)?(\d{{1,2}})\b{unit}", c)
+        return int(m.group(1)) if m else None
+
     @classmethod
     def _no_change(cls, c_low):
         """ "No change", "Baseline", "Leave it": the row asks for nothing."""
@@ -13697,7 +13766,86 @@ class SetupApplier:
             if not re.search(r"(?i)\d\s*(?:l\b|litres?|liters?|kilos?|kg)|\b(?:litres?|liters?|kilos?)\b", change or "") \
                     or re.search(r"(?i)\bback\b|\bget\s+home\b|\bover\b|\bdown\s+to\b|\bat\s+the\s+(?:line|flag|end)\b|\bleft\b|\bin\s+hand\b|\bspare\b|\bmargin\b|\bin\s+reserve\b", change or ""):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}       # what's left at the flag, or no fuel amount at all
+        if res.get("op") == "set" and res.get("key") in ("tc", "abs", "tc_abs", "rear_wing") \
+                and re.search(r"(?i)\bcurrent\b|\bbaseline\s*[+-]|^\s*\d+\s+to\s+(?!start\b|begin\b)[a-z]", change or ""):
+            return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}       # "Current - 1", "1 to cut wheelspin": not plainly a level
         return res
+
+    _KEY_GROUP = {"press_all": "press", "press_front": "press", "press_rear": "press", "arb_front": "arb", "arb_rear": "arb", "arb_both": "arb",
+                  "dampers_front": "dampers", "dampers_rear": "dampers", "dampers_both": "dampers", "tc": "aids", "abs": "aids", "tc_abs": "aids"}
+    _ENDS = {"press_front": "press_rear", "press_rear": "press_front", "arb_front": "arb_rear", "arb_rear": "arb_front",
+             "dampers_front": "dampers_rear", "dampers_rear": "dampers_front", "tc": "abs", "abs": "tc"}
+
+    @classmethod
+    def parse_items(cls, area: str, setting: str, change: str) -> list:
+        """Every change a sheet row asks for: parse_item's reading first, then anything else the row states next to it
+        ("Fronts +0.3 psi, rears -0.2 psi"; "Non-stop on hards"). A spoken step is already one thing."""
+        first = cls.parse_item(area, setting, change)
+        if (setting or "").strip() and first["key"] == "tc_abs":
+            # "TC 4, ABS 3", "TC +1 and ABS -1": each its own amount
+            halves = [x.strip() for x in re.split(r"\s*[,;/&]\s*|\s+and\s+", change) if x.strip()]
+            each = [cls.parse_item("From the radio", "", x) for x in halves]
+            if len(halves) == 2 and {r["key"] for r in each} == {"tc", "abs"} and all(re.search(r"\d", x) for x in halves):
+                return each
+        if (setting or "").strip() and first["key"] == "custom" and re.search(r"\bstint", f"{area} {setting}".lower()):
+            m_st = re.match(r"(?i)\s*(softs?|mediums?|hards?|wets?|inters?|slicks?)\s+(?:for\s+)?\d+\s*laps?\s*(?:[,;/]|then\b|->|\u2192)", change or "")
+            if m_st:                                # "Medium 20 laps, Hard 25 laps": the first stint's tyre
+                r_t = cls.parse_item("Tyres", "Compound", m_st.group(1))
+                if r_t["key"] == "tyre_compound":
+                    return [r_t]
+        if not (setting or "").strip() or not re.search(r"[,;/&+]|\band\b|\bthen\b|\bon\b|\bwith\b|:|\s-\s", change or ""):
+            return [first]
+        out = [first]
+
+        def fits(r):
+            if r["key"] in ("custom", "fuel_per_lap") or (r["op"] == "delta" and not r["val"]):
+                return False
+            for q in out:
+                if q["key"] == r["key"]:
+                    return False
+                same = cls._KEY_GROUP.get(q["key"], q["key"]) == cls._KEY_GROUP.get(r["key"], r["key"])
+                if same and cls._ENDS.get(q["key"]) != r["key"]:
+                    return False                    # "all four" next to "fronts": one of them is the row's reading already
+            return True
+        halves = [x.strip() for x in re.split(r"\s*[,;/&]\s*|\s+and\s+|\s+then\s+", change) if x.strip()]
+        why = r"(?i)\b(?:because|since|so|as|means?|makes?|will|would|can|could|is|are|was|were|already|stays?|instead|rather|with|after|alongside|now|if|when|worth|kills?|helps?|lets?|unless|until)\b|\bto\s+(?!\d)[a-z]+"
+        # the row's own halves, read under its heading ("Pressures | Front 26.8 psi / Rear 26.2 psi")
+        if first["key"] != "custom" and len(halves) > 1 and cls._ENDS.get(first["key"]) \
+                and re.search(r"(?i)\bfront|\bfl\b|\bfr\b|\btc\b|traction", change) and re.search(r"(?i)\brear|\brl\b|\brr\b|\babs\b", change):
+            for half in halves:
+                r = cls.parse_item(area, setting, half)
+                if r["key"] == cls._ENDS[first["key"]] and re.search(r"\d", half) and fits(r):
+                    out.append(r)
+        # another part named with its own amount ("Wing +1, TC +1")
+        part = r"(?i)^\s*(?:the\s+)?(?:rear\s+wing|wing|tc|abs|traction\s+control|(?:front|rear)\s+(?:arb|anti-roll\s+bar|bar|dampers?|pressures?)|brake\s+bias|bias|diff(?:\s+preload)?|preload|fuel)\b"
+        if first["key"] != "custom" and len(halves) > 1 and all(re.search(part, x) for x in halves):
+            for half in halves[1:]:
+                if re.search(r"[+-]\s*\d|\d\s*(?:clicks?|psi|%|percent|litres?|l\b)|\bto\s+\d", half) and not re.search(why, half):
+                    r = cls.parse_item("From the radio", "", half)
+                    if fits(r):
+                        out.append(r)
+        # and the plan said next to it in plain words: stops, start fuel, start tyre ("1-stop, Medium to Hard")
+        plan_row = bool(re.search(r"\b(?:strategy|plan|stint)\b", f"{area} {setting}".lower()))
+        said = []
+        if plan_row or first["key"] in ("pit_stops", "fuel_load", "fuel_per_lap", "tyre_compound"):
+            try:
+                said = [(step, cls.parse_item("From the radio", "", step)) for step in _radio_steps(change)]
+            except Exception:
+                said = []
+        for step, r in said:
+            if r["key"] not in ("pit_stops", "fuel_load", "tyre_compound") \
+                    or re.search(why, re.sub(r"(?i)\bto\s+(?:the\s+)?(?:softs?|mediums?|hards?|wets?|slicks?|inters?)\b", "", step)):
+                continue
+            if r["key"] == "fuel_load" and (re.search(r"(?i)\bfor\s+the\s+(?:whole\s+)?race\b|\btotal\b|\bat\s+the\s+stop\b", step)
+                                            or not re.search(r"(?i)\d\s*(?:l\b|litres?|liters?|kilos?|kg)", step)):
+                continue                            # the whole race's fuel, not what to start on
+            if first["key"] == "custom" and not (r["key"] == "tyre_compound" and re.search(r"\b(?:strategy|plan|stint|tyres?|tires?|compound)\b", (setting or "").lower())):
+                continue                            # a row that reads as a note stays one, but for the tyre it starts on
+            if fits(r):
+                out.append(r)
+        if len(out) > 1 and out[0]["key"] == "custom":
+            out = out[1:]
+        return out
 
     @classmethod
     def _parse_item_raw(cls, area: str, setting: str, change: str) -> dict:
@@ -14262,6 +14410,9 @@ class SetupApplier:
         if (a_low == "aero" and "ride height" not in text and not re.search(r"\brake\b", text)) \
                 or re.search(r"\bwings?\b", text) or "downforce" in text:
             m = cls._RE_CLICKS.search(c_low) or re.search(bare, cls._lead(c_low))
+            lvl = None if cls._no_change(c_low) else cls._level_said(cls._lead(c_low), r"(?:rear\s+)?wings?|downforce", bool(re.search(r"\bwing\b", s_low)))
+            if lvl is not None and not m:
+                return {"key": "rear_wing", "op": "set", "val": lvl, "badge": f"Wing {lvl} ✓"}
             if cls._no_change(c_low):
                 d = 0
             elif m:
@@ -14386,12 +14537,18 @@ class SetupApplier:
         if a_low == "electronics" and not names_aid \
                 and re.search(r"\b(?:map|engine|mix|turbo|boost|ers|mgu|brake|pit limiter|lights?|wipers?)\b", f"{s_low} {c_low}"):
             return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # not TC or ABS
-        if (a_low == "electronics" or names_aid) and re.search(r"\b(?:set|level|position|setting)\b", c_low.split("(")[0]) \
-                and not re.search(r"click|(?<![\d.])[+-]\s*\d", cls._lead(c_low)) and not cls._dir(c_low):
-            return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "set TC to 5": not a step count
-        if (a_low == "electronics" or names_aid) and "click" not in c_low \
-                and re.search(r"\bto\s+(?:level\s+|position\s+|setting\s+)?\d", c_low.split("(")[0]):
-            return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "raise to 4": a level to set
+        if (a_low == "electronics" or names_aid) and (
+                (re.search(r"\b(?:set|level|position|setting)\b", c_low.split("(")[0])
+                 and not re.search(r"click|(?<![\d.])[+-]\s*\d", cls._lead(c_low)) and not cls._dir(c_low))
+                or ("click" not in c_low and re.search(r"\bto\s+(?:level\s+|position\s+|setting\s+)?\d", c_low.split("(")[0]))):
+            # "set TC to 5", "raise to 4": a level to set, not a step count
+            has_tc = bool(re.search(r"\btc\b", f"{s_low} {c_low}")) or "traction" in f"{s_low} {c_low}" or "both" in c_low
+            has_abs = bool(re.search(r"\babs\b", f"{s_low} {c_low}")) or "both" in c_low
+            lvl = cls._level_said(c_low.split("(")[0], r"tc|abs|traction\s+control|both|aids", bool(re.search(r"\b(?:tc|abs)\b|traction", s_low)))
+            if lvl is None or not (has_tc or has_abs) or re.search(r"\b(?:map|engine|mix|turbo|boost|ers|brake|bias)\b", f"{s_low} {c_low}"):
+                return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}
+            k = "tc_abs" if (has_tc and has_abs) else ("abs" if has_abs else "tc")
+            return {"key": k, "op": "set", "val": lvl, "badge": f"{k.upper().replace('_', '/')} {lvl} ✓"}
         if a_low != "electronics" and not re.search(r"\b(?:tc|abs)\b|traction\s+control", text) \
                 and not re.search(r"\d|click|step|notch|\b(?:one|two|three|four|couple)\b", c_low) \
                 and not ("traction" in s_low and cls._dir(c_low)      # "Traction | More", not a driving tip filed under it
@@ -14404,7 +14561,13 @@ class SetupApplier:
             m = cls._RE_CLICKS.search(lead) or re.search(r"(?<![\d.])([+-]?\d+)", lead)
             if m and m.group(1)[0] not in "+-" and not re.search(r"click|step|notch", lead) \
                     and (not cls._dir(c_low) or re.search(r"\bto\s+(?:level\s+|position\s+|setting\s+)?\d", c_low)):
-                return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # "TC: 4" is a level, not steps
+                has_tc = bool(re.search(r"\btc\b", f"{s_low} {c_route}")) or "traction" in f"{s_low} {c_route}" or "both" in c_low
+                has_abs = bool(re.search(r"\babs\b", f"{s_low} {c_route}")) or "both" in c_low
+                lvl = cls._level_said(lead, r"tc|abs|traction\s+control|both|aids", has_tc != has_abs and bool(re.search(r"\b(?:tc|abs)\b|traction", s_low)))
+                if lvl is None or not (has_tc or has_abs):
+                    return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # a number, but not plainly a level
+                k = "tc_abs" if (has_tc and has_abs) else ("abs" if has_abs else "tc")
+                return {"key": k, "op": "set", "val": lvl, "badge": f"{k.upper().replace('_', '/')} {lvl} ✓"}       # "TC: 4" is a level, not steps
             n = int(m.group(1)) if m else 1
             if m and m.group(1)[0] in "+-":
                 d = n
@@ -14468,50 +14631,56 @@ class SetupApplier:
         applied = set(sheet.get("applied") or ())
         badges = {}
         for idx, (area, setting, change) in enumerate(sheet.get("items") or []):
-            act = cls.parse_item(area, setting, change)
-            badges[idx] = act["badge"]
+            acts = cls.parse_items(area, setting, change)
+            badges[idx] = " · ".join(dict.fromkeys(a["badge"] for a in acts))
             if idx not in applied:
                 continue
-            k, op, v = act["key"], act["op"], act["val"]
-            if k == "fuel_load":
-                st["fuel_load"] = round(max(1.0, (st["fuel_load"] + v) if op == "delta" else float(v)), 1)
-            elif k == "fuel_per_lap":
-                st["fuel_per_lap"] = round(float(v), 2)
-            elif k == "pit_stops":
-                st["pit_stops"] = max(0, int(v))
-            elif k == "tyre_compound":
-                st["tyre_compound"] = str(v)
-            elif k in ("press_all", "press_front", "press_rear"):
-                indices = (0, 1, 2, 3) if k == "press_all" else ((0, 1) if k == "press_front" else (2, 3))
-                for i_w in indices:
-                    st["press_psi"][i_w] = round((st["press_psi"][i_w] + v) if op == "delta" else float(v), 1)
-            elif k == "brake_bias_pct":
-                st["brake_bias_pct"] = round(max(40.0, min(75.0, (st["brake_bias_pct"] + v) if op == "delta" else float(v))), 1)
-            elif k == "brake_ducts":
-                st["brake_ducts"] = [max(0, min(6, x + int(v))) for x in st["brake_ducts"]]
-            elif k == "rear_wing":
-                st["rear_wing"] = max(0, st["rear_wing"] + int(v))
-            elif k == "rake_mm":
-                st["ride_height_mm"][2] = round(st["ride_height_mm"][2] + float(v), 1)
-                st["ride_height_mm"][3] = round(st["ride_height_mm"][3] + float(v), 1)
-            elif k in ("arb_front", "arb_rear", "arb_both"):
-                if k in ("arb_front", "arb_both"):
-                    st["arb_front"] = max(0, st["arb_front"] + int(v))
-                if k in ("arb_rear", "arb_both"):
-                    st["arb_rear"] = max(0, st["arb_rear"] + int(v))
-            elif k in ("dampers_front", "dampers_rear", "dampers_both"):
-                if k in ("dampers_front", "dampers_both"):
-                    st["dampers_front"] = max(0, st["dampers_front"] + int(v))
-                if k in ("dampers_rear", "dampers_both"):
-                    st["dampers_rear"] = max(0, st["dampers_rear"] + int(v))
-            elif k == "diff_preload":
-                st["diff_preload"] = max(0, st["diff_preload"] + int(v) * 10)
-            elif k in ("tc", "abs", "tc_abs"):
-                if k in ("tc", "tc_abs"):
-                    st["tc"] = max(0, st["tc"] + int(v))
-                if k in ("abs", "tc_abs"):
-                    st["abs"] = max(0, st["abs"] + int(v))
+            for act in acts:
+                cls._apply_act(st, act)
         return st, badges
+
+    @staticmethod
+    def _apply_act(st: dict, act: dict):
+        """One parsed change onto the setup state."""
+        k, op, v = act["key"], act["op"], act["val"]
+        if k == "fuel_load":
+            st["fuel_load"] = round(max(1.0, (st["fuel_load"] + v) if op == "delta" else float(v)), 1)
+        elif k == "fuel_per_lap":
+            st["fuel_per_lap"] = round(float(v), 2)
+        elif k == "pit_stops":
+            st["pit_stops"] = max(0, int(v))
+        elif k == "tyre_compound":
+            st["tyre_compound"] = str(v)
+        elif k in ("press_all", "press_front", "press_rear"):
+            indices = (0, 1, 2, 3) if k == "press_all" else ((0, 1) if k == "press_front" else (2, 3))
+            for i_w in indices:
+                st["press_psi"][i_w] = round((st["press_psi"][i_w] + v) if op == "delta" else float(v), 1)
+        elif k == "brake_bias_pct":
+            st["brake_bias_pct"] = round(max(40.0, min(75.0, (st["brake_bias_pct"] + v) if op == "delta" else float(v))), 1)
+        elif k == "brake_ducts":
+            st["brake_ducts"] = [max(0, min(6, x + int(v))) for x in st["brake_ducts"]]
+        elif k == "rear_wing":
+            st["rear_wing"] = max(0, int(v) if op == "set" else st["rear_wing"] + int(v))
+        elif k == "rake_mm":
+            st["ride_height_mm"][2] = round(st["ride_height_mm"][2] + float(v), 1)
+            st["ride_height_mm"][3] = round(st["ride_height_mm"][3] + float(v), 1)
+        elif k in ("arb_front", "arb_rear", "arb_both"):
+            if k in ("arb_front", "arb_both"):
+                st["arb_front"] = max(0, st["arb_front"] + int(v))
+            if k in ("arb_rear", "arb_both"):
+                st["arb_rear"] = max(0, st["arb_rear"] + int(v))
+        elif k in ("dampers_front", "dampers_rear", "dampers_both"):
+            if k in ("dampers_front", "dampers_both"):
+                st["dampers_front"] = max(0, st["dampers_front"] + int(v))
+            if k in ("dampers_rear", "dampers_both"):
+                st["dampers_rear"] = max(0, st["dampers_rear"] + int(v))
+        elif k == "diff_preload":
+            st["diff_preload"] = max(0, st["diff_preload"] + int(v) * 10)
+        elif k in ("tc", "abs", "tc_abs"):
+            if k in ("tc", "tc_abs"):
+                st["tc"] = max(0, int(v) if op == "set" else st["tc"] + int(v))
+            if k in ("abs", "tc_abs"):
+                st["abs"] = max(0, int(v) if op == "set" else st["abs"] + int(v))
 
     @staticmethod
     def _format_ac_ini(st: dict) -> str:
@@ -14610,6 +14779,11 @@ class SetupApplier:
             targets.append((os.path.join(setups_dir, f"{safe_sim}_{safe_trk}_{safe_car}_SimCoach_Race.json"), content))
         return targets
 
+    @classmethod
+    def _row_commands(cls, item) -> list:
+        """The live commands for everything a sheet row asks for."""
+        return [c for act in cls.parse_items(*item) for c in cls.live_commands(act)]
+
     @staticmethod
     def live_commands(act: dict) -> list:
         """The changes a setup-sheet item makes to the car in Assetto Corsa: [(kind, op, value)] for CSPSetupLink.
@@ -14625,6 +14799,8 @@ class SetupApplier:
             return [(w, o, float(v)) for w in wheels]
         if k == "brake_bias_pct":
             return [(6, o, float(v))]
+        if k == "rear_wing" and op == "set":
+            return [(7, 2, float(int(v)))]            # "Rear wing 6": that position
         if k == "rear_wing" and int(v):
             return [(7, 0, int(v))]
         if k == "rake_mm" and float(v):
@@ -14636,6 +14812,8 @@ class SetupApplier:
                                                "dampers_both": (10, 11, 12, 13)}[k]]
         if k == "diff_preload" and int(v):
             return [(14, 0, int(v))]
+        if k in ("tc", "abs", "tc_abs") and op == "set":
+            return [(x, 2, float(int(v))) for x in {"tc": (15,), "abs": (16,), "tc_abs": (15, 16)}[k]]     # "TC to 4": that level
         if k in ("tc", "abs", "tc_abs") and int(v):
             return [(x, 0, int(v)) for x in {"tc": (15,), "abs": (16,), "tc_abs": (15, 16)}[k]]
         return []
@@ -14665,7 +14843,7 @@ class SetupApplier:
             rev_own.append((k, [i for i in gone if touched(i, k)]))
             for i in live:                           # ...then the items still ticked put theirs back, in order
                 if i in want and any(key(e[0]) == k for e in live[i]):
-                    for c in cls.live_commands(cls.parse_item(*items[i])):
+                    for c in cls._row_commands(items[i]):
                         if key(c[0]) == k:
                             again.append(c)
                             again_own.append(("again", i))
@@ -14689,10 +14867,10 @@ class SetupApplier:
         owners = [o for c, o in zip(again, again_own) if key(c[0]) in back_ok]
         for idx in sorted(i for i in want if i not in live):
             area, setting, change = items[idx]
-            for c in cls.live_commands(cls.parse_item(area, setting, change)):
+            for c in cls._row_commands((area, setting, change)):
                 cmds.append(c)
                 owners.append(("apply", idx))
-        info = [i for i in want if i not in live and not cls.live_commands(cls.parse_item(*items[i]))]
+        info = [i for i in want if i not in live and not cls._row_commands(items[i])]
         results = []
         for start in range(0, len(cmds), 16):
             r = CSPSetupLink.send(cmds[start:start + 16])
@@ -14813,7 +14991,7 @@ class SetupApplier:
         if last_idx is not None and 0 <= last_idx < len(items):
             area, setting, change = items[last_idx]
             lbl_name = setting or area
-            act = cls.parse_item(area, setting, change)
+            act = {"badge": " · ".join(dict.fromkeys(a["badge"] for a in cls.parse_items(area, setting, change)))}
             if last_idx in applied:
                 status_msg = f"Applied in {sim}: {lbl_name} ({act['badge'].replace(' ✓', '')})"
             else:

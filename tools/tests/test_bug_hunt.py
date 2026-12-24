@@ -530,7 +530,7 @@ for row, want in (
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 for row in (("Suspension", "Front ride height", "Lower 2 mm"), ("From the radio", "", "Drop the front ride height 2 mm"),
-            ("Suspension", "Rear ride height", "68 mm"), ("Electronics", "TC", "Set TC to 5 to reduce wheelspin"),
+            ("Suspension", "Rear ride height", "68 mm"),
             ("Fuel", "Pit stop", "+30 litres at lap 15"), ("Strategy", "Fuel", "Add 30 litres at the stop")):
     check(item(*row)[0] == "custom", f"setup item {row} is a note (got {item(*row)})")
 
@@ -569,7 +569,7 @@ for row, want in (
         (("From the radio", "", "Fill 62 litres with no refuelling"), ("fuel_load", "set", 62.0)),
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
-check(item("Suspension", "Rear ride height", "Raise to 72 mm")[0] == "custom" and item("Electronics", "TC", "Level 5")[0] == "custom",
+check(item("Suspension", "Rear ride height", "Raise to 72 mm")[0] == "custom" and item("Electronics", "TC", "Level 5") == ("tc", "set", 5),
       "a value to set isn't an amount to add")
 
 check(item("Other", "Start", "Full wets") == ("tyre_compound", "set", "wet") and item("Other", "Conditions", "Track is wet in sector 2")[0] == "custom"
@@ -603,10 +603,10 @@ for row, want in (
         (("Electronics", "TC", "+1"), ("tc", "delta", 1)),
 ):
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
-for row in (("Differential", "Preload", "80 Nm"), ("Differential", "Preload", "Reduce to 50 Nm"), ("Electronics", "TC", "4")):
+for row in (("Differential", "Preload", "80 Nm"), ("Differential", "Preload", "Reduce to 50 Nm")):
     check(item(*row)[0] == "custom", f"setup item {row} is a value to set: a note (got {item(*row)})")
 
-check(item("Electronics", "Traction control", "Level 5 (down from 7)")[0] == "custom"
+check(item("Electronics", "Traction control", "Level 5 (down from 7)") == ("tc", "set", 5)
       and item("Aero", "Rear wing", "+1 click (was 2 clicks lower at Monza)") == ("rear_wing", "delta", 1),
       "what's in brackets is never the instruction")
 
@@ -643,7 +643,7 @@ for row, want in (
     check(item(*row) == want, f"setup item {row} -> {want} (got {item(*row)})")
 for row in (("Brakes", "Brake bias", "No change"), ("Suspension", "Rear anti-roll bar", "Baseline"), ("Suspension", "Rear dampers", "No change"),
             ("Suspension", "Rake", "No change"), ("Electronics", "TC", "No change"), ("Suspension", "Rear anti-roll bar", "5"),
-            ("Differential", "Power lock", "+5 %"), ("Electronics", "TC", "Raise to 4"), ("Electronics", "TC", "Raise to level 5"),
+            ("Differential", "Power lock", "+5 %"),
             ("Electronics", "Engine map", "Lean (saves 0.2 litres a lap)")):
     check(item(*row)[0] == "custom", f"setup item {row} changes nothing on the car (got {item(*row)})")
 
@@ -2916,5 +2916,80 @@ for line, want in (
 for a_, s_, ch in (("Notes", "Fuel", "Leader's car carries 70 L"), ("Tyres", "Notes", "Softs degrade after 12 laps"), ("Tyres", "Compound", "Switch to slicks when a dry line appears"),
                    ("Electronics", "TC", "Adjust on dash as tyres wear"), ("Suspension", "Ride height", "Kerbs are harsh, avoid T5 sausage")):
     check(item(a_, s_, ch)[0] == "custom", f"{a_} | {s_} | {ch!r} is a note (got {item(a_, s_, ch)})")
+
+# after 6.32: levels for TC / ABS / wing, rows that ask for two things, a plan corrected as it is said
+for line, want in (
+        ("Set TC to 4.", [("tc", "set", 4)]),
+        ("TC to 4 and ABS to 3.", [("tc", "set", 4), ("abs", "set", 3)]),
+        ("Put the ABS on 3.", [("abs", "set", 3)]),
+        ("Traction control to level 2.", [("tc", "set", 2)]),
+        ("TC and ABS both to 3.", [("tc_abs", "set", 3)]),
+        ("Run TC 4 and ABS 3 for the opening laps.", [("tc", "set", 4), ("abs", "set", 3)]),
+        ("TC at 6 is too high, lower it one click.", [("tc", "delta", -1)]),
+        ("Lower the rear wing one.", [("rear_wing", "delta", -1)]),
+        ("Rear wing up one click and TC down to 3.", [("rear_wing", "delta", 1), ("tc", "set", 3)]),
+        ("TC up to 6.", [("tc", "set", 6)]),
+        ("Rear wing to 7.", [("rear_wing", "set", 7)]),
+        ("Take the wing to 5.", [("rear_wing", "set", 5)]),
+        ("TC up two.", [("tc", "delta", 2)]),
+        ("Raise TC by 2.", [("tc", "delta", 2)]),
+        ("Wing up 2 clicks.", [("rear_wing", "delta", 2)]),
+        ("More wing.", [("rear_wing", "delta", 1)]),
+        ("Leave the wing where it is.", []),
+        ("TC is cutting in at turn 4.", []),
+        ("We planned two stops but I've changed my mind, we're doing one.", [("pit_stops", "set", 1)]),
+        ("Two stops. Actually, make it one.", [("pit_stops", "set", 1)]),
+        ("Fuel to 60 litres, no, make that 65.", [("fuel_load", "set", 65.0)]),
+        ("Two clicks of wing. Actually, make that three.", [("rear_wing", "delta", 3)]),
+        ("We were going to do one stop but I've changed my mind, we're going non-stop.", [("pit_stops", "set", 0)]),
+        ("Drop the fronts 0.3 psi, sorry, make that 0.2.", [("press_front", "delta", -0.2)]),
+        ("One stop, I've changed my mind, two.", [("pit_stops", "set", 2)]),
+        ("Actually, add two litres.", [("fuel_load", "delta", 2.0)]),
+):
+    got = [r for _st, r in steps_(line) if r[0] != "custom" and not (r[2] == 0 and r[0] != "pit_stops")]
+    check(sorted(map(str, got)) == sorted(map(str, want)), f"spoken {line!r} -> {want} (got {got})")
+for a_, s_, ch, want in (
+        ("Tyres", "Pressures", "Fronts +0.3 psi, rears -0.2 psi", [("press_front", "delta", 0.3), ("press_rear", "delta", -0.2)]),
+        ("Tyres", "Pressures", "Front 26.8 psi / Rear 26.2 psi", [("press_front", "set", 26.8), ("press_rear", "set", 26.2)]),
+        ("Strategy", "Plan", "1-stop, Medium to Hard", [("pit_stops", "set", 1), ("tyre_compound", "set", "medium")]),
+        ("Strategy", "Stint plan", "Medium 20 laps, Hard 25 laps", [("tyre_compound", "set", "medium")]),
+        ("Strategy", "Race plan", "Non-stop on hards", [("pit_stops", "set", 0), ("tyre_compound", "set", "hard")]),
+        ("Strategy", "Plan", "One stop, 62 litres, start on mediums", [("pit_stops", "set", 1), ("tyre_compound", "set", "medium"), ("fuel_load", "set", 62.0)]),
+        ("Suspension", "Anti-roll bars", "Front +1, rear -1", [("arb_front", "delta", 1), ("arb_rear", "delta", -1)]),
+        ("Electronics", "TC / ABS", "TC 4, ABS 3", [("tc", "set", 4), ("abs", "set", 3)]),
+        ("Electronics", "Aids", "TC +1 and ABS -1", [("tc", "delta", 1), ("abs", "delta", -1)]),
+        ("Electronics", "TC", "+1, ABS unchanged", [("tc", "delta", 1)]),
+        ("Electronics", "TC", "4", [("tc", "set", 4)]),
+        ("Electronics", "ABS", "Set to 3", [("abs", "set", 3)]),
+        ("Electronics", "TC", "Raise to 5", [("tc", "set", 5)]),
+        ("Electronics", "TC", "+1", [("tc", "delta", 1)]),
+        ("Aero", "Rear wing", "6", [("rear_wing", "set", 6)]),
+        ("Aero", "Rear wing", "Set to 7", [("rear_wing", "set", 7)]),
+        ("Aero", "Rear wing", "+2", [("rear_wing", "delta", 2)]),
+        ("Aero", "Rear wing", "No change", [("rear_wing", "delta", 0)]),
+        ("Electronics", "TC", "Set TC to 5 to reduce wheelspin", [("tc", "set", 5)]),
+        ("Electronics", "TC", "Raise to level 5", [("tc", "set", 5)]),
+        ("Fuel", "Start fuel", "62 L, add 2 if wet", [("fuel_load", "set", 62.0)]),
+        ("Strategy", "Plan", "2-stop, tyres and fuel on laps 14 and 28", [("pit_stops", "set", 2)]),
+        ("Strategy", "Plan", "1-stop, about 95 litres for the race", [("pit_stops", "set", 1)]),
+        ("Aero", "Rear wing", "+1 click to balance the softer front bar", [("rear_wing", "delta", 1)]),
+        ("Electronics", "TC", "+1 click now the wing is lower", [("tc", "delta", 1)]),
+        ("Brakes", "Brake bias", "+1.0 % to get more traction", [("brake_bias_pct", "delta", 1.0)]),
+        ("Differential", "Preload", "-1 click, we are on a 1-stop", [("diff_preload", "delta", -1)]),
+        ("Electronics", "TC", "Current - 1", [("custom", "set", "Current - 1")]),
+        ("Tyres", "Compound", "Medium, 1-stop race", [("tyre_compound", "set", "medium"), ("pit_stops", "set", 1)]),
+        ("Aero", "Rear wing", "+1 click, helps the rear tyres", [("rear_wing", "delta", 1)]),
+):
+    got = [(r["key"], r["op"], r["val"]) for r in sc.SetupApplier.parse_items(a_, s_, ch)]
+    check(sorted(map(str, got)) == sorted(map(str, want)), f"row {a_} | {s_} | {ch!r} -> {want} (got {got})")
+A_ = sc.SetupApplier
+check(A_.live_commands({"key": "tc", "op": "set", "val": 4}) == [(15, 2, 4.0)], "TC level goes to the car as a set")
+check(A_.live_commands({"key": "tc_abs", "op": "set", "val": 3}) == [(15, 2, 3.0), (16, 2, 3.0)], "TC and ABS levels both set")
+check(A_.live_commands({"key": "rear_wing", "op": "set", "val": 6}) == [(7, 2, 6.0)], "wing position goes to the car as a set")
+check(A_.live_commands({"key": "tc", "op": "delta", "val": 1}) == [(15, 0, 1)], "TC clicks still go as clicks")
+check(A_._row_commands(("Tyres", "Pressures", "Fronts +0.3 psi, rears -0.2 psi")) == [(2, 1, 0.3), (3, 1, 0.3), (4, 1, -0.2), (5, 1, -0.2)], "both halves of a row reach the car")
+st_ = {"tc": 3, "abs": 3, "rear_wing": 6}
+A_._apply_act(st_, {"key": "tc", "op": "set", "val": 5}); A_._apply_act(st_, {"key": "rear_wing", "op": "set", "val": 2}); A_._apply_act(st_, {"key": "abs", "op": "delta", "val": -1})
+check(st_ == {"tc": 5, "abs": 2, "rear_wing": 2}, f"levels set, clicks added (got {st_})")
 
 done()
