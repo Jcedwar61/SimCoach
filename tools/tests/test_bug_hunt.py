@@ -2976,7 +2976,18 @@ for a_, s_, ch, want in (
         ("Electronics", "TC", "+1 click now the wing is lower", [("tc", "delta", 1)]),
         ("Brakes", "Brake bias", "+1.0 % to get more traction", [("brake_bias_pct", "delta", 1.0)]),
         ("Differential", "Preload", "-1 click, we are on a 1-stop", [("diff_preload", "delta", -1)]),
-        ("Electronics", "TC", "Current - 1", [("custom", "set", "Current - 1")]),
+        ("Electronics", "TC", "Current - 1", [("tc", "delta", -1)]),
+        ("Aero", "Rear wing", "Current + 2", [("rear_wing", "delta", 2)]),
+        ("Electronics", "ABS", "Baseline minus 1", [("abs", "delta", -1)]),
+        ("Tyres", "Pressures", "Current - 0.3 psi", [("press_all", "delta", -0.3)]),
+        ("Brakes", "Bias", "+0.5% and ducts open one", [("brake_bias_pct", "delta", 0.5), ("brake_ducts", "delta", 1)]),
+        ("Aero", "Rear wing", "+1 click, then soften the rear bar one click", [("rear_wing", "delta", 1), ("arb_rear", "delta", -1)]),
+        ("Aero", "Rear wing", "+1 click and TC up one", [("rear_wing", "delta", 1), ("tc", "delta", 1)]),
+        ("Aero", "Rear wing", "+2, bias 1% forward", [("rear_wing", "delta", 2), ("brake_bias_pct", "delta", 1.0)]),
+        ("Aero", "Rear wing", "+1 click, then soften rear ARB if needed", [("rear_wing", "delta", 1)]),
+        ("Aero", "Rear wing", "+1 click instead of softening the rear ARB", [("rear_wing", "delta", 1)]),
+        ("Aero", "Rear wing", "+1 click, 2 steps of TC already added", [("rear_wing", "delta", 1)]),
+        ("Brakes", "Brake bias", "Hold the bias where it is and raise ABS one click", [("abs", "delta", 1)]),
         ("Tyres", "Compound", "Medium, 1-stop race", [("tyre_compound", "set", "medium"), ("pit_stops", "set", 1)]),
         ("Aero", "Rear wing", "+1 click, helps the rear tyres", [("rear_wing", "delta", 1)]),
 ):
@@ -2991,5 +3002,10 @@ check(A_._row_commands(("Tyres", "Pressures", "Fronts +0.3 psi, rears -0.2 psi")
 st_ = {"tc": 3, "abs": 3, "rear_wing": 6}
 A_._apply_act(st_, {"key": "tc", "op": "set", "val": 5}); A_._apply_act(st_, {"key": "rear_wing", "op": "set", "val": 2}); A_._apply_act(st_, {"key": "abs", "op": "delta", "val": -1})
 check(st_ == {"tc": 5, "abs": 2, "rear_wing": 2}, f"levels set, clicks added (got {st_})")
+
+r_ = sc.SetupApplier.parse_item("Electronics", "Traction control", "1 to cut wheelspin off the hairpin")
+check(r_["key"] == "custom" and "Unclear" in r_["badge"], f"a number that could be a level or clicks says so (got {r_})")
+check(sc.SetupApplier.parse_item("Aero", "Rear wing", "3")["badge"] == "Wing set to 3 ✓" and sc.SetupApplier.parse_item("Aero", "Rear wing", "+3")["badge"] == "Wing +3 ✓",
+      "the badge tells a level from clicks")
 
 done()

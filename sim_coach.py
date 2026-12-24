@@ -9425,7 +9425,9 @@ class Coach:
             f"- sheet: the written setup sheet {driver} follows in the garage: 4 to 12 objects "
             f"{{\"area\": one of Fuel, Strategy, Tyres, Brakes, Aero, Suspension, Differential, Electronics, Other, "
             f"\"setting\": the setup item (e.g. \"Rear wing\"), \"change\": the exact change or value (e.g. \"-1 click\", "
-            f"\"62 litres\", \"0.8 % rearward\")}}. It must contain every change said on the radio, with the same numbers."
+            f"\"62 litres\", \"0.8 % rearward\")}}. It must contain every change said on the radio, with the same numbers. "
+            f"One change per object. Write a change in clicks with its sign (\"+2 clicks\", \"-1 click\"); write a level to set "
+            f"as \"Set to 4\", never a bare number."
         )
         user_msg = f"RACE & TELEMETRY CONDITIONS: {json.dumps(setup_ctx, separators=(',', ':'))}"
         try:
@@ -13757,6 +13759,12 @@ class SetupApplier:
     @classmethod
     def parse_item(cls, area: str, setting: str, change: str) -> dict:
         """One sheet row or spoken step as a setup change (see _parse_item_raw), with a last check on spoken fuel."""
+        m_cur = re.match(r"(?i)\s*(?:the\s+)?(?:current|baseline|base|existing|present|now|as\s+is)(?:\s+(?:value|setting|level|position))?\s*"
+                         r"(\+|-|\u2212|\u2013|plus|minus)\s*(\d+(?:\.\d+)?)\s*(clicks?|steps?|psi|%|percent|mm|litres?|l\b)?\s*$", change or "")
+        if m_cur and (setting or "").strip():       # "Current - 1": one less than it is now
+            sign = "+" if m_cur.group(1).lower() in ("+", "plus") else "-"
+            unit = m_cur.group(3) or ("clicks" if re.search(r"(?i)wing|tc\b|abs\b|traction|arb|bar|damper|diff|preload|duct", f"{area} {setting}") else "")
+            return cls.parse_item(area, setting, f"{sign}{m_cur.group(2)} {unit}".strip())
         res = cls._parse_item_raw(area, setting, change)
         if not (setting or "").strip() and res.get("key") == "fuel_load" and res.get("op") == "set" and isinstance(res.get("val"), (int, float)) and res["val"] < 10:
             # nobody starts a race on a few litres: "lose two litres" is a change, anything else is not a load
@@ -13768,7 +13776,7 @@ class SetupApplier:
                 return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}       # what's left at the flag, or no fuel amount at all
         if res.get("op") == "set" and res.get("key") in ("tc", "abs", "tc_abs", "rear_wing") \
                 and re.search(r"(?i)\bcurrent\b|\bbaseline\s*[+-]|^\s*\d+\s+to\s+(?!start\b|begin\b)[a-z]", change or ""):
-            return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}       # "Current - 1", "1 to cut wheelspin": not plainly a level
+            return {"key": "custom", "op": "set", "val": change, "badge": "Unclear: level or clicks?"}    # "1 to cut wheelspin": not plainly a level
         return res
 
     _KEY_GROUP = {"press_all": "press", "press_front": "press", "press_rear": "press", "arb_front": "arb", "arb_rear": "arb", "arb_both": "arb",
@@ -13816,11 +13824,15 @@ class SetupApplier:
                 r = cls.parse_item(area, setting, half)
                 if r["key"] == cls._ENDS[first["key"]] and re.search(r"\d", half) and fits(r):
                     out.append(r)
-        # another part named with its own amount ("Wing +1, TC +1")
-        part = r"(?i)^\s*(?:the\s+)?(?:rear\s+wing|wing|tc|abs|traction\s+control|(?:front|rear)\s+(?:arb|anti-roll\s+bar|bar|dampers?|pressures?)|brake\s+bias|bias|diff(?:\s+preload)?|preload|fuel)\b"
-        if first["key"] != "custom" and len(halves) > 1 and all(re.search(part, x) for x in halves):
+        # another part named in its own half, with an amount or a direction ("Wing +1, TC +1"; "+0.5% and ducts open one")
+        noun = (r"(?:rear\s+wing|wing|tc|abs|traction\s+control|(?:(?:front|rear)\s+)?(?:arbs?|anti-roll\s+bars?|bars?|dampers?|(?:tyre\s+|tire\s+)?pressures?)"
+                r"|fronts|rears|brake\s+bias|bias|brake\s+ducts?|ducts?|diff(?:\s+preload)?|preload|rake|fuel)")
+        verb = r"(?:soften|stiffen|open|close|raise|lower|add|drop|increase|reduce|move|more|less|bump|bleed|remove|take|put|set|run|go)"
+        part = rf"(?i)^\s*(?:and\s+|then\s+|also\s+|plus\s+)?(?:(?:{verb})\s+(?:(?:\d+(?:\.\d+)?|a|one|two|three)\s+(?:clicks?\s+|psi\s+|%\s+)?(?:of\s+|on\s+|off\s+|to\s+|from\s+)?)?)?(?:the\s+)?{noun}\b"
+        move = (r"(?i)[+-]\s*\d|\d\s*(?:clicks?|psi|%|percent|litres?|l\b|mm)|\bto\s+\d|\b(?:up|down|open|close|soften|stiffen|softer|stiffer|raise|lower|more|less|forward|rearward)\b")
+        if first["key"] != "custom" and len(halves) > 1:
             for half in halves[1:]:
-                if re.search(r"[+-]\s*\d|\d\s*(?:clicks?|psi|%|percent|litres?|l\b)|\bto\s+\d", half) and not re.search(why, half):
+                if re.search(part, half) and re.search(move, half) and not re.search(why, half):
                     r = cls.parse_item("From the radio", "", half)
                     if fits(r):
                         out.append(r)
@@ -13843,6 +13855,8 @@ class SetupApplier:
                 continue                            # a row that reads as a note stays one, but for the tyre it starts on
             if fits(r):
                 out.append(r)
+        if len(out) > 1 and re.match(r"(?i)\s*(?:hold|keep|leave)\b[^,;]*?\b(?:where\s+it\s+is|as\s+it\s+is|alone)\b", change or ""):
+            out = out[1:]                           # "Hold the bias where it is and raise ABS": only the second is a change
         if len(out) > 1 and out[0]["key"] == "custom":
             out = out[1:]
         return out
@@ -14412,7 +14426,7 @@ class SetupApplier:
             m = cls._RE_CLICKS.search(c_low) or re.search(bare, cls._lead(c_low))
             lvl = None if cls._no_change(c_low) else cls._level_said(cls._lead(c_low), r"(?:rear\s+)?wings?|downforce", bool(re.search(r"\bwing\b", s_low)))
             if lvl is not None and not m:
-                return {"key": "rear_wing", "op": "set", "val": lvl, "badge": f"Wing {lvl} ✓"}
+                return {"key": "rear_wing", "op": "set", "val": lvl, "badge": f"Wing set to {lvl} ✓"}
             if cls._no_change(c_low):
                 d = 0
             elif m:
@@ -14548,7 +14562,7 @@ class SetupApplier:
             if lvl is None or not (has_tc or has_abs) or re.search(r"\b(?:map|engine|mix|turbo|boost|ers|brake|bias)\b", f"{s_low} {c_low}"):
                 return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}
             k = "tc_abs" if (has_tc and has_abs) else ("abs" if has_abs else "tc")
-            return {"key": k, "op": "set", "val": lvl, "badge": f"{k.upper().replace('_', '/')} {lvl} ✓"}
+            return {"key": k, "op": "set", "val": lvl, "badge": f"{k.upper().replace('_', '/')} set to {lvl} ✓"}
         if a_low != "electronics" and not re.search(r"\b(?:tc|abs)\b|traction\s+control", text) \
                 and not re.search(r"\d|click|step|notch|\b(?:one|two|three|four|couple)\b", c_low) \
                 and not ("traction" in s_low and cls._dir(c_low)      # "Traction | More", not a driving tip filed under it
@@ -14567,7 +14581,7 @@ class SetupApplier:
                 if lvl is None or not (has_tc or has_abs):
                     return {"key": "custom", "op": "set", "val": change, "badge": "Applied ✓"}     # a number, but not plainly a level
                 k = "tc_abs" if (has_tc and has_abs) else ("abs" if has_abs else "tc")
-                return {"key": k, "op": "set", "val": lvl, "badge": f"{k.upper().replace('_', '/')} {lvl} ✓"}       # "TC: 4" is a level, not steps
+                return {"key": k, "op": "set", "val": lvl, "badge": f"{k.upper().replace('_', '/')} set to {lvl} ✓"}       # "TC: 4" is a level, not steps
             n = int(m.group(1)) if m else 1
             if m and m.group(1)[0] in "+-":
                 d = n
