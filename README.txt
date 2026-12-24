@@ -69,6 +69,26 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - More starter laps, every one audited, right layout and start line (6.35):
+    * Starter laps at more circuits: the library now has track shapes for 172 circuits and
+      layouts, on top of the 24 built in, so SimCoach can call braking points from your first lap
+      at far more places. They download by themselves, in earlier versions too.
+    * Every starter lap audited: the start lines of Monaco, Sonoma, the Daytona road course and
+      the Charlotte Roval were wrong and are fixed. Paul Ricard without the Mistral chicane,
+      Watkins Glen with the Inner Loop and the present Yas Marina were missing and are added; F1
+      25 gets the present Albert Park and Barcelona.
+    * The right version of a circuit: where a circuit has several layouts of nearly the same
+      length, SimCoach now uses the one made for your sim, or else the nearest in length. Tracks
+      named as ovals no longer get a road course's starter lap.
+    * Finds the start line anywhere: if a sim starts its lap somewhere other than expected,
+      SimCoach now looks round the whole lap for the place that fits, and drops the starter lap if
+      none clearly does.
+    * Known limits: starter laps are calculated, not driven. Against 70 real lap times they are
+      1.9 % out on average, but most of the smaller circuits have no real time to check against,
+      so treat their braking points as approximate until your first clean lap replaces them. The
+      line-up was tested on simulated drivers, not in a game. Outside F1 25, the old and new
+      Barcelona and Albert Park are too close in length to tell apart, so the older layout is
+      used.
   - iRacing spotter, heat by corner, race re-planning, setup advice from your laps, rally splits (6.34):
     * iRacing spotter and pit requests: "Car left", "Car right" and "Clear" now work in iRacing.
       Ticking a fuel or tyre pressure row on the setup sheet asks iRacing's pit crew for it at your
