@@ -722,6 +722,8 @@ class Frame:
     side_cars: Optional[tuple] = None      # (car on the left, car on the right) when the sim itself says who is alongside
     pit_press_kpa: Optional[list] = None   # cold pressures set for the next pit stop, kPa (LF RF LR RR)
     pit_open: Optional[bool] = None        # is the pit lane open to this car? None: the sim doesn't say
+    brake_temps: Optional[list] = None     # brake disc temperatures, °C (LF RF LR RR)
+    brake_hot: Optional[list] = None       # the sim's own "too hot" mark for each brake, °C, when it gives one
 
 
 class Reader:
@@ -784,6 +786,19 @@ _U_3d = struct.Struct("<3d").unpack_from
 _U_3h = struct.Struct("<3h").unpack_from
 _U_II = struct.Struct("<II").unpack_from
 _U_Hfff = struct.Struct("<Hfff").unpack_from
+_U_4H = struct.Struct("<4H").unpack_from
+
+
+def _brake_c(vals, kelvin=False):
+    """Four brake temperatures as a sim gives them (front left, front right, rear left, rear right) in °C, or None
+    when the sim has not filled them in (zeros, -1 for "not available") or they are not temperatures at all."""
+    try:
+        out = [float(v) - 273.15 if kelvin else float(v) for v in vals]
+    except (TypeError, ValueError):
+        return None
+    if len(out) != 4 or not all(math.isfinite(v) and -60.0 < v < 2000.0 for v in out) or not any(v > 1.0 for v in out):
+        return None
+    return out
 _U_F1_HDR = struct.Struct("<HBBBBB").unpack_from
 _ZERO8 = bytes(8)
 _U_DR2 = struct.Struct("<66f").unpack_from
@@ -914,6 +929,12 @@ class ACReader(Reader):
                    in_pit, tyres_out > 2, fuel, spline if 500 < spline < 40000 else None,
                    temps if any(t > 1 for t in temps) else None, float(max_rpm),
                    wheel_kmh, press if any(x > 5 for x in press) else None)
+        # SPageFilePhysics.brakeTemp[4] at 348, °C. AC Rally writes this page's temperatures in kelvin (its tyre
+        # cores read about 315), so there the brakes are converted too, and only while the tyres show kelvin.
+        if game != "AC Rally":
+            fr.brake_temps = _brake_c(_U_4f(p, 348))
+        elif any(t > 200 for t in _U_4f(p, 152)):
+            fr.brake_temps = _brake_c(_U_4f(p, 348), kelvin=True)
         if game != "AC Rally":
             fr.session = {0: "practice", 1: "qualifying", 2: "race", 3: "practice", 4: "practice", 7: "practice",
                           8: "qualifying"}.get(_i(g, 8))
@@ -2255,6 +2276,8 @@ class ACEvoReader(Reader):
                      bool(g[3120]), False, _f(p, 12), tl if 500 < tl < 40000 else None,
                      temps if any(t > 1 for t in temps) else None, 0.0, None,
                      press if any(x > 5 for x in press) else None, lap_invalid=not bool(g[3121]))
+        if not any(t > 200 for t in _U_4f(p, 152)):     # brakeTemp[4] at 348, °C, as in Assetto Corsa's page
+            fr.brake_temps = _brake_c(_U_4f(p, 348))
         self._race_state(fr, g, st)
         return fr
 
@@ -2738,6 +2761,8 @@ class _RF2Family(Reader):
                    max(0.0, _d(veh, 464)), max(0.0, _d(veh, 168)), bool(veh[198]), False, _d(tel, 524),
                    lap_len if lap_len > 500 else None, temps if all(t > -50 for t in temps) else None,
                    _d(tel, 532), wk, press)
+        # TelemWheelV01.mBrakeTemp, the fourth double of each wheel. The header says Celsius; the game writes kelvin
+        fr.brake_temps = _brake_c([_d(tel, 848 + w * 260 + 24) for w in range(4)], kelvin=True)
         fr.lap_invalid = invalid
         # mSector counts 0 = sector 3, 1 = sector 1, 2 = sector 2; mSectorFlag is indexed sector 1, 2, 3 and holds
         # 1 for a local yellow (2 and up are the full-course states), only meaningful while the session is green
@@ -3024,6 +3049,7 @@ class AMS2Reader(Reader):
                    _U_I(b, 6808)[0] != 0, False, _f(b, 6840) * _f(b, 6844),
                    tl if tl > 500 else None, temps if any(t > 1 for t in temps) else None, _f(b, 6856), wk,
                    press if any(x > 5 for x in press) else None, lap_invalid=bool(b[6712]))
+        fr.brake_temps = _brake_c(_U_4f(b, 7184))       # mBrakeTempCelsius[4]
         ses_raw = _i(b, 12)
         race_st = _U_I(b, 16)[0]
         fr.session = {1: "practice", 2: "practice", 3: "qualifying", 4: "race", 5: "race",
@@ -3127,6 +3153,11 @@ class R3EReader(Reader):
                    _i(b, 848) > 0, False, _f(b, 1456), tl if tl > 500 else None,
                    temps if any(t > 1 for t in temps) else None, _f(b, 1400) * 60 / (2 * math.pi), wk,
                    press if any(x > 5 for x in press) else None, lap_invalid=_i(b, 1032) == 0)
+        # brake_temp[4] at 1856: current, optimal, cold and hot temperature for each brake, °C, -1 = not available
+        fr.brake_temps = _brake_c([_f(b, 1856 + w * 16) for w in range(4)])
+        if fr.brake_temps:
+            hot = [_f(b, 1856 + w * 16 + 12) for w in range(4)]
+            fr.brake_hot = hot if all(x == x and 100.0 < x < 1500.0 for x in hot) else None
         fr.session = {0: "practice", 1: "qualifying", 2: "race", 3: "practice"}.get(_i(b, 780))
         fin_st = _i(b, 996)
         laps = _i(b, 812)
@@ -3982,6 +4013,8 @@ class F1Reader(_UDPReader):
                    self.wheel_kmh if time.monotonic() - getattr(self, "_wk_t", -9.0) < 0.3 else None,  # fresh only
                    [p_fl, p_fr, p_rl, p_rr],
                    lap_invalid=invalid != 0)
+        b_rl, b_rr, b_fl, b_fr = _U_4H(d, o + 22)       # m_brakesTemperature[4], °C, rear left first like the tyres
+        fr.brake_temps = _brake_c((b_fl, b_fr, b_rl, b_rr))
         fr.session, fr.race_laps, fr.time_left, fr.rain = self.session, self.race_laps, self.time_left, self.rain
         fr.rain_in_10, fr.rain_in_30 = self.rain_in_10, self.rain_in_30
         fr.water_temp = float(eng_t) if 1 < eng_t < 250 else None
@@ -4021,7 +4054,8 @@ class DR2Reader(_UDPReader):
         wk = [abs(v[27]) * 3.6, abs(v[28]) * 3.6, abs(v[25]) * 3.6, abs(v[26]) * 3.6]
         gear = int(v[33]) if v[33] < 9 else -1
         return Frame("DiRT Rally 2.0", f"stage {int(L)} m", "rally car", runs, pct, v[7] * 3.6, v[29], v[31], v[30],
-                     gear, v[37] * 10, v[1], last, bool(v[47]), False, v[45], L, None, v[63] * 10, wk, None, restart)
+                     gear, v[37] * 10, v[1], last, bool(v[47]), False, v[45], L, None, v[63] * 10, wk, None, restart,
+                     brake_temps=_brake_c((v[53], v[54], v[51], v[52])))     # sent rear left, rear right, front
 
 
 def available_readers(cfg=None, log=print):
@@ -6444,6 +6478,9 @@ class Lap:
             if spd > 80 and (self.min_temp is None or lo < self.min_temp):
                 self.min_temp = lo
             _heat_sample(self, i, tt)
+        bt = f.brake_temps
+        if bt is not None:
+            _heat_sample(self, i, bt, "bheat")
 
     def has_off_in(self, lo: int, hi: int) -> bool:
         """O(log K) check whether any off-track bin lies within [lo, hi]."""
@@ -8123,6 +8160,11 @@ def _sane_frame(f, laps=0):
         lst = getattr(f, name, None)
         if lst is not None and not (isinstance(lst, (list, tuple)) and len(lst) == n_el and all(_sane_num(x) for x in lst)):
             setattr(f, name, None)
+    for name, lo_, hi_ in (("brake_temps", -60.0, 2000.0), ("brake_hot", 100.0, 1500.0)):
+        lst = getattr(f, name, None)
+        if lst is not None and not (isinstance(lst, (list, tuple)) and len(lst) == 4
+                                    and all(_sane_num(x) and lo_ < x < hi_ for x in lst)):
+            setattr(f, name, None)
     if f.pos is not None and not (isinstance(f.pos, (list, tuple)) and len(f.pos) == 3 and all(_sane_num(x) for x in f.pos)):
         f.pos = None
     if f.right is not None and not (isinstance(f.right, (list, tuple)) and len(f.right) == 2 and all(_sane_num(x) for x in f.right)):
@@ -8159,16 +8201,18 @@ _HEAT_CAUSES = {"scrub": "you're carrying a lot of steering on the throttle ther
                 "spin": "you're spinning the rears on the way out"}
 
 
-def _heat_sample(lap, i, tt):
-    """Called for every frame that has tyre temperatures: the four temperatures at this point of the lap."""
-    h = lap.__dict__.get("heat")
+def _heat_sample(lap, i, tt, name="heat"):
+    """Called for every frame that has tyre temperatures: the four temperatures at this point of the lap.
+    (And with name="bheat" for every frame that has brake temperatures.)"""
+    d, at = lap.__dict__, "_" + name + "_i"
+    h = d.get(name)
     if h is None:
-        h = lap.heat = {}
-        lap._heat_i = i
-    elif i < lap._heat_i:                       # a rewind or a restart: what was ahead of here never happened
+        h = d[name] = {}
+        d[at] = i
+    elif i < d[at]:                             # a rewind or a restart: what was ahead of here never happened
         for k in [k for k in h if k > i]:
             del h[k]
-    lap._heat_i = i
+    d[at] = i
     if len(tt) == 4:
         h[i] = tuple(tt)
 
@@ -8286,6 +8330,147 @@ def tyre_heat_text(fd, again=False):
     return f"{name} is overheating. Most of it comes from {turns}{tail}"
 
 
+# --- brake heat by corner: the same record for the brake discs -------------------------------------------------
+# What "too hot" means depends on the disc, and no sim says what the disc is made of. Steel discs (road cars, GT3,
+# GT4, touring cars) are in trouble from about 700-750 °C: fade, boiling fluid, pads and discs wearing fast. Carbon
+# discs (F1, prototypes) run to about 1000 °C as a matter of course. So the mark is chosen like this:
+#   - RaceRoom gives each brake's own "hot" temperature: that is the mark.
+#   - F1 25: every car has carbon discs: 1000 °C.
+#   - ACC: every car has steel discs: 750 °C.
+#   - any other sim, where the disc is unknown: 1000 °C is too hot for any disc. Below that a brake is only called
+#     hot when it is above 700 °C AND at least 60 °C above what this car's brakes have peaked at on a normal lap of
+#     this session (the median of its clean laps). A car that sits at 800 °C lap after lap from the start is taken
+#     to be on carbon discs and nothing is said; a car that ran 640 °C and now peaks at 720 °C is called.
+# Cold brakes are never called: a cold mark is only meaningful for carbon, and outside F1 the disc is unknown.
+BRAKE_HOT_CARBON_C = 1000.0
+BRAKE_HOT_STEEL_C = 750.0
+_BRAKE_SUSPECT_C = 700.0    # an unknown disc: nothing below this is called
+_BRAKE_CLIMB_C = 60.0       # ...and only this far above the car's own normal lap
+_BRAKE_OWN_LAPS = 3         # clean laps before the car's own normal lap is known
+_BRAKE_WORSE_C = 40.0       # the same brakes again only when they are this much hotter
+_BRAKE_SIDE_C = 50.0        # one brake this much hotter than the other one on its axle: it is named alone
+_BRAKE_DRAG = 0.06          # share of the lap spent on the brake and the throttle together
+_BRAKE_DUCT_GAMES = {"ACC", "LMU", "rFactor 2", "AMS2"}     # sims whose setups have brake ducts
+
+
+def brake_hot_mark(game, sim_hot, own):
+    """The temperature above which this axle's brakes are called hot (see the note above). `sim_hot`: the sim's own
+    marks for the axle's two brakes, or None. `own`: the axle's peak on each clean lap of the session so far."""
+    if sim_hot:
+        return min(sim_hot)
+    if game == "F1 25":
+        return BRAKE_HOT_CARBON_C
+    if game == "ACC":
+        return BRAKE_HOT_STEEL_C
+    if len(own) < _BRAKE_OWN_LAPS:
+        return BRAKE_HOT_CARBON_C
+    normal = sorted(own)[len(own) // 2]
+    return min(BRAKE_HOT_CARBON_C, max(_BRAKE_SUSPECT_C, normal + _BRAKE_CLIMB_C))
+
+
+def brake_heat_lap(samples, corners, filled=None):
+    """One lap's brake heat, as tyre_heat_lap: each brake's peak and how far it rose through each corner (there may
+    be no corners yet: then the peaks alone), plus the share of the lap spent on both pedals at once."""
+    if not samples:
+        return None
+    rec = tyre_heat_lap(samples, corners) if corners else None
+    if rec is None:
+        if len(samples) < 20:
+            return None
+        vals = list(samples.values())
+        rec = {"peak": [max(v[w] for v in vals) for w in range(4)], "rise": {}, "cause": {}}
+    ov = (filled or {}).get("overlap")
+    rec["drag"] = sum(1 for x in ov if x) / len(ov) if ov else 0.0
+    return rec
+
+
+def brake_heat_finding(laps, marks):
+    """From the last few clean laps: the axle (or the one brake) that keeps running over its mark, the one or two
+    corners where most of the temperature goes in, and whether the driver rides the brake. `marks`: the hot mark
+    for the front and for the rear axle. None when no brake is hot lap after lap."""
+    laps = list(laps)[-_HEAT_LAPS:]
+    if len(laps) < _HEAT_MIN_LAPS:
+        return None
+    best = None
+    for ax, ws in enumerate(((0, 1), (2, 3))):
+        pk = [max(h["peak"][w] for w in ws) for h in laps]
+        if pk[-1] > marks[ax] and sum(1 for x in pk if x > marks[ax]) >= _HEAT_MIN_LAPS:
+            over = sum(pk) / len(pk) - marks[ax]
+            if best is None or over > best[0]:
+                best = (over, ax, ws, pk)
+    if best is None:
+        return None
+    _over, ax, (a, b), pk = best
+    wheel = None
+    for w, o in ((a, b), (b, a)):
+        d = [h["peak"][w] - h["peak"][o] for h in laps]
+        if d[-1] >= _BRAKE_SIDE_C and sum(1 for x in d if x >= _BRAKE_SIDE_C) >= _HEAT_MIN_LAPS:
+            wheel = w
+
+    def rise(r):
+        return r[wheel] if wheel is not None else max(r[a], r[b])
+    shares = []
+    for h in laps:
+        total = sum(rise(r) for r in h["rise"].values())
+        if total >= 20.0:
+            shares.append({ci: rise(r) / total for ci, r in h["rise"].items()})
+    corners, top, share = [], None, None
+    if len(shares) >= _HEAT_MIN_LAPS:
+        avg = {}
+        for sh in shares:
+            for ci, x in sh.items():
+                avg[ci] = avg.get(ci, 0.0) + x / len(shares)
+        order = sorted(avg, key=lambda ci: -avg[ci])
+        cis = order[:2] if len(order) > 1 and avg[order[1]] >= 0.6 * avg[order[0]] else order[:1]
+        # the same corner has to be one of the two biggest lap after lap, or no corner is named
+        if avg[order[0]] > 0 and sum(1 for sh in shares if order[0] in sorted(sh, key=lambda ci: -sh[ci])[:2]) \
+                >= _HEAT_MIN_LAPS:
+            corners, top, share = sorted(cis), order[0], sum(avg[ci] for ci in cis)
+    drag = sum(1 for h in laps if h.get("drag", 0.0) >= _BRAKE_DRAG) >= max(2, (len(laps) + 1) // 2)
+    return {"axle": ax, "wheel": wheel, "corners": corners, "top": top, "share": share, "peak": max(pk[-2:]),
+            "mark": marks[ax], "cause": "drag" if drag else None, "laps": len(laps)}
+
+
+def brake_heat_name(fd):
+    return f"{WHEELS[fd['wheel']]} brake" if fd["wheel"] is not None else ("front brakes", "rear brakes")[fd["axle"]]
+
+
+def brake_heat_text(fd, game=None, again=False):
+    """The finding as the engineer says it."""
+    one = fd["wheel"] is not None
+    who = brake_heat_name(fd).capitalize() + (" is" if one else " are")
+    turns = " and ".join(f"turn {ci + 1}" for ci in fd["corners"])
+    deg = f"{round(fd['peak'], -1):.0f} degrees"
+    if again:
+        return f"{who} hotter still, {deg}." + (f" It's still {turns}." if turns else "")
+    where = "" if not turns else (f" Most of it builds into {turns}." if fd["share"] >= 0.5
+                                  else f" The biggest share builds into {turns}.")
+    if fd["cause"] == "drag":
+        fix = (" You're on the brake and the throttle together for a good part of the lap: keep your foot clear of "
+               "the pedal between the stops.")
+    else:
+        opt = ("move the brake bias forward a touch" if fd["axle"] == 1 else
+               "open the brake ducts" if game in _BRAKE_DUCT_GAMES else "move the brake bias back a touch")
+        fix = f" Brake a touch earlier and lighter {'there' if turns else 'into the big stops'}, or {opt}."
+    return f"{who} getting very hot, {deg}.{where}{fix}"
+
+
+def brake_heat_html(coach):
+    """The Coach Report's paragraph on it, or ''."""
+    fd = coach.brake_heat() if hasattr(coach, "brake_heat") else None
+    if not fd:
+        return ""
+    one = fd["wheel"] is not None
+    out = (f"<p><strong>Brake heat:</strong> {brake_heat_name(fd)} peak{'s' if one else ''} at {fd['peak']:.0f}°C "
+           f"(called hot above {fd['mark']:.0f}°C for this car).")
+    if fd["corners"]:
+        out += (f" About {fd['share'] * 100:.0f}% of the heat {'it picks' if one else 'they pick'} up in the braking "
+                f"zones goes in at {' and '.join(f'Turn {ci + 1}' for ci in fd['corners'])}.")
+    if fd["cause"] == "drag":
+        out += " The brake and the throttle are on together for a good part of the lap."
+    return out + f" (last {fd['laps']} clean laps)</p>"
+
+
 class Coach:
     def __init__(self, cfg, voice: Voice, overlay, store_dir, log=print):
         self.cfg, self.voice, self.overlay, self.store_dir, self.log = cfg, voice, overlay, store_dir, log
@@ -8357,6 +8542,7 @@ class Coach:
         self.pre_race_notes = {}
         self._last_tyre = None
         self._heat = None                # tyre heat by corner (see _heat_lap)
+        self._bheat = None               # brake heat by corner (see _bheat_lap)
         self.last_setup_briefing = None
         self.last_setup_sheet = None
         self.applied_setup = None
@@ -10352,6 +10538,73 @@ class Coach:
         H["said"][key], H["last"] = fd["peak"], self.lap_no
         return tyre_heat_text(fd, again=was is not None)
 
+    # --- brake heat by corner -----------------------------------------------------------------------------------
+    def _bheat_state(self):
+        H = getattr(self, "_bheat", None)
+        if H is None or H["corners"] != self.corners:       # the corners were re-mapped: the turn numbers moved
+            H = self._bheat = {"corners": list(self.corners), "laps": deque(maxlen=_HEAT_LAPS), "said": {},
+                               "last": None, "finding": None, "own": H["own"] if H else ([], []), "game": None}
+        return H
+
+    def _bheat_lap(self, lap, filled, since_pit):
+        """A clean lap is in: keep its brake heat by corner, as _heat_lap does for the tyres. The car's own normal
+        peak (see brake_hot_mark) is kept for the whole session; a pit stop only starts the last few laps again."""
+        try:
+            H = self._bheat_state()
+            if since_pit == 0:
+                H["laps"].clear()
+                H["finding"] = None
+                return
+            if lap.ctx_yellow:
+                return
+            rec = brake_heat_lap(getattr(lap, "bheat", None), self.corners, filled)
+            if rec is None:
+                return
+            f = self.last_frame
+            H["game"] = game = f.game if f is not None else (self.key[0] if self.key else None)
+            sim_hot = f.brake_hot if f is not None else None
+            H["laps"].append(rec)
+            marks = []
+            for ax, ws in enumerate(((0, 1), (2, 3))):
+                own = H["own"][ax]
+                own.append(max(rec["peak"][w] for w in ws))
+                del own[:-60]
+                marks.append(brake_hot_mark(game, [sim_hot[w] for w in ws] if sim_hot else None, own))
+            H["finding"] = brake_heat_finding(H["laps"], marks)
+        except Exception as e:
+            file_log(f"Brake heat by corner: {type(e).__name__}: {e}")
+
+    def brake_heat(self):
+        """The current finding (see brake_heat_finding), or None."""
+        H = getattr(self, "_bheat", None)
+        return H["finding"] if H and H["corners"] == self.corners else None
+
+    def brake_peaks(self):
+        """Each brake's peak on the last clean lap, or None."""
+        H = getattr(self, "_bheat", None)
+        return H["laps"][-1]["peak"] if H and H["laps"] else None
+
+    def _brake_call(self, f, quiet):
+        """The line to say about it now, or None. The rules of _heat_call: once per axle unless it has got hotter
+        since, a few laps apart, not while there's a car to race, and not on top of a call about the tyres."""
+        fd = self.brake_heat()
+        if fd is None or quiet:
+            return None
+        if getattr(self, "_traffic_now", False) or (f is not None and f.session == "race" and any(
+                g is not None and g < 1.0 for g in (f.gap_ahead, f.gap_behind))):
+            return None
+        H, T = self._bheat, getattr(self, "_heat", None)
+        if H["last"] is not None and self.lap_no - H["last"] < _HEAT_CALL_GAP:
+            return None
+        if T and T["last"] is not None and self.lap_no - T["last"] < 2:
+            return None
+        key = (fd["axle"], fd["wheel"])
+        was = H["said"].get(key)
+        if was is not None and fd["peak"] < was + _BRAKE_WORSE_C:
+            return None
+        H["said"][key], H["last"] = fd["peak"], self.lap_no
+        return brake_heat_text(fd, H["game"], again=was is not None)
+
     def finish_lap(self, lap_time, now):
         lap = self.lap
         self.lap_no += 1
@@ -10490,6 +10743,7 @@ class Coach:
         self.history.append({"time": lap_time, "corners": per, "fuel": fuel_used,
                              "invalid": False, "pit": False})
         self._heat_lap(lap, filled, since_pit)
+        self._bheat_lap(lap, filled, since_pit)
         improved = []
         changed = False
         for ci, m in per.items():
@@ -10614,6 +10868,12 @@ class Coach:
             extras.append("Tyres are running hot, be smoother on entry.")
         elif lap.min_temp and lap.min_temp < 60 and self.lap_no > 2:
             extras.append("Tyres are still cold, lean on them a bit more.")
+        brake_line = None if heat_line else self._brake_call(
+            f, bool(excuse) or not (crew_eng or self.cfg.get("talk_level", 1) > 0))
+        if brake_line and crew_eng:
+            self.crew.say("engineer", brake_line, now)
+        elif brake_line:
+            parts.append(brake_line)
         if chatty:
             parts += extras
         elif extras and not excuse and self.lap_no % 2 == 0:
@@ -10878,6 +11138,14 @@ class Coach:
                                                      "share_of_heat_pct": round(h_["share"] * 100),
                                                      "likely_cause": _HEAT_CAUSES.get(h_["cause"])} if h_ else None)
                                         (self.tyre_heat())),
+                "brake_temps_c": [round(x) for x in f.brake_temps] if f and f.brake_temps else None,
+                "brake_peak_temps_last_lap_c": ((lambda p_: [round(x) for x in p_] if p_ else None)(self.brake_peaks())),
+                "brake_heat_by_corner": ((lambda h_: {"brakes": brake_heat_name(h_), "peak_c": round(h_["peak"]),
+                                                      "called_hot_above_c": round(h_["mark"]),
+                                                      "turns": [ci + 1 for ci in h_["corners"]],
+                                                      "share_of_heat_pct": round(h_["share"] * 100) if h_["corners"] else None,
+                                                      "riding_the_brake_on_throttle": h_["cause"] == "drag"} if h_ else None)
+                                         (self.brake_heat())),
                 "track_length_m": self.track_len,
                 "lap_time_consistency_s": round(stdev([h["time"] for h in self.history[-6:] if not h.get("pit") and not h.get("invalid")] or [h["time"] for h in self.history[-6:]]), 3),
                 "coach_personality": self.cfg.get("coach_personality", DEFAULT_CONFIG["coach_personality"]),
@@ -12299,6 +12567,21 @@ class Crew:
             parts.append("Damage is logged, car still looks okay to run." if not self.eng["heavy"] else
                          ("Damage is heavy, nurse it to the finish." if f.game in RALLY_GAMES else "Damage is heavy, consider the pits."))
         return " ".join(parts[:3]) or "All systems look good."
+
+    def brake_report(self, f):
+        """Asked over the radio: how hot the brakes are, and where it comes from when they are too hot."""
+        if not f.brake_temps:
+            return "This sim isn't giving me brake temperatures."
+        c = self.coach
+        fd = c.brake_heat() if c is not None and hasattr(c, "brake_heat") else None
+        pk = c.brake_peaks() if c is not None and hasattr(c, "brake_peaks") else None
+        if fd:
+            return brake_heat_text(fd, f.game)
+        if pk:
+            return (f"Brakes peaked at {round(max(pk[0], pk[1]), -1):.0f} front, {round(max(pk[2], pk[3]), -1):.0f} "
+                    "rear last lap. Nothing to worry about.")
+        t = f.brake_temps
+        return f"Brakes are {round(max(t[0], t[1]), -1):.0f} front, {round(max(t[2], t[3]), -1):.0f} rear right now."
 
     def tyre_report(self, f):
         """Asked over the radio: temperatures, pressures and wear, from whatever this sim gives."""
@@ -14060,6 +14343,7 @@ def write_report(coach, sessions, existing_path=None):
                      + (f": at Turn {heat['top'] + 1}, {html.escape(why.replace(' there', '').replace(' into it', ' into the corner'))}"
                         if why else "") + f" (last {heat['laps']} clean laps).</p>")
     drills_html += balance_html(coach)
+    heat_html += brake_heat_html(coach)
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Coach Report · {html.escape(track)}</title><style>
 :root{{--bg:#fafaf7;--fg:#1d1d1b;--mut:#6b6b66;--line:#e3e2dc;--acc:#2f6f9f;--acc2:#c2552d}}
@@ -17557,6 +17841,8 @@ class Conversation:
     _RE_TEMPS = re.compile(r"\b(engine|water|oil) (temps?|temperatures?)\b|\bhow('s| is) the engine\b")
     _RE_TYRES = re.compile(r"\b(how are (my |the )?(tyres|tires)|(tyres?|tires?) (temps?|temperatures?|pressures?|wear|"
                            r"check|status)|(tyre|tire) report)\b")
+    _RE_BRAKE_TEMPS = re.compile(r"\b(how (hot )?are (my |the )?brakes|how('s| is) the brakes?|brakes? (temps?|temperatures?|"
+                                 r"check|status|report)|are (my |the )?brakes (ok|okay|hot|too hot|overheating|cooking))\b")
     _RE_DAMAGE = re.compile(r"\b(damage (check|report|status)|any damage|is the car (ok|okay|damaged)|"
                             r"how bad is the damage)\b")
     _RE_NEAREST = re.compile(r"\b(nearest cars?|cars? around( me)?|who('s| is) (ahead|in front|behind)|car (ahead|in front|behind))\b")
@@ -17832,6 +18118,8 @@ class Conversation:
             return c.crew.fuel_need(c.last_frame)
         if self._RE_TYRES.search(t) and c.last_frame and c.crew:
             return c.crew.tyre_report(c.last_frame)
+        if self._RE_BRAKE_TEMPS.search(t) and c.last_frame and c.crew:
+            return c.crew.brake_report(c.last_frame)
         if self._RE_DAMAGE.search(t) and c.last_frame and c.crew:
             return c.crew.damage_report(c.last_frame)
         if self._RE_ENERGY.search(t) and c.last_frame:
