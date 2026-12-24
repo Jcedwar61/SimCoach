@@ -5,7 +5,8 @@ direction, starting near the middle of the pit straight. Those loops were taken 
 (highway=raceway, in race direction from their one-way tags; pit lanes excluded; the loop whose length matches the
 circuit). The shape is smoothed and a racing line fitted exactly as in make_library_tracks.py.
 
-Track names, name phrases and lengths come from references/benchmarks/laps.json. Data (c) OpenStreetMap
+Track names, name phrases and lengths come from references/benchmarks/laps.json, or, for a circuit that isn't
+listed there, from "spoken", "phrases" and "length" in its loop. Data (c) OpenStreetMap
 contributors, available under the Open Database License (ODbL 1.0); see THIRD_PARTY_NOTICES.md.
 
     pip install numpy scipy
@@ -57,11 +58,12 @@ def main(path, only):
     for tid, loop in sorted(loops.items()):
         if only and tid not in only:
             continue
-        if tid not in bench:
-            print(f"SKIP {tid}: no name / length in benchmarks/laps.json", flush=True)
+        info = bench.get(tid) or ({k: loop[k] for k in ("spoken", "phrases", "length")} if "spoken" in loop else None)
+        if info is None:
+            print(f"SKIP {tid}: no name / length in benchmarks/laps.json or in the loop itself", flush=True)
             continue
         try:
-            d = build(tid, loop, bench[tid])
+            d = build(tid, loop, info)
         except Exception as e:
             print(f"SKIP {tid}: {e}", flush=True)
             continue
