@@ -103,6 +103,8 @@ DEFAULT_CONFIG = {
     "anthropic_model": "claude-opus-5-5",
     "ai_tasks": {},
     "pit_loss": {},                       # measured time a pit stop costs, per "sim|track" (seconds)
+    "pit_loss_caution": {},               # the same for a stop made under safety car / full-course yellow
+    "pit_lane_frac": {},                  # share of the lap the pit lane bypasses, per "sim|track" (from timed stops)
     "ai_reports": True,
     "ai_commands": True,
     "talk_level": 1,
@@ -577,6 +579,10 @@ def load_config():
     pl = cfg.get("pit_loss") if isinstance(cfg.get("pit_loss"), dict) else {}
     cfg["pit_loss"] = {str(k): float(v) for k, v in pl.items()
                        if isinstance(v, (int, float)) and not isinstance(v, bool) and 5.0 < v < 180.0}
+    for name, lo, hi in (("pit_loss_caution", -60.0, 180.0), ("pit_lane_frac", 0.0, 0.6)):
+        pl = cfg.get(name) if isinstance(cfg.get(name), dict) else {}
+        cfg[name] = {str(k): float(v) for k, v in pl.items()
+                     if isinstance(v, (int, float)) and not isinstance(v, bool) and lo < v < hi}
     try:
         ver = int(cfg.get("config_version", 1))
     except (TypeError, ValueError, OverflowError):
@@ -715,6 +721,7 @@ class Frame:
     penalty_stops: Optional[tuple] = None  # (drive-throughs, stop-go penalties) still to serve
     side_cars: Optional[tuple] = None      # (car on the left, car on the right) when the sim itself says who is alongside
     pit_press_kpa: Optional[list] = None   # cold pressures set for the next pit stop, kPa (LF RF LR RR)
+    pit_open: Optional[bool] = None        # is the pit lane open to this car? None: the sim doesn't say
 
 
 class Reader:
@@ -2737,6 +2744,11 @@ class _RF2Family(Reader):
         sec = veh[102]
         local = 0 <= sec <= 2 and sc_info[108] == 5 and sc_info[110 + (sec + 2) % 3] == 1
         fr.flag = "fcy" if veh[505] else ("yellow" if local else ("blue" if veh[504] == 6 else None))
+        # ScoringInfoV01.mYellowFlagState, the signed char right after mGamePhase (@108) and before mSectorFlag
+        # (@110): full-course states 2 = pits closed, 4 = pits open. 1 pending, 3 pit lead lap (open to some cars
+        # only), 5 last lap and 6 resume don't say whether this car may stop, so they stay unknown.
+        if fr.flag == "fcy" and sc_info[108] == 6:
+            fr.pit_open = {2: False, 4: True}.get(sc_info[109])
         return fr
 
 
@@ -3249,7 +3261,8 @@ class IRacingReader(Reader):
             "LapDistPct", "LapCompleted", "LapCurrentLapTime", "LapLastLapTime", "OnPitRoad", "PlayerTrackSurface",
             "FuelLevel", "PlayerCarPosition", "PlayerCarIdx", "SessionNum", "SessionState", "SessionFlags",
             "SessionTimeRemain", "WaterTemp", "OilTemp", "CarIdxPosition", "CarIdxF2Time", "IsOnTrack",
-            "CarLeftRight", "dpLFTireColdPress", "dpRFTireColdPress", "dpLRTireColdPress", "dpRRTireColdPress")
+            "CarLeftRight", "dpLFTireColdPress", "dpRFTireColdPress", "dpLRTireColdPress", "dpRRTireColdPress",
+            "PitsOpen")
     SIDES = {0: (False, False), 1: (False, False), 2: (True, False), 3: (False, True), 4: (True, True),
              5: (True, False), 6: (False, True)}     # CarLeftRight: off, clear, left, right, both, two left, two right
 
@@ -3340,6 +3353,8 @@ class IRacingReader(Reader):
         fr.flag = ("fcy" if fl & (_IR_FLAG_CAUTION | _IR_FLAG_CAUTION_WAVING) else
                    "yellow" if fl & (_IR_FLAG_YELLOW | _IR_FLAG_YELLOW_WAVING) else
                    "blue" if fl & _IR_FLAG_BLUE else None)
+        po = g("PitsOpen")                               # bool: "True if pit stop is allowed for the current player"
+        fr.pit_open = bool(po) if isinstance(po, bool) else None
         me, pos, f2 = g("PlayerCarIdx"), g("CarIdxPosition"), g("CarIdxF2Time")
         if me is not None and pos and f2 and 0 <= me < len(pos) and fr.position > 0 and ses["type"] == "race":
             by_pos = {p: i for i, p in enumerate(pos) if p > 0}
@@ -11480,10 +11495,19 @@ class RacePlan:
     last_lap: int = 0                   # the lap the race ends on
     fpl: float = 0.0                    # fuel a lap this was worked out with
     game: str = ""
+    limit: str = "fuel"                 # what ends the stint first: "fuel", or "energy" (virtual energy)
+    efits: Optional[bool] = None        # would the energy of a stop right now reach the end? None: no energy data
 
     def words(self):
         """The plan in one or two short sentences."""
         u = fuel_unit(self.game)
+        if self.stops and self.limit == "energy":
+            if self.stops == 1:
+                fuel = (f" Add about {self.fuel_add:.0f} {fuel_unit(self.game, round(self.fuel_add))} when you do."
+                        if self.fuel_add else "")
+                return f"Energy is the limit, not fuel. We need to stop by lap {self.stop_by}.{fuel}"
+            return (f"Energy is the limit, not fuel. {self.stops} stops to go, the next by lap {self.stop_by}. "
+                    "Fill it up each time.")
         if not self.stops:
             if self.reason == "save":
                 return f"No stop. Save {self.save:.2f} {u} a lap and we make the end."
@@ -11793,6 +11817,7 @@ class Crew:
     def _track_stops(self, f, now, moving):
         """Refuels (fuel climbs a little each frame in most sims) and tyre/repair-only stops (stationary in the box).
         Each pit visit starts at most one new stint."""
+        self._caution_pace_track(f, now)
         self._time_pit_visit(f, now)
         if not f.in_pit:
             self._stop_t, self._stop_counted = None, False
@@ -11839,6 +11864,72 @@ class Crew:
         v = (self.cfg.get("pit_loss") or {}).get(self._pit_key(f)) if f else None
         return float(v) if isinstance(v, (int, float)) and 5.0 < v < 180.0 else None
 
+    def pit_loss_caution(self, f):
+        """What a pit stop costs here under safety car or full-course yellow, against staying out at the caution's
+        pace: measured this session or in an earlier race at this track. None until one has been timed. It can be
+        around zero or below where the pit lane is quicker than the queue behind the safety car."""
+        v = (self.cfg.get("pit_loss_caution") or {}).get(self._pit_key(f)) if f else None
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and -60.0 < v < 180.0 else None
+
+    def pit_lane_frac(self, f):
+        """The share of the lap between pit entry and pit exit, from timed stops at this track (None before one)."""
+        v = (self.cfg.get("pit_lane_frac") or {}).get(self._pit_key(f)) if f else None
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0.0 < v < 0.6 else None
+
+    def _caution_pace_track(self, f, now):
+        """Follow the car's progress round the lap while a caution is out, so the pace being run under it can be
+        measured (see _caution_pace). Cleared when the caution ends, the clock jumps or the car goes backwards."""
+        cp = getattr(self, "_cp", None)
+        if f.session != "race" or f.flag not in self.CAUTION_FLAGS:
+            if cp is not None:
+                self._cp = None
+            return
+        if f.in_pit:
+            return
+        at = f.laps_done + f.pct
+        if cp is None or cp["gen"] != getattr(self, "_gen", 0):
+            cp = self._cp = {"gen": getattr(self, "_gen", 0), "t0": now, "xs": deque()}
+        xs = cp["xs"]
+        if xs and (now - xs[-1][0] > 2.0 or at < xs[-1][1] - 0.001 or at - xs[-1][1] > 0.05):
+            xs.clear()                                   # a pause, a pit visit or a jump: start the window again
+        xs.append((now, at))
+        while xs and now - xs[0][0] > 25.0:
+            xs.popleft()
+
+    def _caution_pace(self, now):
+        """Seconds a lap at the pace being run under this caution, or None until it has been run for long enough:
+        at least ten seconds of track running, not counting the first five while the field is still slowing."""
+        cp = getattr(self, "_cp", None)
+        if not cp:
+            return None
+        xs = [x for x in cp["xs"] if x[0] >= cp["t0"] + 5.0]
+        if len(xs) < 2 or now - xs[-1][0] > 2.0:
+            return None
+        took, gone = xs[-1][0] - xs[0][0], xs[-1][1] - xs[0][1]
+        if took < 10.0 or gone < 0.002:
+            return None
+        pace = took / gone
+        return pace if 20.0 < pace < 3600.0 else None
+
+    def _caution_stop_cost(self, f, now):
+        """What a stop costs under this caution: (seconds, the green-flag cost or None, measured?) or None.
+        A caution stop timed at this track is used as it is. Without one it is worked out from the green-flag
+        stop. With T the time from pit entry to pit exit (limiter and stationary time, the same under any flag),
+        p the share of the lap the pit lane bypasses, Lg the green lap time and Lc the lap time being run under
+        this caution, the track the pit lane bypasses takes p*Lg at racing speed and p*Lc at the caution's pace:
+            green cost    Cg = T - p*Lg          (what the stop timer measures)
+            caution cost  Cc = T - p*Lc = Cg - p*(Lc - Lg) = Cg - p*Lg*(Lc/Lg - 1)
+        So the saving is the extra time the field needs for the bypassed stretch; the stationary time isn't
+        touched. p comes from the timed green stop; without it, Cg, Lg or Lc there is no estimate."""
+        green = self.pit_loss(f)
+        got = self.pit_loss_caution(f)
+        if got is not None:
+            return (got, green, True)
+        p, lc, lg = self.pit_lane_frac(f), self._caution_pace(now), self.avg_lap()
+        if green is None or p is None or lc is None or not lg:
+            return None
+        return (min(green, green - p * (lc - lg)), green, False)
+
     def _time_pit_visit(self, f, now):
         """Time each race pit stop from pit-lane entry to exit and take off what that stretch of track costs at
         racing speed: what's left is the stop's real cost. Said once at the pit exit and kept for the track."""
@@ -11850,7 +11941,11 @@ class Crew:
                 served = bool(f.penalty_stops and any(f.penalty_stops))
                 self._pit_visit = v = {"t": now, "at": f.laps_done + f.pct, "stopped": False, "ok": not served,
                                        "seen": now}
+                # a stop under caution is timed against the caution's pace and kept apart from the green ones
+                v["flags"] = {f.flag in self.CAUTION_FLAGS}
+                v["pace"] = self._caution_pace(now)
             elif v is not None:
+                v.setdefault("flags", set()).add(f.flag in self.CAUTION_FLAGS)
                 if now - v["seen"] > 2.0:                # the game was paused: the clock no longer means anything
                     v["ok"] = False
                 if f.speed < 1.0:
@@ -11866,6 +11961,36 @@ class Crew:
         gone, took = (f.laps_done + f.pct) - v["at"], now - v["t"]
         if not (v["ok"] and v["stopped"] and now - v["seen"] <= 2.0 and lap and 0.0 < gone < 0.6
                 and 8.0 < took < 300.0 and f.session == "race"):
+            return
+        flags = v.get("flags") or {False}
+        flags.add(f.flag in self.CAUTION_FLAGS)
+        with _CFG_LOCK:                                  # the lap share the pit lane bypasses: the same under any flag
+            d = self.cfg.get("pit_lane_frac")
+            if not isinstance(d, dict):
+                d = self.cfg["pit_lane_frac"] = {}
+            was = d.get(self._pit_key(f))
+            d[self._pit_key(f)] = round(gone if not isinstance(was, (int, float)) else 0.5 * (was + gone), 4)
+        if True in flags:
+            # a caution was out for some or all of the visit: it says nothing about a green-flag stop. Entered
+            # and left under it with its pace known, it is a caution stop: time lost against staying out.
+            pace = v.get("pace")
+            if flags != {True} or not pace:
+                return
+            loss = took - gone * pace
+            if not -60.0 < loss < 180.0:
+                return
+            old = self.pit_loss_caution(f)
+            keep = loss if old is None else (0.5 * (old + loss) if loss <= old + 20.0 else old)
+            with _CFG_LOCK:
+                d = self.cfg.get("pit_loss_caution")
+                if not isinstance(d, dict):
+                    d = self.cfg["pit_loss_caution"] = {}
+                d[self._pit_key(f)] = round(keep, 1)
+            if f.game != "TEST":
+                save_config_async(self.cfg)
+            if self.on("strategist") and not self.race_finished:
+                cost = f"about {round(loss)} seconds" if loss >= 2.0 else "next to nothing"
+                self.say("strategist", f"Stop done. Under caution that cost {cost}.", now)
             return
         loss = took - gone * lap
         if not 5.0 < loss < 180.0:
@@ -12852,20 +12977,41 @@ class Crew:
             fits = True
         elif refuel and usable:
             fits = short <= usable - f.fuel + 0.05
-        stops = max(fuel_stops, owed)
+        # virtual energy (a fraction of a full allowance; a stop restores all of it): in the cars that have it the
+        # stint ends when the first of fuel and energy runs out, so the plan takes the tighter of the two
+        epl = self.energy_per_lap(f) if (f.energy is not None and f.energy > 0 and refuel) else None
+        e_stops, e_by, efits = 0, None, None
+        if epl and 0.002 < epl < 0.6:
+            e_short = (togo + 0.3) * epl - f.energy          # same margin as fuel: 0.3 of a lap in hand
+            efits = (togo + 0.3) * epl <= 1.0
+            if e_short > 0 and e_short / max(togo, 1) >= 0.08 * epl:    # less than that is saved, not stopped for
+                e_stops = max(1, math.ceil(e_short))                    # each stop gives one full allowance
+                e_by = max(lap_no, min(last, int(f.laps_done + f.pct + f.energy / epl - 0.3)))
+            if efits is False and fits:
+                fits = False                                 # the fuel would reach the end, the energy wouldn't
+        stops = max(fuel_stops, e_stops, owed)
         if not stops:
             return RacePlan(0, None, 0.0, "save" if save else "none", save=save, short=short, fits_now=fits,
-                            last_lap=last, fpl=fpl, game=f.game)
-        if fuel_stops:
+                            last_lap=last, fpl=fpl, game=f.game, efits=efits)
+        limit = "fuel"
+        if fuel_stops or e_stops:
             reason = "fuel"
-            stop_by = max(lap_no, min(last, int(f.laps_done + f.pct + f.fuel / fpl - 0.3)))
-            add = float(math.ceil(short)) if fuel_stops == 1 and stops == 1 else None
+            f_by = max(lap_no, min(last, int(f.laps_done + f.pct + f.fuel / fpl - 0.3))) if fuel_stops else None
+            if e_stops and (f_by is None or e_by < f_by):
+                limit, stop_by = "energy", e_by
+            else:
+                stop_by = f_by
+            if fuel_stops:
+                add = float(math.ceil(short)) if fuel_stops == 1 and stops == 1 else None
+            else:                                            # stopping for energy: take the fuel that was being saved
+                add = (float(math.ceil(short)) if short > 0 else 0.0) if stops == 1 else None
+                save = 0.0
         else:
             reason = "planned"
             stop_by = max(lap_no, last - 1)
             add = float(math.ceil(short)) if (short > 0 and refuel) else 0.0
         return RacePlan(stops, stop_by, add, reason, save=save if not refuel else 0.0, short=short, fits_now=fits,
-                        last_lap=last, fpl=fpl, game=f.game)
+                        last_lap=last, fpl=fpl, game=f.game, limit=limit, efits=efits)
 
     def plan_report(self, f):
         """Asked over the radio: what's the plan?"""
@@ -12888,6 +13034,9 @@ class Crew:
 
     def _stop_now_fuel(self, f, plan):
         """What to take if the stop is made right now, as words to follow a call to box."""
+        if plan.efits is False:                 # one allowance of energy doesn't reach the end from here
+            return ("Fill it up at the same stop. We'll still need one more for energy." if plan.short > 0 else
+                    "We'll still need one more stop for energy.")
         if plan.short <= 0 or f.game in NO_REFUEL_GAMES:
             return "No fuel needed, we're good to the end." if plan.stops <= 1 else "We still owe another stop after it."
         if plan.fits_now is None:
@@ -12898,23 +13047,44 @@ class Crew:
                     f"Take {add} {fuel_unit(f.game, add)}. We still owe another stop after it.")
         return "Fill it up at the same stop. We'll still need one more for fuel."
 
-    def _caution_call(self, f, plan):
-        """Safety car or full-course yellow: is this the lap to stop? A stop under caution costs less than one
-        at racing speed, so it's worth taking if a stop is owed anyway and the fuel taken now reaches the end."""
+    def _caution_call(self, f, plan, now=None, pits="", cost=True):
+        """Safety car or full-course yellow: is this the lap to stop? (text, whether it's a call to box).
+        A stop owed anyway is worth taking now if the fuel taken reaches the end; it is only called cheap when
+        the number says so (_caution_stop_cost), and the pit lane's state decides how the call to box is worded:
+        pits False = known closed, True = known open, None = can't be read, "" = this sim doesn't tell."""
         if not plan.stops:
             if self.laps_to_go(f) < 2.0:
-                return None
+                return None, False
             if plan.reason == "save":
-                return "No stop needed, stay out. Use the caution to save fuel."
-            return "No stop needed to reach the end. Stay out."
+                return "No stop needed, stay out. Use the caution to save fuel.", False
+            return "No stop needed to reach the end. Stay out.", False
+        lead = ("Pits are closed. Box when they open" if pits is False else
+                "Box when the pits open" if pits is None else "Box this lap")
+        ci = self._caution_stop_cost(f, now) if (cost and now is not None) else None
+        cheap, words = None, ""
+        if ci is not None:
+            cc, green, _measured = ci
+            a = "next to nothing" if cc < 2.0 else f"about {round(cc)} seconds"
+            if green is None:
+                words = f"a stop under caution costs {a} here"
+            elif cc <= green - 3.0 and cc <= 0.8 * green:
+                cheap, words = True, f"a stop now costs {a} instead of {round(green)}"
+            else:
+                cheap, words = False, f"a stop now costs {a}, no less than under green"
+        must = plan.stop_by <= f.laps_done + 1
+        if cheap is False and not must:
+            return (f"No saving under this caution: {words}. Stay out and stop by lap {plan.stop_by} as planned.",
+                    False)
+        tail = f", {words}" if words else ""
         if plan.fits_now is None:
-            return "Box this lap. We still owe a stop and it costs less under caution."
+            return f"{lead}. We still owe a stop{' and ' + words if words else ''}.", True
         if plan.fits_now:
-            return "Box this lap, the stop is cheap under caution. " + self._stop_now_fuel(f, plan)
-        if plan.stops == 1 and plan.stop_by > f.laps_done + 1:
-            return "Stay out. It's too early to fuel to the end, so a stop now only adds a second one."
-        return ("Box this lap and fill it up, the stop is cheap under caution. "
-                "That won't reach the end, we still need a second stop.")
+            return f"{lead}{tail}. " + self._stop_now_fuel(f, plan), True
+        if plan.stops == 1 and not must:
+            what = "run to the end on energy" if plan.efits is False else "fuel to the end"
+            return f"Stay out. It's too early to {what}, so a stop now only adds a second one.", False
+        return (f"{lead} and fill it up{tail}. "
+                f"That won't reach the end, we still need a second stop.", True)
 
     def _replan(self, f, now, line):
         """Re-plan the race when it changes: a caution, fuel use or race length drifting, rain arriving or
@@ -12926,19 +13096,42 @@ class Crew:
         if R is None or R["tok"] != tok:
             R = self._rp = {"tok": tok, "caution_t": None, "caution_said": False, "clear_t": None, "green": 9,
                             "line": False, "base": None, "stint": None, "sig": (None, False), "cand": None,
-                            "rain_seen": set(), "dmg_t": None, "dmg_said": set()}
+                            "rain_seen": set(), "dmg_t": None, "dmg_said": set(), "box_wait": False,
+                            "e_said": set()}
         S = self.strat
         # 1. caution: one call per caution period, a moment after race control's own call
         if f.flag in self.CAUTION_FLAGS:
             R["clear_t"], R["green"] = None, 0
             if R["caution_t"] is None:
                 R["caution_t"] = now
-            if not R["caution_said"] and now - R["caution_t"] >= 2.0:
+            # with no caution stop timed here but a green one to work from, the call waits (up to 25 s) for this
+            # caution's pace to be measured, so that it can say what the stop costs
+            wait = (self.pit_loss_caution(f) is None and self.pit_loss(f) is not None
+                    and self.pit_lane_frac(f) is not None and self._caution_pace(now) is None
+                    and now - R["caution_t"] < 25.0 and not f.in_pit)
+            if not R["caution_said"] and now - R["caution_t"] >= 2.0 and not wait:
                 R["caution_said"] = True
                 plan = None if f.in_pit else self.race_plan(f)
                 if plan is not None:
-                    self.say("strategist", self._caution_call(f, plan), now)
+                    # iRacing closes the pits when a caution comes out: if it can't be read, say so in the call
+                    pits = f.pit_open if (f.pit_open is not None or f.game == "iRacing") else ""
+                    text, box = self._caution_call(f, plan, now, pits)
+                    R["box_want"], R["box_wait"] = bool(box), bool(box and pits is False)
+                    if text:
+                        self.say("strategist", text, now)
+            elif f.in_pit:
+                R["box_want"] = R["box_wait"] = False
+            elif R.get("box_want") and not R["box_wait"] and f.pit_open is False:
+                R["box_wait"] = True                     # called in, and the pits have closed since: once
+                self.say("strategist", "Pits are closed. Hold the stop and box when they open.", now)
+            elif R["box_wait"] and f.pit_open:
+                R["box_want"] = R["box_wait"] = False    # the pits have opened: the call to box, once
+                plan = self.race_plan(f)
+                text, box = self._caution_call(f, plan, now, True, cost=False) if plan is not None else (None, False)
+                if box:
+                    self.say("strategist", "Pits are open. " + text, now)
         elif R["caution_t"] is not None:
+            R["box_want"] = R["box_wait"] = False
             if R["clear_t"] is None:
                 R["clear_t"] = now
             elif now - R["clear_t"] >= 5.0:
@@ -13002,6 +13195,10 @@ class Crew:
         was, R["sig"] = R["sig"], sig
         if plan is None:
             return
+        if (plan.stops and plan.limit == "energy" and self.stint not in R["e_said"]
+                and f.flag not in self.CAUTION_FLAGS and not f.in_pit):
+            R["e_said"].add(self.stint)         # once a stint: the fuel plan's own calls don't know about energy
+            self.say("strategist", f"Energy is the limit, not fuel. We need to stop by lap {plan.stop_by}.", now)
         base = R["base"]
         if base is None or R["stint"] != self.stint:
             if sig[1]:                          # the plan for this stint has been said: measure drift from it
@@ -13040,6 +13237,8 @@ class Crew:
         if d_laps:
             n = _say_laps(abs(d_laps))
             lead = f"The race is {n} longer than we thought." if d_laps > 0 else f"The race is {n} shorter than we thought."
+        elif plan.limit == "energy":
+            lead = "Energy update."
         elif kind in ("more",):
             lead = "Fuel use has gone up."
         elif plan.fpl < base.fpl - 0.005:
