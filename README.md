@@ -43,10 +43,11 @@ through every tab.
 | ![Phone screen with live delta, lap, fuel and focus](docs/media/phone-screen.png) | ![Session report](docs/media/reports.png) |
 | **Phone screen**: live delta, lap, fuel and focus on a phone or tablet on the same Wi-Fi. | **Reports**: a written report for each session. |
 
-![In-game overlay: delta, coach's tip, pedal trace with ABS in amber and traction control in violet, steering, pedal gauges, radar and tyre grid](docs/media/overlay.png)
+![Three overlays on the race screen: pedals and telemetry, with delta, coach's tip, pedal trace with ABS in amber and traction control in violet, steering and pedal gauges; a see-through radar; and see-through tyre temperatures and pressures](docs/media/overlay.png)
 
-**In-game overlay** (simulated data): delta and the coach's tip, the pedal trace with ABS (amber) and traction control
-(violet), steering, pedal gauges, radar and tyres.
+**On the race screen** (simulated data, drawn background): pedals and telemetry together (delta, the coach's tip, the
+pedal trace with ABS in amber and traction control in violet, steering and the pedal gauges); the radar; and the tyres.
+The radar and the tyres are see-through, and you place each of the three wherever you like.
 
 ## SimHub dashboard
 
@@ -131,10 +132,10 @@ with SimHub. iRacing has no tyre calls, and the rally games have no spotter (see
   class from WEC, IMSA and Le Mans Series timing, Formula 1 pole laps since 1994, and real Formula 1 corner speeds.
 - **Overlay and phone screen:** a click-through overlay with your delta and live pedals: brake and throttle gauges
   with target bands, and a scrolling trace of both over your best lap (dashed). The trace marks where ABS and
-  traction control cut in, and under it runs your steering. Beside it are a proximity radar and a live tyre
-  temperature and pressure grid. Each part can be switched off. SimCoach's built-in overlay solves
-  your live pedal telemetry needs, so you do not need a separate input trace app just to see your braking and
-  throttle curves. There's also a live page for a phone or tablet on the same Wi-Fi.
+  traction control cut in, and under it runs your steering. The proximity radar and the live tyre
+  temperatures and pressures are see-through overlays of their own, each placed and sized separately. SimCoach's
+  built-in overlay solves your live pedal telemetry needs, so you do not need a separate input trace app just to see
+  your braking and throttle curves. There's also a live page for a phone or tablet on the same Wi-Fi.
 - **SimHub dashboard:** the coaching on any SimHub screen, installed with one click; see
   [SimHub dashboard](#simhub-dashboard).
 - **Talk to it:** push-to-talk with offline speech recognition; optional AI answers, banter, setup briefings
@@ -157,12 +158,14 @@ Not in the download yet.
 - **Steering trace:** the last few seconds of your steering, with the wheel's angle, over your best lap's (dashed)
   when that lap is your own.
 - **Proximity radar:** the cars within 20 metres, seen from above with your car pointing up. A car alongside turns
-  red and lights up that side.
-- **Tyre grid:** each tyre's temperature and pressure, live. Blue is cold, green is in the window, red is too hot,
-  and where the sim shares them you see the left, middle and right of the tread. The colours use RaceRoom's own
-  cold and hot marks there, and 60 and 105 °C in every other sim.
-- **Switch any part off** in the overlay's right-click menu. If you had hidden the pedal gauges, the new parts start
-  hidden too.
+  red and lights up that side. A see-through overlay of its own.
+- **Tyres:** each tyre's temperature and pressure, live, in another see-through overlay. Blue is cold, green is in the
+  window, red is too hot, and where the sim shares them you see the left, middle and right of the tread. The colours
+  use RaceRoom's own cold and hot marks there, and 60 and 105 °C in every other sim.
+- **On the race screen, where you want them:** the Overlay button puts all three on the screen: pedals and telemetry,
+  radar, tyres. Drag each one anywhere, right-click it to hide it (or to pick one of three sizes for the radar and the
+  tyres), then lock them: clicks pass through to the game. Wheel buttons can show and hide the radar and the tyres too.
+  If you had hidden the pedal gauges, the new parts start hidden too.
 - **Only what your sim shares:** the overlay says so when a sim doesn't share something.
 
 | Sim | ABS | Traction control | Steering | Radar | Tyres |

@@ -41,7 +41,7 @@ Needs `numpy`, `openai` and `pyflakes` (and `tkinter` for `--gui`).
 | test_session_repeat / test_lap_talk | once-a-day briefing, skip / full briefing; short debriefs, fair coaching |
 | reference library files | every lap in `references/` is valid (`tools/references/check_library.py`) |
 | net_test_update_check | update check, installer download checked against the release's published SHA-256 (`--network`) |
-| test_overlay_live | overlay data from every sim: ABS / TC cutting in, steering, cars for the radar, tread temperatures; the radar's geometry, tyre colours |
+| test_overlay_live | overlay data from every sim: ABS / TC cutting in, steering, cars for the radar, tread temperatures; the radar's geometry, tyre colours, each overlay's saved place and size |
 | gui_test_app | Settings, Simple view, welcome box, setup sheet confirm, overlay SETUP button, phone page, update banner (`--gui`) |
 
 ## Releasing a new version

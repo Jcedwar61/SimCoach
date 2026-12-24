@@ -74,9 +74,11 @@ What's new (latest updates)
       Corsa with Custom Shaders Patch. ABS only: iRacing and Automobilista 2.
     * Steering trace: every sim. In degrees in AC EVO, Le Mans Ultimate, rFactor 2, RaceRoom and iRacing, as a
       percentage in the others.
-    * Radar: every circuit sim. Assetto Corsa needs Custom Shaders Patch or CrewChiefEx.
-    * Tyre temperature and pressure grid: every sim except iRacing, EA WRC and DiRT Rally 2.0. The left,
-      middle and right of the tread in Assetto Corsa, Le Mans Ultimate, rFactor 2 and RaceRoom.
+    * Radar, a see-through overlay of its own that you place anywhere on the race screen: every circuit sim.
+      Assetto Corsa needs Custom Shaders Patch or CrewChiefEx.
+    * Tyre temperatures and pressures, another see-through overlay of its own: every sim except iRacing,
+      EA WRC and DiRT Rally 2.0. The left, middle and right of the tread in Assetto Corsa, Le Mans Ultimate,
+      rFactor 2 and RaceRoom.
     * The overlay says so when a sim doesn't share something. All of this has been tested with simulated data,
       not yet in the games themselves.
     * Shared laps are added by themselves again: GitHub switched off the trigger the library's check used on
@@ -458,13 +460,19 @@ Race crew (Engineer, Strategist & Spotter)
 
 In-game overlay (Overlay button, top right)
 -------------------------------------------
-  - Borderless, always-on-top panel. Drag it anywhere (position is saved). Right-click to show/hide pedal
-    gauges, the steering trace, the radar and the tyre grid, reset position, lock it, or close it.
+  - Three overlays on the race screen: pedals and telemetry together, the radar, and the tyres. The Overlay
+    button puts them all on, or takes them all off. They stay on top of the game. Drag each one anywhere (its
+    place is saved).
+  - Right-click any of them to hide or show each overlay, reset its position or lock them; on the pedals and
+    telemetry one also to show/hide the pedal gauges and the steering trace. A hidden overlay stays hidden until
+    you show it again.
+  - The radar and the tyres are see-through: only the rings, cars, tyres and numbers are drawn. Until you lock the
+    overlays they have a handle at the top to drag. Right-click them for small, medium or large.
   - Lock overlay (the "Lock overlay" button on the main window, or "Lock (clicks go through to the game)"
-    in the right-click menu; Windows only): makes the overlay click-through so mouse clicks pass straight
-    to the sim and it never steals focus.
-  - Displays live delta to your best lap, the latest coach/crew message, live BRAKE and THROTTLE pressure
-    gauges with target bands from your reference lap (TOO MUCH / ENOUGH / TOO LITTLE, plus LOCK-UP and
+    in the right-click menu; Windows only): makes all three click-through so mouse clicks pass straight
+    to the sim and they never steal focus. The handles disappear.
+  - Pedals and telemetry: live delta to your best lap, the latest coach/crew message, live BRAKE and THROTTLE
+    pressure gauges with target bands from your reference lap (TOO MUCH / ENOUGH / TOO LITTLE, plus LOCK-UP and
     WHEELSPIN flash alerts), and a scrolling pedal trace of about four seconds against your best lap.
   - ABS and traction control: the brake line turns amber where ABS cuts in, the throttle line turns violet
     where traction control does, and the ABS / TC lamps light up. A dimmed lamp: this sim doesn't say.
@@ -473,8 +481,7 @@ In-game overlay (Overlay button, top right)
   - Radar: the cars within 20 metres, seen from above with your car pointing up. A car alongside turns red and
     lights up that side. In iRacing, which shares no positions, a car that isn't alongside is a bar ahead or
     behind. If left and right are swapped, the spotter's swap setting turns the radar too.
-  - Tyre grid: each tyre's temperature (°C) and pressure (psi): blue cold, green in the window, red too hot.
-  - Hide or show each part from the right-click menu.
+  - Tyres: each tyre's temperature (°C) and pressure (psi): blue cold, green in the window, red too hot.
   - SimCoach's built-in overlay solves your live pedal telemetry needs, so you do not need a separate input
     trace app just to see your braking and throttle curves.
 
@@ -512,9 +519,9 @@ Tabs & settings
       to OpenAI and falls back to offline recognition if the connection drops). Supports Microsoft neural
       voices, Google voices, and local neural voices.
     * Wheel buttons: bind Push-to-talk (hold), Repeat last message, Mute/unmute coach, Braking tones
-      on/off, Show/hide overlay, Start/stop a data capture, and Show/hide the setup sheet. Works while the
-      game has focus (F8 is the keyboard fallback for push-to-talk). "Check wheel and pedals" runs the
-      guided test on its own.
+      on/off, Show/hide the overlays, the radar or the tyres, Start/stop a data capture, and Show/hide the setup
+      sheet. Works while the game has focus (F8 is the keyboard fallback for push-to-talk). "Check wheel and
+      pedals" runs the guided test on its own.
     * Coaching: talk level (Quiet / Normal / Chatty), Coach personality (Apex all-round pro, Rotation,
       Composed, Feel, Exit, or Data; say e.g. "data coach" or "switch to composed style" on the radio),
       braking tones, "I'm new to this", "Tell me why when I spin or crash", split deltas, auto-start, F1 UDP

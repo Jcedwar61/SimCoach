@@ -239,9 +239,17 @@ def run():
         app._ov_menu(types.SimpleNamespace(x_root=0, y_root=0))
         app.tk.Menu = real
         check("Show / hide setup sheet" in labels, "overlay menu has the setup sheet item")
-        check({"Hide steering trace", "Hide radar", "Hide tyre grid"} <= set(labels), "and one for each new part")
+        check({"Hide steering trace", "Hide pedals & telemetry", "Show radar", "Show tyres"} <= set(labels), "and one for each new part")
         # overlay: steering, radar, tyre grid, ABS / TC marks, and switching each part
-        check(app.ov_steer and app.ov_rad and app.ov_ty and app.ov_g, "the overlay opens with every part")
+        check(app.ov_steer and app.ov_g and app.radar.win is None and app.tyres.win is None,
+              "the main overlay opens with its parts; radar and tyres are separate")
+        app.toggle_overlays()
+        check(not any(app._ov_is_open(k) for k in ("main", "radar", "tyres")), "the Overlay button takes everything off")
+        app.toggle_overlays()
+        check(all(app._ov_is_open(k) for k in ("main", "radar", "tyres")), "and puts all three on")
+        rad, ty = app.radar, app.tyres
+        check(all(o.cv.cget("bg") == app.OV_KEY and not any(o.cv.itemcget(i, "fill") in (sc.C["bg"], sc.C["panel"]) for i in o.cv.find_all())
+                  for o in (rad, ty)), "radar and tyres are see-through: no panel behind them")
         co = app.coach
 
         def show(n, game="ACC", **k):
@@ -255,31 +263,35 @@ def run():
                 co.last_frame, co.frame_mono = f, time.monotonic()
                 pump(0.05)
 
-        def shown(item):
-            return cv.itemcget(item, "state") != "hidden"
+        def shown(item, on=None):
+            return (on or cv).itemcget(item, "state") != "hidden"
         errs = []
-        real_log, app.log = app.log, lambda m: (errs.append(m) if "Overlay error" in str(m) else None, real_log(m))
+        real_log, app.log = app.log, lambda m: (errs.append(m) if "overlay error" in str(m).lower() else None, real_log(m))
         show(12, around=[(3.0, 0.0), (0.0, 12.0)], abs_on=True, tc_on=False, steer_deg=-81.0,
              tyre_temps=[90, 80, 40, 120], tyre_press=[27.0, 27.1, 26.0, 28.0])
         cv = app.ov_cv
-        check(shown(app.ov_rad["glow"]["right"]) and not shown(app.ov_rad["glow"]["left"])
-              and sum(shown(i) for i in app.ov_rad["cars"]) == 2, "radar: two cars, one on the right")
+        check(shown(rad.glow["right"], rad.cv) and not shown(rad.glow["left"], rad.cv)
+              and sum(shown(i, rad.cv) for i in rad.cars) == 2, "radar: two cars, one on the right")
         check(any(shown(i) for i in app.ov_aid["abs"]["segs"]) and not any(shown(i) for i in app.ov_aid["tc"]["segs"])
               and app.ov_aid["abs"]["state"] == "on" and app.ov_aid["tc"]["state"] == "off", "ABS drawn on the brake line, TC off")
         check(cv.itemcget(app.ov_steer["val"], "text") == "81°  L" and shown(app.ov_steer["line"]), "steering trace with degrees")
-        T = [(cv.itemcget(q["temp"], "text"), cv.itemcget(q["psi"], "text")) for q in app.ov_ty["cells"]]
+        T = [(ty.cv.itemcget(q["temp"], "text"), ty.cv.itemcget(q["psi"], "text")) for q in ty.cells]
         check(T == [("90°", "27.0"), ("80°", "27.1"), ("40°", "26.0"), ("120°", "28.0")], f"tyre grid ({T})")
         time.sleep(0.3)
         show(8, "EA WRC")
         check(app.ov_aid["abs"]["state"] == "none", "ABS unknown for this sim")
-        check("doesn't share" in cv.itemcget(app.ov_ty["msg"], "text") and "EA WRC" in cv.itemcget(app.ov_ty["msg"], "text")
-              and "rally" in cv.itemcget(app.ov_rad["msg"], "text").lower(), "says what this sim doesn't share")
-        for key in ("overlay_steer", "overlay_radar", "overlay_tyres", "overlay_pedals"):
+        check("EA WRC doesn't share" in ty.cv.itemcget("msg", "text") and not shown(ty.cells[0]["edge"], ty.cv)
+              and "rally" in rad.cv.itemcget("msg", "text").lower(), "says what this sim doesn't share")
+        for o in (rad, ty):
+            o.said = (o.said[0], time.monotonic() - 11)
+        show(8, "EA WRC")
+        check(not ty.cv.itemcget("msg", "text") and not rad.cv.itemcget("msg", "text"), "...for ten seconds, then the screen is clear")
+        for key in ("overlay_steer", "overlay_pedals"):
             app._ov_toggle_part(key)
             show(3)
-        check(not (app.ov_steer or app.ov_rad or app.ov_ty or app.ov_g) and app.overlay_win.winfo_width() == 380,
+        check(not (app.ov_steer or app.ov_g) and app.overlay_win.winfo_width() == 380,
               f"every part can be hidden: back to the small delta box ({app.overlay_win.winfo_width()})")
-        for key in ("overlay_pedals", "overlay_tyres", "overlay_radar", "overlay_steer"):
+        for key in ("overlay_pedals", "overlay_steer"):
             app._ov_toggle_part(key)
             show(3, around=[], tyre_temps=[90, 80, 40, 120])
         app.cfg["overlay_pos"] = [1150, 700]
@@ -301,8 +313,75 @@ def run():
         app._ov_place()
         show(3, abs_on=True, steer_deg=90.0)
         check(app.ov_aid["abs"]["state"] == "on" and app.ov_cv.itemcget(app.ov_steer["val"], "text") == "90°  R", "ABS and steering live")
+        # the radar window: placed, sized and closed on its own
+        ov_at = (o_.winfo_x(), o_.winfo_y())
+        check(rad.win.winfo_width() == rad.size[0] and app.cfg.get("radar_pos") is None, "the radar opens in its own window")
+        rx, ry = rad.win.winfo_rootx() + 50, rad.win.winfo_rooty() + 50
+
+        def mouse(kind, x, y):
+            rad.cv.event_generate(kind, x=50, y=50, rootx=x, rooty=y, **({"state": 0x100} if "Motion" in kind else {}))
+            root.update()
+        mouse("<ButtonPress-1>", rx, ry), mouse("<ButtonRelease-1>", rx, ry)
+        check(app.cfg.get("radar_pos") is None, "a click doesn't move it")
+        was = (rad.win.winfo_x(), rad.win.winfo_y())
+        mouse("<ButtonPress-1>", rx, ry), mouse("<B1-Motion>", rx - 120, ry - 90), pump(0.1), mouse("<ButtonRelease-1>", rx - 120, ry - 90)
+        check(app.cfg.get("radar_pos") == [was[0] - 120, was[1] - 90] and (o_.winfo_x(), o_.winfo_y()) == ov_at,
+              f"dragging moves the radar alone and saves its place ({was} -> {app.cfg.get('radar_pos')})")
+        small = rad.size
+        rad.resize("large")
+        show(3, around=[(3.0, 0.0)])
+        check(rad.size[0] > small[0] and shown(rad.glow["right"], rad.cv) and rad.win.winfo_width() == rad.size[0], "a bigger radar still works")
+        rad.resize("medium")
+        app.toggle_overlay()
+        show(4, around=[(-3.0, 0.0)])
+        check(app.overlay_win is None and shown(rad.glow["left"], rad.cv), "the radar keeps going with the main overlay closed")
+        app.toggle_overlay()
+        show(3, abs_on=True, steer_deg=90.0)
+        app.post(ov_cmd="radar")
+        pump(0.2)
+        check(rad.win is None and app.overlay_win is not None and ty.win is not None and app.cfg["overlay_radar"] is False,
+              "a wheel button closes the radar, not the others")
+        app.toggle_overlays()
+        app.toggle_overlays()
+        check(rad.win is None and app.overlay_win is not None and ty.win is not None, "a hidden radar stays hidden")
+        o_ = app.overlay_win
+        for which in ("main", "tyres"):
+            app.overlay_switch(which)
+        app.toggle_overlays()
+        check(all(app._ov_is_open(k) for k in ("main", "radar", "tyres")), "with all three hidden, the button brings them all back")
+        show(3, abs_on=True, steer_deg=90.0)
+        app.post(ov_cmd="radar")
+        pump(0.2)
+        app.toggle_overlay_lock()
+        styles = {}
+
+        class User32:                       # just enough of Windows to see which windows get the click-through style
+            def __init__(self):
+                self.GetAncestor = lambda h, _w: h
+                self.GetWindowLongPtrW = lambda h, _i: styles.get(h, 0)
+                self.SetWindowLongPtrW = lambda h, _i, v: styles.__setitem__(h, v)
+                self.SetWindowPos = lambda *a: 1
+        ids = {w.winfo_id() for w in (app.overlay_win, app.radar.win, ty.win) if w is not None}
+        app.radar.win is None and (app.radar.toggle(), ids.add(app.radar.win.winfo_id()))
+        check(app._ov_apply_lock(User32()) and {h for h, v in styles.items() if v & 0x20} == ids and len(ids) == 3,
+              "locking makes all three overlays click-through")
+        app.radar.close()
+        check(all(o.cv.itemcget("handle", "state") == "hidden" for o in (ty,)), "locked: no handle on the race screen")
+        app.toggle_overlay_lock()
+        app._ov_apply_lock(User32())
+        check(not any(v & 0x20 for h, v in styles.items() if h in (app.overlay_win.winfo_id(), ty.win.winfo_id())),
+              "and unlocking gives the mouse back")
+        check(ty.cv.itemcget("handle", "state") == "normal", "unlocked: the handle is back")
+        ty.resize("large")
+        show(8, tyre_temps=[90, 80, 40, 120])
+        check(ty.win.winfo_width() == ty.size[0] and ty.cv.itemcget(ty.cells[0]["temp"], "text") == "90°", "big tyres")
+        app.post(ov_cmd="radar")
+        pump(0.2)
+        check(rad.win is not None and [rad.win.winfo_x(), rad.win.winfo_y()] == app.cfg["radar_pos"], "and it comes back where it was")
+        rad.reset_pos()
         co.frame_mono = -1e9
         pump(0.4)
+        check(rad.idle and not any(shown(i, rad.cv) for i in rad.cars), "no sim: the radar is empty")
         check(app.ov_aid["abs"]["state"] == "none" and app.ov_cv.itemcget(app.ov_steer["val"], "text") == "",
               "telemetry stopped: the ABS lamp goes out and the steering reading clears")
         check(app._ov_idle and not errs, f"no sim: idle, and no overlay errors ({errs[:2]})")

@@ -110,8 +110,13 @@ DEFAULT_CONFIG = {
     "talk_level": 1,
     "overlay_pedals": True,
     "overlay_steer": True,                # steering trace under the pedal trace
-    "overlay_radar": True,                # proximity radar
-    "overlay_tyres": True,                # live tyre temperatures and pressures
+    "overlay_main": True,                 # which of the three overlays the Overlay button puts on the screen
+    "overlay_radar": True,                # proximity radar, a see-through overlay of its own
+    "radar_pos": None,
+    "radar_size": "medium",               # small, medium or large
+    "overlay_tyres": True,                # live tyre temperatures and pressures, another one
+    "tyres_pos": None,
+    "tyres_size": "medium",
     "overlay_locked": False,
     "overlay_pos": None,
     "coach_personality": "mansell",
@@ -396,9 +401,13 @@ def _sane_config(cfg):
             good = True
         if not good:
             cfg[k] = json.loads(json.dumps(dv))
-    op = cfg.get("overlay_pos")
-    if op is not None and not (isinstance(op, (list, tuple)) and len(op) >= 2 and _sane_num(op[0]) and _sane_num(op[1])):
-        cfg["overlay_pos"] = None
+    for k in ("overlay_pos", "radar_pos", "tyres_pos"):
+        op = cfg.get(k)
+        if op is not None and not (isinstance(op, (list, tuple)) and len(op) >= 2 and _sane_num(op[0]) and _sane_num(op[1])):
+            cfg[k] = None
+    for k in ("radar_size", "tyres_size"):
+        if cfg.get(k) not in ("small", "medium", "large"):
+            cfg[k] = "medium"
     if isinstance(cfg.get("spotter_swap"), list):
         cfg["spotter_swap"] = [g for g in cfg["spotter_swap"] if isinstance(g, str)]
     btns = cfg.get("buttons")
@@ -5014,7 +5023,8 @@ class Voice:
 
 BUTTON_ACTIONS = [("ptt", "Push-to-talk (hold)"), ("repeat", "Repeat last message"),
                   ("mute", "Mute / unmute coach"), ("tones", "Braking tones on / off"),
-                  ("overlay", "Show / hide overlay"), ("capture", "Start / stop a data capture"),
+                  ("overlay", "Show / hide the overlays"), ("radar", "Show / hide radar"),
+                  ("tyres", "Show / hide tyres"), ("capture", "Start / stop a data capture"),
                   ("sheet", "Show / hide the setup sheet")]
 
 
@@ -22588,6 +22598,286 @@ class SecondScreen:
                 pass
 
 
+class FloatOverlay:
+    """A see-through overlay of its own over the race screen: no panel, only what's drawn. Placed, sized and closed
+    separately from the main one. `app` is the App: its helpers keep all of them alike (on top, locked together)."""
+    KEY, NAME, ALPHA, EVERY = "", "", 0.85, 33
+    SCALE = {"small": 1.0, "medium": 1.4, "large": 2.0}
+    AT = (0.5, 0.62)             # where its middle and top go on the main screen until the driver moves it
+    INK = "#0b0f14"              # the dark edge that keeps it readable over bright tarmac
+    HANDLE = 18                  # room at the top for the handle
+
+    def __init__(self, app):
+        self.app, self.win, self.cv, self.after = app, None, None, None
+        self.seen, self.idle, self.said = None, False, ("", 0.0)
+        self.grab, self.moved = (0, 0), False
+
+    def toggle(self):
+        if self.win is not None:
+            self.close()
+            return
+        self.win = self.app._ov_window("SimCoach " + self.NAME.lower(), self.close, self.ALPHA)
+        self.reset()
+        self.build()
+        self.tick()
+        if self.app.cfg.get("overlay_locked"):
+            self.app.root.after(60, self.app._ov_apply_lock)
+
+    def close(self):
+        if self.after is not None:
+            try:
+                self.app.root.after_cancel(self.after)
+            except Exception:
+                pass
+            self.after = None
+        if self.win is not None:
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+        self.win = self.cv = None
+
+    def place(self):
+        """Where the driver left it, all of it on that monitor; or its first place on the main screen."""
+        a, (W, H) = self.app, self.size
+        pos = a.cfg.get(self.KEY + "_pos")
+        if pos:
+            x, y = a._ov_onscreen(*pos[:2])
+            area = a._ov_monitor(x, y)
+        else:
+            area = (0, 0, a.root.winfo_screenwidth(), a.root.winfo_screenheight())
+            x, y = int(area[2] * self.AT[0] - W / 2), int(area[3] * self.AT[1])
+        x, y = a._ov_fit(x, y, W, H, area)
+        self.win.geometry(f"{W}x{H}+{x}+{y}")
+
+    def build(self):
+        a, z = self.app, self.SCALE.get(self.app.cfg.get(self.KEY + "_size"), 1.4)
+        if self.cv is not None:
+            self.cv.destroy()
+        W, H = self.size = self.measure(z)
+        cv = self.cv = a.tk.Canvas(self.win, width=W, height=H, bg=a.OV_KEY, highlightthickness=0, bd=0)
+        cv.pack()
+        self.sig = None
+        self.paint(cv, z, W, H)
+        # Windows passes clicks on see-through parts to the game, so there's a handle to hold until it's locked
+        cv.create_rectangle(1, 1, W - 2, H - 2, outline=C["mut"], dash=(3, 4), tags=("handle",))
+        a._round_rect(cv, 1, 1, W - 1, self.HANDLE, 6, fill=C["panel2"], outline=C["mut"], tags=("handle",))
+        cv.create_text(W / 2, self.HANDLE / 2 + 1, text=self.NAME, fill=C["fg"], font=a._font(7, True), tags=("handle",))
+        self.show_handle()
+        cv.bind("<ButtonPress-1>", self.press)
+        cv.bind("<B1-Motion>", self.drag)
+        cv.bind("<ButtonRelease-1>", self.release)
+        cv.bind("<Button-3>", self.menu)
+        self.place()
+
+    def show_handle(self):
+        if self.cv is not None:
+            self.cv.itemconfigure("handle", state="hidden" if self.app.cfg.get("overlay_locked") else "normal")
+
+    def text(self, tag, x, y, size, **kw):
+        """Text with a dark edge. Every copy carries `tag`, so one itemconfigure changes the words."""
+        font = self.app._font(size, True)
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            self.cv.create_text(x + dx, y + dy, text="", fill=self.INK, font=font, tags=(tag,), **kw)
+        self.cv.create_text(x, y, text="", fill="#ffffff", font=font, tags=(tag,), **kw)
+
+    def say(self, why):
+        """A note about what this sim doesn't share: there for ten seconds, then out of the way of the race."""
+        now = time.monotonic()
+        if why != self.said[0]:
+            self.said = (why, now)
+        text = why if now - self.said[1] < 10.0 else ""
+        if self.cv.itemcget("msg", "text") != text:
+            self.cv.itemconfigure("msg", text=text)
+
+    def tick(self):
+        if self.win is None:
+            return
+        a = self.app
+        try:
+            f, live = a.coach.last_frame, a.coach.live()
+            self.idle = f is None or not live
+            if self.idle:
+                self.reset()
+                self.seen = None
+                self.draw(None)
+                self.say("")
+            elif f is not self.seen:
+                self.seen = f
+                self.frame(f)
+                self.say(self.why(f))
+        except Exception as e:
+            a.log(f"{self.NAME.capitalize()} overlay error: {e}")
+        self.after = a.root.after(max(100, self.EVERY) if self.idle else self.EVERY, self.tick)
+
+    def reset(self):
+        pass
+
+    def press(self, e):
+        self.grab, self.moved = (e.x_root - self.win.winfo_x(), e.y_root - self.win.winfo_y()), False
+
+    def drag(self, e):
+        self.moved = True
+        self.win.geometry(f"+{e.x_root - self.grab[0]}+{e.y_root - self.grab[1]}")
+
+    def release(self, _e):
+        if self.moved:
+            self.moved = False
+            self.save("_pos", [self.win.winfo_x(), self.win.winfo_y()])
+
+    def save(self, what, value):
+        self.app.cfg[self.KEY + what] = value
+        save_config(self.app.cfg)
+
+    def resize(self, size):
+        self.save("_size", size)
+        self.build()
+
+    def reset_pos(self):
+        self.save("_pos", None)
+        self.place()
+
+    def menu(self, e):
+        a = self.app
+        m = a.tk.Menu(self.win, tearoff=0, bg=C["panel2"], fg=C["fg"], activebackground=C["acc"],
+                      activeforeground="#ffffff", bd=0)
+        now = a.cfg.get(self.KEY + "_size")
+        for size in self.SCALE:
+            m.add_command(label=f"Size: {size}" + ("  ✓" if size == now else ""), command=lambda size=size: self.resize(size))
+        m.add_command(label="Reset position", command=self.reset_pos)
+        a._ov_menu_common(m)
+        m.tk_popup(e.x_root, e.y_root)
+
+
+class RadarOverlay(FloatOverlay):
+    """The proximity radar: rings at 10 and 20 metres, your car in the middle, the others around it."""
+    KEY, NAME = "radar", "RADAR"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.view = RadarView()
+
+    def reset(self):
+        self.view.reset()
+
+    def measure(self, z):
+        return round(164 * z), round(160 * z) + self.HANDLE
+
+    def paint(self, cv, z, W, H):
+        top, bottom = self.HANDLE + 4, H - 4
+        self.cx, self.cy = cx, cy = W / 2, (top + bottom) / 2
+        k = self.k = (bottom - top) / (2 * RadarView.RANGE + RadarView.LEN)          # pixels in a metre
+        for m_ in (10, 20):
+            for col, wide in ((self.INK, 3), ("#c5ced8", 1)):
+                cv.create_oval(cx - m_ * k, cy - m_ * k, cx + m_ * k, cy + m_ * k, outline=col, width=wide)
+        g = 5 * z
+        self.glow = {side: cv.create_rectangle(gx, cy - 30 * z, gx + g, cy + 30 * z, fill=C["bad"], outline=self.INK,
+                                               state="hidden") for side, gx in (("left", 3), ("right", W - 4 - g))}
+        self.half = hw, hl = RadarView.WID * k / 2, RadarView.LEN * k / 2
+        cv.create_rectangle(cx - hw, cy - hl, cx + hw, cy + hl, fill="#ffffff", outline=self.INK)
+        cv.create_line(cx - hw, cy - hl * 0.45, cx + hw, cy - hl * 0.45, fill=self.INK, width=max(1, round(z)))
+        self.text("near", W - 6, top + 8, round(8 + 2 * z), anchor="e")
+        self.text("msg", cx, cy + 15 * k, 8, width=W - 24, justify="center")
+        self.cars, self.bars = [], []
+
+    @staticmethod
+    def why(f):
+        """What to say when there is nothing to show."""
+        if f.around is not None or f.side_cars is not None or f.along is not None:
+            return ""
+        if f.game in RALLY_GAMES:
+            return "A rally stage: no other cars"
+        if f.game == "AC":
+            return "Needs Custom Shaders Patch or the CrewChiefEx app"
+        return "Waiting for the other cars' positions"
+
+    def frame(self, f):
+        swap = self.app.cfg.get("spotter_swap") or []
+        self.draw(self.view.update(f, swap is True or (isinstance(swap, list) and f.game in swap)))
+
+    def draw(self, view):
+        cv = self.cv
+        cars, bars = (view["cars"][:12], view["bars"][:6]) if view else ([], [])
+        sig = (tuple((round(p, 1), round(q, 1)) for p, q in cars), tuple(round(q, 1) for q in bars),
+               view and view["left"], view and view["right"])
+        if sig == self.sig:
+            return
+        self.sig = sig
+        cx, cy, k, (hw, hl) = self.cx, self.cy, self.k, self.half
+        for pool, want in ((self.cars, cars), (self.bars, bars)):
+            while len(pool) < len(want):
+                pool.append(cv.create_rectangle(0, 0, 0, 0, fill=C["warn"], outline=self.INK, state="hidden"))
+            for item in pool[len(want):]:
+                cv.itemconfigure(item, state="hidden")
+        for item, (lat, lon) in zip(self.cars, cars):
+            x, y = cx + lat * k, cy - lon * k
+            beside = abs(lon) < RadarView.LEN and 0.8 < abs(lat) < 6.0
+            cv.coords(item, x - hw, y - hl, x + hw, y + hl)
+            cv.itemconfigure(item, state="normal", fill=C["bad"] if beside else C["warn"])
+        for item, lon in zip(self.bars, bars):
+            y = cy - lon * k
+            cv.coords(item, cx - 6 * k, y - 0.9 * k, cx + 6 * k, y + 0.9 * k)
+            cv.itemconfigure(item, state="normal")
+        for side, item in self.glow.items():
+            cv.itemconfigure(item, state="normal" if view and view[side] else "hidden")
+        near = view["near"] if view else None
+        cv.itemconfigure("near", text=f"{near:.0f} m" if near is not None else "")
+
+
+class TyreOverlay(FloatOverlay):
+    """The four tyres, front pair at the top: colour and number for the temperature, the pressure under it."""
+    KEY, NAME, EVERY, AT = "tyres", "TYRES  ·  °C / PSI", 250, (0.68, 0.62)
+
+    def measure(self, z):
+        return round(130 * z), round(122 * z) + self.HANDLE
+
+    def paint(self, cv, z, W, H):
+        self.cells, w, h, top = [], 18 * z, 54 * z, self.HANDLE + 4
+        for k in range(4):
+            x0 = 5 * z if k % 2 == 0 else W - 5 * z - 3 * w
+            y0 = top if k < 2 else H - 4 - h
+            strips = [cv.create_rectangle(x0 + q * w, y0, x0 + (q + 1) * w, y0 + h, fill=C["panel2"], outline="") for q in range(3)]
+            edge = cv.create_rectangle(x0, y0, x0 + 3 * w, y0 + h, outline=self.INK, width=2)
+            temp = cv.create_text(x0 + 1.5 * w, y0 + h * 0.36, text="—", fill=C["mut"], font=self.app._font(round(11 * z), True))
+            psi = cv.create_text(x0 + 1.5 * w, y0 + h * 0.76, text="", fill=C["mut"], font=self.app._font(round(8 * z), True))
+            self.cells.append({"strips": strips, "edge": edge, "temp": temp, "psi": psi})
+        self.text("msg", W / 2, (top + H) / 2, 8, width=W - 16, justify="center")
+
+    @staticmethod
+    def values(f):
+        """(temperatures, pressures) of the four tyres, each None when the sim doesn't give all four."""
+        if f is None:
+            return None, None
+        return tuple(v if v and all(_sane_num(t) for t in v) else None for v in (f.tyre_temps, f.tyre_press))
+
+    @classmethod
+    def why(cls, f):
+        return "" if any(cls.values(f)) else f"{f.game} doesn't share live tyre temperatures or pressures"
+
+    def frame(self, f):
+        self.draw(f)
+
+    def draw(self, f):
+        cv = self.cv
+        temps, press = self.values(f)
+        zones, marks = (f.tyre_zones, f.tyre_marks) if temps else (None, None)
+        sig = (temps and tuple(round(t) for t in temps), press and tuple(round(t, 1) for t in press),
+               zones and tuple(round(t) for z in zones for t in z), f is None)
+        if sig == self.sig:
+            return
+        self.sig = sig
+        state = "hidden" if f is not None and not temps and not press else "normal"
+        for w, cell in enumerate(self.cells):
+            for q, item in enumerate(cell["strips"]):
+                cv.itemconfigure(item, state=state, fill=tyre_colour(zones[w][q] if zones else temps[w], marks[w] if marks else None)
+                                 if temps else C["panel2"])
+            cv.itemconfigure(cell["edge"], state=state)
+            ink = self.INK if temps else C["fg"]
+            cv.itemconfigure(cell["temp"], text=f"{temps[w]:.0f}°" if temps else "—" if f is None else "",
+                             fill=ink if temps else C["mut"])
+            cv.itemconfigure(cell["psi"], text=f"{press[w]:.1f}" if press else "", fill=ink)
+
+
 class App:
     """Main window. Also implements post(**kw) so the Coach can push live updates to it."""
 
@@ -22603,6 +22893,7 @@ class App:
         self.readers = None
         self._readers_stale = False
         self.listener = None
+        self.radar, self.tyres = RadarOverlay(self), TyreOverlay(self)
         self.overlay_win = None
         self._font_fams = None
         self._last_mic_ui = None
@@ -22635,6 +22926,8 @@ class App:
         self.controls.on("mute", self._btn_mute)
         self.controls.on("tones", self._btn_tones)
         self.controls.on("overlay", lambda: self.post(ov_cmd="toggle"))
+        self.controls.on("radar", lambda: self.post(ov_cmd="radar"))
+        self.controls.on("tyres", lambda: self.post(ov_cmd="tyres"))
         self.controls.on("capture", self._btn_capture)
         self.controls.on("sheet", lambda: self.post(setup_toggle=True))
         self.sheet_win = None
@@ -23294,7 +23587,7 @@ class App:
         self.start_btn = ttk.Button(top, text="Start coaching", style="Accent.TButton", command=self.toggle)
         self.start_btn.pack(side="right")
         tk.Frame(top, width=1, height=22, bg=C["line2"]).pack(side="right", padx=(14, 14))
-        ttk.Button(top, text="Overlay", style="Outline.TButton", command=self.toggle_overlay).pack(side="right")
+        ttk.Button(top, text="Overlay", style="Outline.TButton", command=self.toggle_overlays).pack(side="right")
         ttk.Button(top, text="Phone screen", style="Outline.TButton",
                    command=self.phone_screen_dialog).pack(side="right", padx=8)
         self.ov_lock_btn = ttk.Button(top, text="Unlock overlay" if self.cfg.get("overlay_locked") else "Lock overlay",
@@ -24715,7 +25008,7 @@ class App:
             self._ptt(arg == "down")
             return
         if action == "overlay":
-            self.toggle_overlay()
+            self.toggle_overlays()
             return
         if action == "sheet":
             self.post(setup_toggle=True)
@@ -25475,24 +25768,60 @@ class App:
     _VERDICT = {"much": ("TOO MUCH", "bad"), "little": ("TOO LITTLE", "warn"), "enough": ("ENOUGH", "good"),
                 "idle": ("OFF", "mut"), "none": ("NO REF", "mut")}
 
-    def toggle_overlay(self):
-        if self.overlay_win is not None:
-            self._ov_close()
-            return
-        tk = self.tk
-        w = self.overlay_win = tk.Toplevel(self.root)
-        w.title("SimCoach overlay")
-        w.protocol("WM_DELETE_WINDOW", self._ov_close)
+    def toggle_overlays(self):
+        """The Overlay button: every overlay the driver uses goes onto the race screen, or all of them come off."""
+        wins = {"main": self.overlay_win, "radar": self.radar.win, "tyres": self.tyres.win}
+        if any(w is not None for w in wins.values()):
+            show = ()
+        else:
+            show = [k for k in wins if self.cfg.get("overlay_" + k, True)] or list(wins)
+        for k, w in wins.items():
+            if (w is not None) != (k in show):
+                self._ov_toggle_one(k)
+
+    def _ov_toggle_one(self, which):
+        {"main": self.toggle_overlay, "radar": self.radar.toggle, "tyres": self.tyres.toggle}[which]()
+
+    def _ov_is_open(self, which):
+        return {"main": self.overlay_win, "radar": self.radar.win, "tyres": self.tyres.win}[which] is not None
+
+    def overlay_switch(self, which):
+        """Show or hide one overlay ("main", "radar" or "tyres") and remember it for the Overlay button."""
+        self._ov_toggle_one(which)
+        self.cfg["overlay_" + which] = self._ov_is_open(which)
+        save_config(self.cfg)
+
+    def _ov_menu_common(self, m):
+        """The entries every overlay's right-click menu ends with."""
+        m.add_separator()
+        for which, what in (("main", "pedals & telemetry"), ("radar", "radar"), ("tyres", "tyres")):
+            m.add_command(label=("Hide " if self._ov_is_open(which) else "Show ") + what,
+                          command=lambda which=which: self.overlay_switch(which))
+        if sys.platform == "win32":
+            m.add_command(label="Lock (clicks go through to the game)", command=self.toggle_overlay_lock)
+        m.add_command(label="Close all overlays", command=self.toggle_overlays)
+
+    def _ov_window(self, title, close, alpha=0.93):
+        """A see-through, borderless window that stays on top of the game."""
+        w = self.tk.Toplevel(self.root)
+        w.title(title)
+        w.protocol("WM_DELETE_WINDOW", close)
         w.overrideredirect(True)
         w.attributes("-topmost", True)
         w.configure(bg=self.OV_KEY)
-        for attr, val in (("-transparentcolor", self.OV_KEY), ("-alpha", 0.93)):
+        for attr, val in (("-transparentcolor", self.OV_KEY), ("-alpha", alpha)):
             try:
                 w.attributes(attr, val)
             except Exception:
                 pass
+        return w
+
+    def toggle_overlay(self):
+        if self.overlay_win is not None:
+            self._ov_close()
+            return
+        self.overlay_win = self._ov_window("SimCoach overlay", self._ov_close)
         self.ov_meter = PedalMeter()
-        self.ov_radar = RadarView()
         self._ov_idle = False
         self._ov_build()
         self._ov_place()
@@ -25510,19 +25839,23 @@ class App:
         locked = self.cfg["overlay_locked"] = not bool(self.cfg.get("overlay_locked"))
         save_config(self.cfg)
         self._ov_apply_lock()
+        for o in (self.radar, self.tyres):
+            o.show_handle()
         try:
             self.ov_lock_btn.configure(text="Unlock overlay" if locked else "Lock overlay")
         except Exception:
             pass
-        self.log("Overlay locked: clicks go through to the game. Unlock it with the button up top."
-                 if locked else "Overlay unlocked: drag it anywhere, right-click it for options.")
+        self.log("Overlays locked: clicks go through to the game. Unlock them with the button up top."
+                 if locked else "Overlays unlocked: drag them anywhere, right-click them for options.")
 
     def _ov_apply_lock(self, user32=None):
         """Windows: WS_EX_TRANSPARENT (+ WS_EX_LAYERED, which Tk already sets for the see-through corners) passes
         clicks through; WS_EX_NOACTIVATE keeps the game focused. Its own user32 handle, so the argtypes set here
-        don't touch any other ctypes caller."""
-        if self.overlay_win is None:
-            return False
+        don't touch any other ctypes caller. All the overlays are locked together."""
+        wins = [w for w in (self.overlay_win, self.radar.win, self.tyres.win) if w is not None]
+        return bool(wins) and all([self._ov_lock_win(w, user32) for w in wins])
+
+    def _ov_lock_win(self, win, user32=None):
         ct = ctypes
         if user32 is None:
             if sys.platform != "win32" or ct is None:
@@ -25538,7 +25871,7 @@ class App:
             vp, ssz = ct.c_void_p, ct.c_ssize_t
             anc = user32.GetAncestor
             anc.restype, anc.argtypes = vp, (vp, ct.c_uint)
-            hwnd = anc(self.overlay_win.winfo_id(), 2)
+            hwnd = anc(win.winfo_id(), 2)
             if not hwnd:
                 return False
             get = getattr(user32, "GetWindowLongPtrW", None) or user32.GetWindowLongW
@@ -25561,7 +25894,7 @@ class App:
 
     def _ov_place(self):
         """Put the overlay where the driver left it, moved in just enough that all of it is on that monitor (it can
-        have grown since: the radar and the tyre grid make it wider). The saved spot itself isn't changed."""
+        have grown since). The saved spot itself isn't changed."""
         x, y = self._ov_onscreen(*(self.cfg.get("overlay_pos") or [40, 40])[:2])
         W, H = self.ov_size
         x, y = self._ov_fit(x, y, W, H, self._ov_monitor(x, y))
@@ -25644,16 +25977,11 @@ class App:
     def _ov_build(self):
         tk = self.tk
         self._ov_idle = False
-        pedals, steer, radar, tyres = (bool(self.cfg.get(k, True)) for k in (
-            "overlay_pedals", "overlay_steer", "overlay_radar", "overlay_tyres"))
+        pedals, steer = (bool(self.cfg.get(k, True)) for k in ("overlay_pedals", "overlay_steer"))
         W, H = (606, 248) if pedals else (380, 142)
         steer_y = H - 8 if pedals else H
         if steer:
             H = steer_y + 66
-        side_x = W - 2
-        if radar or tyres:
-            W = side_x + 172
-            H = max(H, 8 + (170 if radar else 0) + (134 if tyres else 0) + (6 if radar and tyres else 0) + 8)
         self.ov_size = (W, H)
         if getattr(self, "ov_cv", None) is not None and self.ov_cv.winfo_exists():
             self.ov_cv.destroy()
@@ -25671,14 +25999,9 @@ class App:
                                      font=self._font(11), width=344)
         self.ov_g, self.ov_lines, self._ov_hidden = {}, {}, set()
         self._ov_xs, self._ov_xs_key = [], None
-        self.ov_steer = self.ov_rad = self.ov_ty = None
+        self.ov_steer = None
         if steer:
-            self._ov_build_steer(cv, 18, steer_y, 362 if not pedals else side_x - 14, steer_y + 58)
-        if radar:
-            self._ov_build_radar(cv, side_x, 8, side_x + 160, 178)
-        if tyres:
-            y0 = 184 if radar else 8
-            self._ov_build_tyres(cv, side_x, y0, side_x + 160, y0 + 134)
+            self._ov_build_steer(cv, 18, steer_y, 362 if not pedals else W - 16, steer_y + 58)
         if not pedals:
             return
         tx0, ty0, tx1, ty1 = 18, 150, 362, 232
@@ -25734,40 +26057,6 @@ class App:
                          "ref": cv.create_line(0, 0, 0, 0, fill=C["faint"], width=2, dash=(4, 3), state="hidden"),
                          "line": cv.create_line(0, 0, 0, 0, fill=C["acc_hi"], width=2, state="hidden")}
         self._ov_hidden |= {self.ov_steer["ref"], self.ov_steer["line"]}
-
-    def _ov_build_radar(self, cv, x0, y0, x1, y1):
-        self._round_rect(cv, x0, y0, x1, y1, 10, fill=C["panel"], outline=C["line"])
-        cv.create_text(x0 + 10, y0 + 10, text="RADAR", anchor="w", fill=C["mut"], font=self._font(7, True))
-        near = cv.create_text(x1 - 10, y0 + 10, text="", anchor="e", fill=C["fg"], font=self._font(8, True))
-        by0, by1 = y0 + 20, y1 - 6
-        cx, cy = (x0 + x1) / 2, (by0 + by1) / 2
-        k = (by1 - by0) / (2 * RadarView.RANGE + RadarView.LEN)          # pixels in a metre
-        for m_ in (10, 20):
-            q = m_ * k
-            cv.create_oval(cx - q, cy - q, cx + q, cy + q, outline=C["line"])
-        glow = {side: cv.create_rectangle(gx, cy - 30, gx + 5, cy + 30, fill=C["bad"], outline="", state="hidden")
-                for side, gx in (("left", x0 + 6), ("right", x1 - 11))}
-        hw, hl = RadarView.WID * k / 2, RadarView.LEN * k / 2
-        cv.create_rectangle(cx - hw, cy - hl, cx + hw, cy + hl, fill="#ffffff", outline="")
-        cv.create_line(cx - hw, cy - hl + 4, cx + hw, cy - hl + 4, fill=C["panel"])
-        msg = cv.create_text(cx, by1 - 12, text="", fill=C["mut"], font=self._font(7), width=x1 - x0 - 16, justify="center")
-        self.ov_rad = {"c": (cx, cy), "k": k, "half": (hw, hl), "glow": glow, "near": near, "msg": msg, "cars": [],
-                       "bars": [], "sig": None, "x": (x0 + 14, x1 - 14)}
-
-    def _ov_build_tyres(self, cv, x0, y0, x1, y1):
-        self._round_rect(cv, x0, y0, x1, y1, 10, fill=C["panel"], outline=C["line"])
-        cv.create_text(x0 + 10, y0 + 10, text="TYRES  ·  °C / PSI", anchor="w", fill=C["mut"], font=self._font(7, True))
-        cells = []
-        for w in range(4):
-            cx0, cy0 = x0 + 8 + (w % 2) * 74, y0 + 20 + (w // 2) * 55
-            strips = [cv.create_rectangle(cx0 + 6 + q * 19, cy0 + 1, cx0 + 6 + (q + 1) * 19, cy0 + 51,
-                                          fill=C["panel2"], outline="") for q in range(3)]
-            temp = cv.create_text(cx0 + 34, cy0 + 17, text="—", fill=C["mut"], font=self._font(13, True))
-            psi = cv.create_text(cx0 + 34, cy0 + 38, text="", fill=C["mut"], font=self._font(9, True))
-            cells.append({"strips": strips, "temp": temp, "psi": psi})
-        msg = cv.create_text((x0 + x1) / 2, y0 + 75, text="", fill=C["mut"], font=self._font(8), width=x1 - x0 - 24,
-                             justify="center")
-        self.ov_ty = {"cells": cells, "msg": msg, "sig": None, "next": 0.0}
 
     def _ov_steer_trace(self, f):
         """The steering of the last few seconds, left upwards. The scale steps up when the wheel is turned further."""
@@ -25851,62 +26140,6 @@ class App:
                         pts += (xs[j], y1 - smp[j][line] * span)
                 self._ov_line(item, pts)
 
-    def _ov_radar_draw(self, view, why=""):
-        R, cv = self.ov_rad, self.ov_cv
-        sig = (why,) if view is None else (tuple((round(a, 1), round(b, 1)) for a, b in view["cars"][:12]),
-                                           tuple(round(b, 1) for b in view["bars"][:6]), view["left"], view["right"])
-        if sig == R["sig"]:
-            return
-        R["sig"] = sig
-        cars, bars = (view["cars"][:12], view["bars"][:6]) if view else ([], [])
-        (cx, cy), k, (hw, hl) = R["c"], R["k"], R["half"]
-        for pool, want in ((R["cars"], cars), (R["bars"], bars)):
-            while len(pool) < len(want):
-                pool.append(cv.create_rectangle(0, 0, 0, 0, fill=C["warn"], outline="", state="hidden"))
-        for i, item in enumerate(R["cars"]):
-            if i >= len(cars):
-                cv.itemconfigure(item, state="hidden")
-                continue
-            lat, lon = cars[i]
-            x, y = cx + lat * k, cy - lon * k
-            beside = abs(lon) < RadarView.LEN and 0.8 < abs(lat) < 6.0
-            cv.coords(item, x - hw, y - hl, x + hw, y + hl)
-            cv.itemconfigure(item, state="normal", fill=C["bad"] if beside else C["warn"])
-        for i, item in enumerate(R["bars"]):
-            if i >= len(bars):
-                cv.itemconfigure(item, state="hidden")
-                continue
-            y = cy - bars[i] * k
-            cv.coords(item, cx - 6 * k, y - 3, cx + 6 * k, y + 3)
-            cv.itemconfigure(item, state="normal")
-        for side, item in R["glow"].items():
-            cv.itemconfigure(item, state="normal" if view and view[side] else "hidden")
-        near = view["near"] if view else None
-        cv.itemconfigure(R["near"], text=f"{near:.0f} m" if near is not None else "")
-        cv.itemconfigure(R["msg"], text=why if view is None else "")
-
-    def _ov_tyres_draw(self, f):
-        T, cv = self.ov_ty, self.ov_cv
-        temps = f.tyre_temps if f is not None and f.tyre_temps and all(_sane_num(t) for t in f.tyre_temps) else None
-        press = f.tyre_press if f is not None and f.tyre_press and all(_sane_num(t) for t in f.tyre_press) else None
-        zones, marks = (f.tyre_zones, f.tyre_marks) if temps else (None, None)
-        sig = (temps and tuple(round(t) for t in temps), press and tuple(round(t, 1) for t in press),
-               zones and tuple(round(t) for z in zones for t in z), f.game if f is not None else None)
-        if sig == T["sig"]:
-            return
-        T["sig"] = sig
-        for w, cell in enumerate(T["cells"]):
-            for q, item in enumerate(cell["strips"]):
-                cv.itemconfigure(item, state="hidden" if f is not None and not temps and not press else "normal",
-                                 fill=tyre_colour((zones[w][q] if zones else temps[w]), marks[w] if marks else None)
-                                 if temps else C["panel2"])
-            ink = "#0b0f14" if temps else C["fg"]
-            none = "—" if f is None else ""
-            cv.itemconfigure(cell["temp"], text=f"{temps[w]:.0f}°" if temps else none, fill=ink if temps else C["mut"])
-            cv.itemconfigure(cell["psi"], text=f"{press[w]:.1f}" if press else "", fill=ink)
-        cv.itemconfigure(T["msg"], text="" if f is None or temps or press else
-                         f"{f.game} doesn't share live tyre temperatures or pressures")
-
     def _ov_set_text(self, delta=None, color=None, tip=None):
         if self.overlay_win is None:
             return
@@ -25921,7 +26154,7 @@ class App:
     def _ov_tick(self):
         if self.overlay_win is None:
             return
-        moving = bool(self.ov_g or self.ov_steer or self.ov_rad)
+        moving = bool(self.ov_g or self.ov_steer)
         try:
             c = self.coach
             f = c.last_frame
@@ -25931,11 +26164,6 @@ class App:
                     for key in self.ov_g:
                         self._ov_gauge(key, {"value": 0.0, "band": None, "verdict": "idle", "flag": None}, False)
                     self.ov_meter._last_frame = None
-                    self.ov_radar.reset()
-                    if self.ov_rad:
-                        self._ov_radar_draw(None)
-                    if self.ov_ty:
-                        self._ov_tyres_draw(None)
                     if self.ov_g:
                         for key in self.ov_aid:
                             self._ov_lamp(key, "none")
@@ -25955,26 +26183,10 @@ class App:
                         self._ov_aids(f)
                     if self.ov_steer:
                         self._ov_steer_trace(f)
-                    if self.ov_rad:
-                        swap = self.cfg.get("spotter_swap") or []
-                        view = self.ov_radar.update(f, swap is True or (isinstance(swap, list) and f.game in swap))
-                        told = f.around is not None or f.side_cars is not None or f.along is not None
-                        self._ov_radar_draw(view, "" if told else self._ov_no_radar(f))
-                if self.ov_ty and time.monotonic() >= self.ov_ty["next"]:
-                    self.ov_ty["next"] = time.monotonic() + 0.25
-                    self._ov_tyres_draw(f)
         except Exception as e:
             self.log(f"Overlay error: {e}")
         delay = 100 if (getattr(self, "_ov_idle", False) or not moving) else 33
         self._ov_after = self.root.after(delay, self._ov_tick)
-
-    @staticmethod
-    def _ov_no_radar(f):
-        if f.game in RALLY_GAMES:
-            return "A rally stage: no other cars"
-        if f.game == "AC":
-            return "Needs Custom Shaders Patch or the CrewChiefEx app"
-        return "Waiting for the other cars' positions"
 
     def _ov_gauge(self, key, g, flash):
         G, cv = self.ov_g[key], self.ov_cv
@@ -26081,21 +26293,17 @@ class App:
         on = bool(self.cfg.get("overlay_pedals", True))
         m.add_command(label="Show / hide setup sheet", command=lambda: self.post(setup_toggle=True))
         m.add_command(label=("Hide" if on else "Show") + " pedal gauges", command=self._ov_toggle_pedals)
-        for key, what in (("overlay_steer", "steering trace"), ("overlay_radar", "radar"), ("overlay_tyres", "tyre grid")):
-            m.add_command(label=("Hide " if self.cfg.get(key, True) else "Show ") + what,
-                          command=lambda key=key: self._ov_toggle_part(key))
+        m.add_command(label=("Hide" if self.cfg.get("overlay_steer", True) else "Show") + " steering trace",
+                      command=lambda: self._ov_toggle_part("overlay_steer"))
         m.add_command(label="Reset position", command=self._ov_reset_pos)
-        if sys.platform == "win32":
-            m.add_command(label="Lock (clicks go through to the game)", command=self.toggle_overlay_lock)
-        m.add_separator()
-        m.add_command(label="Close overlay", command=self._ov_close)
+        self._ov_menu_common(m)
         m.tk_popup(e.x_root, e.y_root)
 
     def _ov_toggle_pedals(self):
         self._ov_toggle_part("overlay_pedals")
 
     def _ov_toggle_part(self, key):
-        """Show or hide one part of the overlay: overlay_pedals, overlay_steer, overlay_radar or overlay_tyres."""
+        """Show or hide one part of the main overlay: overlay_pedals or overlay_steer."""
         self.cfg[key] = not bool(self.cfg.get(key, True))
         save_config(self.cfg)
         self._ov_build()
@@ -26219,7 +26427,9 @@ class App:
                 if lbl:
                     self.vars["coach_personality"].set(lbl)
             if merged.get("ov_cmd") == "toggle":
-                self.toggle_overlay()
+                self.toggle_overlays()
+            elif merged.get("ov_cmd") in ("radar", "tyres"):
+                self.overlay_switch(merged["ov_cmd"])
             if "bindings" in merged:
                 for a, lbl in self.bind_lbls.items():
                     lbl.configure(text=self.controls.describe(a))
