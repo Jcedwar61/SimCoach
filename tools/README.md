@@ -27,6 +27,7 @@ Needs `numpy`, `openai` and `pyflakes` (and `tkinter` for `--gui`).
 | test_session_briefing | setup sheet pops up and the briefing is heard at the start of every session type |
 | test_iracing | iRacing reader against a synthetic SDK memory image |
 | test_starter_laps | starter laps: track matching, car classes, lap times, line-up, replacement, mismatch drop |
+| test_rare_cases | data lost at the line, a long wait on the grid, no lap clock, a stage's last metres, a hanging online voice, drying tracks, a brake that never reads zero |
 | test_reference_library | shared library downloads (local stand-in for GitHub) and the coach flow |
 | test_library_review | GitHub-side checker that adds shared laps (faster / slower / broken / mismatched / non-lap PRs; strangers' laps wait for the owner's `library-approved` label; only canonical lap data is written; the twice-an-hour sweep over open PRs) |
 | test_share_laps | Best laps folder, library fingerprint, GitHub code sign-in, owner commit vs fork + pull request (local stand-in) |

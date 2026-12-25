@@ -8,6 +8,8 @@ import json
 import lzma
 import os
 import re
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -346,6 +348,18 @@ txt = base64.b85encode(bomb).decode()
 n = -(-len(txt) // sc.INBOX_PART)
 msgs = [json.dumps({"simcoach": 1, "id": "b" * 40, "i": i, "n": n, "d": txt[i * sc.INBOX_PART:(i + 1) * sc.INBOX_PART]}) for i in range(n)]
 check(sc.unpack_laps(msgs) == [], "something that unpacks to a huge file is dropped")
+
+# run the way GitHub runs it: the tests' own block on the internet once reached it too, and every check on main failed
+for tool in ("review_submission", "check_library"):
+    r = subprocess.run([sys.executable, "-c", "import runpy, socket, sys\n"
+                        "real, sys.argv = socket.getaddrinfo, sys.argv[1:]\n"
+                        "sys.path.insert(0, sys.argv[0].rpartition('/')[0])\n"
+                        "def look():\n    print('INTERNET', socket.getaddrinfo is real)\n"
+                        "import atexit; atexit.register(look)\n"
+                        "runpy.run_path(sys.argv[0], run_name='__main__')",
+                        os.path.join(here, "..", "references", tool + ".py")], capture_output=True, text=True,
+                       env=dict(os.environ, GITHUB_API_URL=f"http://127.0.0.1:{srv.server_port}"), timeout=300)
+    check("INTERNET True" in r.stdout, f"{tool}.py, run for real, can reach the internet {r.stderr[-200:] if 'INTERNET' not in r.stdout else ''}")
 
 wf = open(os.path.join(here, "..", "..", ".github", "workflows", "library-auto-add.yml"), encoding="utf-8").read()
 on = wf[wf.index("\non:"):wf.index("\npermissions:")]

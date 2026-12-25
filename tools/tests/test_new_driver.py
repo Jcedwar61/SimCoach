@@ -610,6 +610,13 @@ for kind in ("power", "lift"):
     got = [spun(kind, hands, True, foot) for hands in (0.35, 0.45, 0.6) for foot in (0.2, 0.3, 0.4)]
     check(got == [kind] * 9, f"a spin from {kind}, then a foot on the brake: {got}")
 
+# iRacing shares no wheel speeds: the throttle has to tell a power spin from a lift
+for kind in ("power", "lift"):
+    got = [spun(kind, x / 10, False) for x in range(1, 7)]
+    check(got == [kind] * 6, f"no wheel speeds, a spin from {kind}: {got}")
+got = [spun("power", hands, False, foot) for hands in (0.35, 0.45, 0.6) for foot in (0.2, 0.3, 0.4)]
+check(set(got) <= {"power", None}, f"...then a foot on the brake: called power or not named, never the brakes: {got}")
+
 
 def braked_in(lift_to_brake, straight, hands):
     """Flat out, off the throttle, brake in a straight line, turn in still braking: the rear goes."""
