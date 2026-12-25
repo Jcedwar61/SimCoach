@@ -458,7 +458,8 @@ On track: live coaching & voice commands
     * Session & pace: "radio check", "repeat", "last lap", "best lap", "theoretical best", "what's my
       pace", "after-race debrief", "write report", "reset reference"
     * Strategy & car status: "how much fuel", "how much fuel do I need", "how much energy", "should I pit",
-      "how long is a pit stop",
+      "how long is a pit stop", "what position am I in", "how many laps left", "what lap am I on",
+      "how much time is left", "is it going to rain", "do I have a penalty",
       "how are my tyres", "damage check", "engine temps", "cars around me", "who's ahead", "who's behind"
     * Setup: "suggest a setup", "apply the setup", "show the setup sheet", "close the setup sheet"
     * Briefing: "full briefing", "skip the briefing"

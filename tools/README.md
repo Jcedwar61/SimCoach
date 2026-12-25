@@ -46,6 +46,7 @@ Needs `numpy`, `openai` and `pyflakes` (and `tkinter` for `--gui`).
 | test_debug_round_opt | bugs found after the speed work: locked files, setup rows with an old and a new value, switches left on, sign-in hiccups |
 | test_debug_round_opt_race | race calls from the same round: fuel that just reaches the flag, long tracks, practice sheets, a race ended mid-lap, the grid |
 | test_debug_round_two | second review of the whole app: race questions answered from the sim, orders the right way round, amounts not read from a setup row's reason, AI text cleaned for speech |
+| test_debug_round_three | third review of the whole app: laps joined part way round, formation laps, flashbacks, leaving a race, and the answers and setup rows round two had got wrong |
 | gui_test_app | Settings, Simple view, welcome box, setup sheet confirm, overlay SETUP button, phone page, update banner (`--gui`) |
 
 ## Releasing a new version

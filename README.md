@@ -19,7 +19,7 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.39)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.40)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -139,7 +139,7 @@ These work for everyone, in any mode:
 
 ![Coach Report: the speed trace of the best and last lap, and what each turn cost](docs/media/report.png)
 
-Ask it things over the radio: *"what's my goal?"*, *"what's the target time?"*, *"how consistent am I?"*,
+Ask it things over the radio: *"what position am I in?"*, *"what's the target time?"*, *"how consistent am I?"*,
 *"work on turn 3 for five laps"*, *"be quiet"*. The full list is in [README.txt](README.txt).
 
 ## Simple by default
@@ -189,6 +189,40 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in 6.40
+
+**Faster:**
+
+- **Starting:** the window is ready in about a third of the time it took (measured here: 4.2 seconds before, 1.3 now), and
+  it no longer stutters while it loads.
+- **Best laps list:** it reloads almost at once, and the starter lap table no longer holds up the window.
+
+**New: race questions answered straight away, with no AI key**
+
+- *"What position am I in?"*, *"how many laps left?"*, *"what lap am I on?"*, *"how much time is left?"*, *"is it going to
+  rain?"* and *"do I have a penalty?"* are answered from the sim. If your sim doesn't give SimCoach the answer, it says so.
+- *"How much fuel for 10 laps?"* and *"what was my lap time two laps ago?"* work too.
+
+**Bugs fixed after going through the whole app several times:**
+
+- **Fuel and pit calls:** no stop is called when the fuel reaches the flag, even with little to spare. On long tracks such as
+  the Nürburgring 24h layout, the first fuel guess allows for the length of the lap, and you're told it's a guess.
+- **Setup sheet:** rows with an old and a new value ("56 % → 55 %", "from 8 to 6 clicks"), sums ("20 x 2.9 L = 58 L") and
+  decimal commas are read correctly. A number in the reason for a change is no longer taken as the change.
+- **Orders understood the wrong way round:** "I don't want braking tones" now switches them off, and "don't turn off the
+  braking tones" leaves them on.
+- **Lap questions:** asking about the leader's lap, or your best time in one corner, no longer gets your own last or best lap.
+- **Flags and rain:** no "green flag" while a yellow is still out. After light rain, "time for slicks" is said for certain only
+  if you were told to fit wets.
+- **Cars SimCoach can't place in a class** no longer get a GT3 lap time as their target.
+- **Updates:** "Install update" works after "Not now" was pressed during the download.
+- **AI replies:** symbols, links and emoji are taken out before they're read aloud, and a badly copied API key is named as the
+  problem instead of the internet connection.
+
+**Known limits:** tested with simulated data and simulated races, not in the games themselves.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
 ### What's new in 6.39
 

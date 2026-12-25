@@ -1,0 +1,230 @@
+"""Found by the third review of the whole app: laps SimCoach joined part way round, formation laps, flashbacks, and
+answers and setup rows the second round's fixes had got wrong."""
+import contextlib
+import copy
+import io
+import json
+import os
+import random
+import tempfile
+import types
+import time as _time
+
+from _common import check, done, headless_coach, load
+
+sc = load()
+clock = [1000.0]
+sc.time = types.SimpleNamespace(**{k: getattr(_time, k) for k in dir(_time) if not k.startswith("__")})
+sc.time.monotonic = lambda: clock[0]
+
+
+class Run:
+    """A lap after lap drive of the test track, frame by frame."""
+    def __init__(self, session="practice", store=None, **k):
+        cfg = sc.load_config()
+        cfg.update(driver_name="Jo", shared_refs=False, crew_chatter="off", starter_laps=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.cfg, self.voice, self.c = headless_coach(sc, cfg)
+        self.voice.log = self.c.log = lambda *a: None
+        self.c.crew = None
+        self.c.store_dir = store or tempfile.mkdtemp()
+        self.said, self.tones = [], []
+        say = self.voice.say
+        self.voice.say = lambda text, now, *a, **kw: (self.said.append(text), say(text, now, *a, **kw))[1]
+        self.voice.tone = lambda f, ms: self.tones.append((clock[0], f))
+        self.r = sc.SimReader(laps=10 ** 6)
+        self.kw = dict(session=session, fuel_cap=110.0, position=5, cars=20, **k)
+        self.done, self.pct, self.cur, self.last = 0, 0.0, 0.0, 0.0
+        self.count, self.scale, self.thr, self.lastf = True, 1.0, 1.0, None
+
+    def step(self, speed=None):
+        v, b, th, st = self.r.state(self.pct)
+        v = v * self.scale if speed is None else speed
+        self.pct += v / 3.6 / 60 / 4000.0
+        self.cur += 1 / 60
+        clock[0] += 1 / 60
+        if self.pct >= 1.0:
+            self.pct -= 1.0
+            if self.count:
+                self.last, self.done = self.cur, self.done + 1
+            self.r.done += 1
+            self.r.new_errors()
+            self.cur = 0.0
+        self.c.update(sc.Frame("ACC", "Test Ring", "Ferrari 296 GT3", self.done, self.pct, v, min(th, self.thr), b, st, 4, 7000, self.cur,
+                               self.last if self.lastf is None else self.lastf, False, False, fuel=60.0, track_len=4000.0, max_rpm=8000.0, **self.kw), clock[0])
+
+    def until(self, lap, pct=0.02):
+        while (self.done, self.pct) < (lap, pct):
+            self.step()
+        return self
+
+    def join(self, at):
+        q, t = sc.SimReader(laps=10 ** 6), 0.0
+        while self.pct < at:
+            self.pct += q.state(self.pct)[0] / 3.6 / 60 / 4000
+            t += 1 / 60
+        self.cur = t
+        return self
+
+
+def saved(d):
+    _time.sleep(0.5)
+    p = next(os.path.join(d, n) for n in os.listdir(d) if n.endswith("GT3.json"))
+    return p, json.load(open(p, encoding="utf-8"))
+
+
+# --- 1. a lap joined part way round says nothing about the corners before that ----------------------------------------
+r = Run().until(4, 0.05)
+path, good = saved(r.c.store_dir)
+t1 = good["best_corner"]["0"]["seg"]
+for at in (0.05, 0.12, 0.19):
+    d = tempfile.mkdtemp()
+    json.dump(good, open(os.path.join(d, os.path.basename(path)), "w", encoding="utf-8"))
+    q = Run(store=d).join(at).until(2, 0.05)
+    check(q.c.best_corner[0]["seg"] > 0.95 * t1, f"joined at {at:.0%}: Turn 1's best is still a real one ({q.c.best_corner[0]['seg']:.2f} s, was {t1:.2f})")
+q = Run().join(0.15).until(1, 0.05)
+check(q.c.ref is None and any("Didn't see that whole lap" in x for x in q.said), "no reference is made from such a lap, and it says so")
+q.until(2, 0.05)
+check(q.c.ref is not None and len(q.c.corners) == 5 and all(b["seg"] == b["seg"] for b in q.c.best_corner.values()), "...the next one is")
+r = Run().until(2, 0.445)
+best = r.c.best_corner[2]["seg"]
+up, r.c.update = r.c.update, lambda f, now: None
+t = clock[0]
+while clock[0] - t < 2.0:
+    r.step()
+r.c.update = up
+r.until(3, 0.05)
+check(r.c.best_corner[2]["seg"] == best and r.c.history[-1]["corners"][2]["seg"] != r.c.history[-1]["corners"][2]["seg"],
+      "two seconds of data missing in Turn 3: no time for it that lap")
+
+# a file an older version damaged is put right when it's read
+bad = copy.deepcopy(good)
+bad["best_corner"]["0"]["seg"] = 0.4 * t1
+d = tempfile.mkdtemp()
+json.dump(bad, open(os.path.join(d, os.path.basename(path)), "w", encoding="utf-8"))
+q = Run(store=d)
+q.step()
+check(abs(q.c.best_corner[0]["seg"] - t1) < 0.25 * t1, f"a saved Turn 1 no lap can beat is measured again: {q.c.best_corner[0]['seg']:.2f} s")
+check(sc.ref_damage(good) == (False, []) and sc.ref_damage(bad)[1] == [0], "...and a good file is left alone")
+half = copy.deepcopy(good)
+half["ref"]["t"][:300] = [half["ref"]["t"][300]] * 300
+check(sc.ref_damage(half)[0] and sc.library_submission_problem(dict(half), sc.library_file_name(half["key"])) is not None,
+      "a lap whose start is missing isn't taken into the library")
+d = tempfile.mkdtemp()
+json.dump(half, open(os.path.join(d, os.path.basename(path)), "w", encoding="utf-8"))
+q = Run(store=d)
+q.step()
+check(q.c.ref_provisional, "...and the next clean lap replaces it")
+
+# --- 2. a formation lap is not a lap time -------------------------------------------------------------------------------
+for lastf in (None, 2147483.647):
+    r = Run().until(2)
+    n = len(r.said)
+    r.kw.update(session="race", race_laps=10)
+    r.done, r.pct, r.cur, r.count, r.lastf, r.last = 0, 0.985, 0.0, False, lastf, 0.0
+    for _ in range(600):
+        r.step(speed=0.0)
+    r.scale, r.thr, crossed, prev = 0.5, 0.4, 0, r.pct
+    while crossed < 2:
+        r.step()
+        crossed += r.pct < prev - 0.5
+        prev = r.pct
+    check(not any("lost." in x for x in r.said[n:]), f"no criticism of a formation lap: {r.said[n:]}")
+    r.scale, r.thr, r.count, r.cur = 1.0, 1.0, True, 0.0
+    r.until(1, 0.05)
+    r.lastf = None
+    r.until(2, 0.05)
+    times = [h["time"] for h in r.c.history if not h.get("partial")]
+    check(times and max(times) < 90.0 and len(times) == 2, f"only the racing laps are timed (last lap {lastf}): {times}")
+
+# --- 3. the braking tones over the line, 4. a flashback, 5. leaving a race -----------------------------------------------
+r = Run()
+r.r.CORNERS = [(0.046, 90), (0.30, 140), (0.47, 70), (0.66, 160), (0.85, 110)]
+r.r.new_errors = lambda: setattr(r.r, "err", [(0.0, 0, 0.0)] * 5)
+r.r.new_errors()
+r.cfg["brake_callouts"] = "all"
+r.until(3, 0.2)
+near = [f for t, f in r.tones if t > clock[0] - 20.0]
+check(near == [760, 760, 1250], f"a braking point just after the line: three tones, no more ({near})")
+
+r = Run(session="race", race_laps=10).until(1, 0.08)
+sid = r.c.session_id
+r.done, r.pct, r.cur, r.last = 0, 0.95, r.last - 2.8, 0.0
+r.step()
+r.until(1, 0.05)
+check(r.c.session_id == sid and r.c.history, "a flashback over the line isn't a new race")
+r.done, r.pct, r.cur, r.last = 0, 0.985, 0.0, 0.0
+r.until(0, 0.99)
+check(r.c.session_id != sid, "...a restart is")
+r = Run(session="race", race_laps=10).until(2, 0.3)
+sid = r.c.session_id
+r.kw.update(session="practice", race_laps=0)
+r.done, r.pct, r.cur, r.last = 0, 0.02, 1.0, 0.0
+r.until(0, 0.1)
+check(r.c.session_id != sid and not r.c.history, "a race that's left, then practice: another session")
+
+# --- 6. what the second round's answers got wrong ------------------------------------------------------------------------
+F = lambda **k: sc.Frame(**{**dict(game="LMU", track="Spa", car="Ferrari 296 GT3", laps_done=4, pct=0.4, speed=180.0, throttle=1.0, brake=0.0,
+                                  steer=0.0, gear=4, rpm=7000.0, cur_time=50.0, last_time=139.0, in_pit=False, off_track=False, fuel=40.0,
+                                  track_len=7004.0, session="race", position=5, cars=20, fuel_cap=110.0), **k})
+
+
+def talk(f, hist=(141.0, 139.5, 140.2), fuel=(3.0, 3.0)):
+    conf = sc.load_config()
+    conf.update(driver_name="Jo", shared_refs=False, crew_chatter="off", openai_api_key="")
+    with contextlib.redirect_stdout(io.StringIO()):
+        conf, voice, c = headless_coach(sc, conf)
+        conv = sc.Conversation(conf, c, voice, sc.NullOverlay())
+        c.update(f, 1000.0)
+    c.last_frame = f
+    c.crew.fuel_laps = list(fuel)
+    c.history = [{"time": t, "corners": {}, "fuel": 3.0} for t in hist]
+    c.own_best = lambda: 139.5
+    return conv, c, conf
+
+
+conv, c, conf = talk(F(race_laps=12, penalty_s=5, track_limits=2, rain=0.0))
+for q in ("don't let me miss the pit window", "don't forget the pit stop", "i don't know when to pit", "i won't make the pit window"):
+    check("staying out" not in (conv.local(q) or ""), f"{q!r} isn't an order to stay out")
+for q in ("don't pit", "stay out", "i'm not pitting yet", "we're not going to box this lap"):
+    check(conv.local(q) == "Copy, staying out.", f"{q!r} is")
+for q in ("what's my best lap in this session", "what's my best lap on this track", "what's my best lap in the race"):
+    check("2 19.5" in (conv.local(q) or ""), f"{q!r}: {conv.local(q)!r}")
+for q in ("what was my tyre temperature two laps ago", "what was the gap two laps ago", "what was wrong with my first lap", "what was the leader's lap time two laps ago"):
+    check("That lap was" not in (conv.local(q) or ""), f"{q!r} isn't a lap time")
+for q in ("does tc help in the rain", "is it safe to push in the rain", "when do i serve my penalty", "how many laps have i done on these tyres",
+          "what's my position in class", "what position am i starting from", "i never use the brake markers here"):
+    check(conv.local(q) is None, f"{q!r} goes to the engineer: {conv.local(q)!r}")
+check("add about 20" in conv.local("how much fuel should i add for 20 laps"), "fuel to add: what's in the tank counts")
+check(conv.local("never mind turn off the brake tones") == "Copy, braking tones off." and "split deltas on" in conv.local("let me hear the split deltas"), "orders heard")
+for now_, ten, half_, later, words in ((0.4, 0.4, 0.4, 0.0, "No change"), (0.1, 0.1, 0.1, None, "No change"), (0.0, 0.1, 0.1, None, "Light rain is possible"),
+                                       (1.0, 0.3, 0.3, None, "ease off"), (0.3, 0.8, 0.8, None, "heavier"), (0.0, 0.0, 0.0, 0.0, "No rain")):
+    a = talk(F(rain=now_, precip=now_, rain_in_10=ten, rain_in_30=half_, rain_later=later))[0].local("will the rain stop")
+    check(words in a, f"rain {now_}, then {ten} / {half_} / {later}: {a!r}")
+
+# --- 7. setup rows: the new value, or a note ------------------------------------------------------------------------------
+P = lambda a, s, ch: [(x["key"], x["op"], x["val"]) if x["key"] != "custom" else "note" for x in sc.SetupApplier.parse_items(a, s, ch)]
+for s, ch, want in (("Brake bias", "Decrease from 56% to 55%", 55.0), ("Brake bias", "Shift forward from 55% to 56%", 56.0), ("Brake bias", "76 -> 74", 74.0),
+                    ("Brake bias", "56/44 -> 55/45", 55.0), ("Brake bias", "38 -> 40", 40.0), ("Brake force distribution", "56 -> 55", 55.0)):
+    check(P("Brakes", s, ch) == [("brake_bias_pct", "set", want)], f"{s} {ch!r}: {P('Brakes', s, ch)}")
+for s, ch, want in (("Rear ARB", "Decrease from 6 to 4 clicks", -2), ("Rear ARB", "-2 clicks (5 -> 3)", -2), ("Rear ARB", "Reduce by 2, 5 -> 3", -2),
+                    ("Rear ARB", "Go softer, 5 -> 3", -2), ("Rear dampers", "Low-speed compression: 8 -> 6 clicks", -2), ("Rear dampers", "High-speed rebound 10 -> 8", -2),
+                    ("Rear ARB", "Soften a click, tyre temps 95 -> 90", -1)):
+    got = P("Suspension", s, ch)
+    check(len(got) == 1 and got[0][1:] == ("delta", want), f"{s} {ch!r}: {got}")
+check(P("Suspension", "Rear ARB", "1 step softer (5 -> 3)") == ["note"], "a row that says two different things is a note")
+check(all(P("Electronics", s, ch) in (["note"], [(s.lower(), "set", 4)]) for s in ("TC", "ABS") for ch in ("Decrease 5 -> 4", "Turn down 5 -> 4")), "TC and ABS don't go to 0")
+check(P("Fuel", "Fuel (no stop)", "20 laps x 2.9 L = 58 L + 4 L margin = 62 L") == [("fuel_load", "set", 62.0)]
+      and P("Fuel", "Fuel load", "2.9 L per lap x 20 laps = 58 L") == [("fuel_load", "set", 58.0)], "a fuel sum: its result")
+
+# --- 8. a car whose name is a team entry: the class the sim gives ---------------------------------------------------------
+car = "AF Corse 2024 #21:LM"
+for cls, want in (("LMGT3", "gt3"), ("GT3", "gt3"), ("Hyper", "proto"), ("LMP2", "proto"), ("GTE", "gte")):
+    sc.note_class("LMU", car, cls)
+    check(sc.known_class("LMU", car) is not None and sc.car_class("LMU", car) == want, f"{cls}: {sc.car_class('LMU', car)}")
+S = talk(F(rain=0.9))[1].crew
+S.strat["on_wets"] = True
+S._new_race(F(laps_done=0, rain=0.0))
+check(not S.strat["on_wets"], "the next race doesn't start on the last one's wet tyres")
+
+done()

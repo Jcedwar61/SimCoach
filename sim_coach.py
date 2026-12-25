@@ -71,7 +71,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.39"
+APP_VERSION = "6.40"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -1082,7 +1082,9 @@ class ACReader(Reader):
                 rate = (hist[-1][1] - hist[k][1]) / (hist[-1][0] - hist[k][0])
         r_now, r_next = max(rain, self._CSP_RAIN.get(cur, 0.0)), self._CSP_RAIN.get(nxt, 0.0)
         soon = later = eventually = 0.0
-        if r_next >= r_now + 0.05:
+        if r_now >= 0.05 and abs(r_next - r_now) < 0.05:
+            soon = later = r_now                    # raining, and nothing else on the way
+        elif r_next >= r_now + 0.05:
             onset = max(0.02, (0.05 - r_now) / (r_next - r_now))
             if trans >= onset:
                 soon = later = r_next
@@ -2758,6 +2760,9 @@ class _RF2Family(Reader):
             fr.car_behind = {"name": _cstr(behind_v, 4, 32), "position": int(behind_v[199]),
                              "car": nice_name(_cstr(behind_v, 36, 64)),
                              "distance_m": round(max(1.0, bdist)), "gap_s": fr.gap_behind}
+        for v, car in ((veh, _cstr(tel, 32, 64)), (ahead_v, (fr.car_ahead or {}).get("car")), (behind_v, (fr.car_behind or {}).get("car"))):
+            if v is not None:
+                note_class(fr.game, car, _cstr(v, 200, 32))       # VehicleScoringInfoV01.mVehicleClass
         fr.fuel_cap = _d(tel, 608)
         wear = [_d(tel, 848 + w * 260 + 152) for w in range(4)]
         fr.tyre_wear = wear if all(0.0 <= x <= 1.0 for x in wear) else None
@@ -6435,6 +6440,23 @@ def ref_problem(d, need_key=True):
     return None
 
 
+def ref_damage(d):
+    """(start missing, [corner numbers]) for a saved lap: before 6.40 a lap SimCoach joined part way round could be
+    saved, with made-up data before that point, and a corner time that no lap can beat."""
+    t, bt = d["ref"]["t"], d["best_time"]
+    bad = []
+    for ci, c in enumerate(d["corners"]):
+        bc = d["best_corner"]
+        b = (bc.get(ci) or bc.get(str(ci)) or {}).get("seg")
+        lo, hi = _corner_window(c)
+        own = t[hi] - t[lo]
+        if b is not None and b == b and own == own and own > 0.5 and b < (0.85 if lo < 0.2 * BINS else 0.6) * own:
+            bad.append(ci)
+    if d.get("source") == "library" or d.get("imported"):
+        bad = []                                    # somebody else's best corners, checked when the lap was taken in
+    return t[0] == t[0] and t[0] > 0.04 * bt, bad
+
+
 def _observed(seen, lo: int, hi: int) -> bool:
     """Telemetry really covered bins lo..hi (seen: a lap's mask of bins that got a frame): there are samples at
     (or just beyond) both ends and no long gap between them, so filled() interpolated this stretch rather than
@@ -6911,6 +6933,16 @@ class Lap:
 
     def observed(self, lo: int, hi: int) -> bool:
         return _observed(self.seen, lo, hi)
+
+    def whole(self):
+        """Seen from the line to the line: a lap joined part way round, or with a long hole in the data, isn't a
+        reference and can't say how quick a corner was."""
+        return self._min_bin <= 0.03 * BINS and self._max_bin >= 0.95 * BINS and self._max_gap <= 0.05 * BINS
+
+    def gently_driven(self):
+        """Hardly ever flat out: a formation lap, not a racing one."""
+        thr = [x for x in self.thr if x == x]
+        return bool(thr) and sum(1 for x in thr if x > 0.9) < 0.15 * len(thr)
 
     def coverage(self):
         raw = self._valid_t / BINS
@@ -7541,7 +7573,7 @@ _STARTER_CLASS_WORDS = (   # first match wins; a word matches at the start of a 
     ("f1", ("formula 1", "formula one", "f1 ", "sf2", "mp4 ", "fw4", "rb1", "red bull racing", "ferrari sf", "w1")),
     ("formula", ("formula", "f2 ", "f3 ", "f4 ", "fr2", "fr3", "regional", "indy", "ir18", "ir 18", "superformula",
                  "tatuus", "open wheel", "single seater", "reynard")),
-    ("proto", ("lmp", "lmh", "lmdh", "hypercar", "dpi", "prototype", "499p", "963", "9x8", "gr010", "v series",
+    ("proto", ("lmp", "lmh", "lmdh", "hyper", "dpi", "prototype", "499p", "963", "9x8", "gr010", "v series",
                "oreca", "ligier js", "ginetta g60", "radical", "glickenhaus", "vanwall", "isotta", "bmw m hybrid",
                "cadillac v", "acura arx", "a424", "sc63", "919", "valkyrie", "p217", "p320")),
     ("gt4", ("gt4",)),
@@ -7549,7 +7581,7 @@ _STARTER_CLASS_WORDS = (   # first match wins; a word matches at the start of a 
               "clio", "polo", "kart", "tcr")),
     ("cup", ("cup", "challenge ", "trofeo", "carrera", "huracan st")),
     ("gte", ("gte", "gtlm", "rsr", "gt2")),
-    ("gt3", ("gt3", "lmgt3", "r8 lms", "jaguar g3")),
+    ("gt3", ("gt3", "lmgt3", "rss gtm", "r8 lms", "jaguar g3")),
 )
 # The library sync puts new files in place while the coaching thread reads these tables. So each is one name, and a
 # reader takes what it stands for once: never None halfway, never half of the old and half of the new.
@@ -8026,12 +8058,28 @@ def raceroom_class(car):
     return hit[1] if hit else None
 
 
+# what the sim itself says a car's class is, for sims whose car names are team entries ("AF Corse 2024 #21:LM")
+_SIM_CLASS = {}
+
+
+def note_class(game, car, cls):
+    if car and cls and _SIM_CLASS.get((game, car)) != cls:
+        if len(_SIM_CLASS) > 500:
+            _SIM_CLASS.clear()
+        _SIM_CLASS[(game, car)] = cls
+
+
+def _class_name(game, car):
+    cls = _SIM_CLASS.get((game, car))
+    return _plain_name(f"{car} {cls}" if cls else car)
+
+
 def car_class(game, car, f2=False):
     if game == "F1 25":
         return "formula" if f2 else "f1"
     if game == "RaceRoom":
         return raceroom_class(car) or "gt3"
-    n = _plain_name(car)
+    n = _class_name(game, car)
     gt = any(f" {w}" in n for w in ("gt1", "gt2", "gt3", "lmgt3", "gt4", "gte", "gtr", "gtlm"))
     for cls, words in _STARTER_CLASS_WORDS:
         if cls == "f1" and (gt or " 12c" in n):     # McLaren MP4-12C (GT3), McLaren F1 GTR: not Formula 1
@@ -8067,7 +8115,7 @@ def known_class(game, car):
         return None
     if game == "RaceRoom":
         return raceroom_class(car)
-    n = _plain_name(car)
+    n = _class_name(game, car)
     gt = any(f" {w}" in n for w in ("gt1", "gt2", "gt3", "lmgt3", "gt4", "gte", "gtr", "gtlm"))
     for cls, words in _STARTER_CLASS_WORDS:
         if cls == "f1" and (gt or " 12c" in n):
@@ -9045,6 +9093,11 @@ def fmt_time(s):
 _INF = (math.inf, -math.inf)
 
 
+def _flashback(f):
+    """The lap counter went back with the car at speed late in a lap: rewound over the line, not a restarted race."""
+    return f.pct > 0.5 and f.cur_time > 20.0 and f.speed > 30.0
+
+
 def _sane_frame(f, laps=0):
     """A frame with values that would break the maths: an unusable track position or clock drops it (None);
     other NaN / infinite numbers get safe values, positions just outside 0..1 are clamped. An unusable lap
@@ -9057,6 +9110,8 @@ def _sane_frame(f, laps=0):
         v = getattr(f, name, 0.0)
         if v is None or v != v or v in _INF:
             setattr(f, name, 0.0)
+    if f.last_time > 1e5:                       # "no lap yet" as the largest number there is (2147483.647 s)
+        f.last_time = 0.0
     for name in ("laps_done", "position", "cars", "race_laps", "gear"):
         v = getattr(f, name, 0)
         if not (_sane_num(v) and (-10 <= v < 100000 if name == "gear" else 0 <= v < 100000)):
@@ -10918,13 +10973,19 @@ class Coach:
                 return False
             corners = [tuple(c) for c in d["corners"]]
             best_corner = {int(k): v for k, v in d["best_corner"].items()}
+            joined, bad = ref_damage(d)
+            for ci in bad:
+                best_corner[ci] = corner_metrics(d["ref"], corners[ci])
+            if bad or joined:
+                self.log("The saved lap here was " + ("joined part way round, so your next clean lap replaces it." if joined else
+                                                      f"wrong about {', '.join(self.turn(ci) for ci in bad)}: put right."))
             self._remapped = bad_corner_map(corners, d["ref"])
             if self._remapped:       # saved by a version that kept the map of a slow first lap
                 corners = find_corners(d["ref"])
                 best_corner = {ci: corner_metrics(d["ref"], c) for ci, c in enumerate(corners)}
             old = (self.ref, self.best_time, self.corners, self.best_corner, self.ref_provisional)
             self.ref, self.best_time, self.corners, self.best_corner = d["ref"], d["best_time"], corners, best_corner
-            self.ref_provisional = bool(d.get("provisional", False))
+            self.ref_provisional = bool(d.get("provisional", False)) or joined
             self.ref_source = "library" if d.get("source") == "library" else "own"
             self.ref_imported = bool(d.get("imported"))
             self._starter = None
@@ -10937,7 +10998,7 @@ class Coach:
                 except Exception:
                     pass
                 raise
-            if self._remapped:
+            if self._remapped or bad or joined:
                 self.save()                     # put right once, not at every start
             return True
         except Exception:
@@ -11648,9 +11709,15 @@ class Coach:
         self.ref_provisional, self.ref_source = provisional, source
         self._ref_changed()
 
+    @staticmethod
+    def _class_guessed(bench, game, car):
+        """The car's name doesn't say what it is, so a GT3's lap time would be a guess (ACC's cars are GT3s but for the M2)."""
+        return bool(bench and not bench[1] and known_class(game, car) is None and game not in ("F1 25", "LMU")
+                    and (game != "ACC" or " m2 " in _plain_name(car)))
+
     def _target_line(self, bench, cls, where):
         """' A quick GT3 lap here is about 2 16.4.' for a benchmark (seconds, for this very car), else ''."""
-        if not bench:
+        if not bench or (self.key and self._class_guessed(bench, self.key[0], self.key[2])):
             return ""
         what = "lap in this car" if bench[1] else f"{self._CLASS_SPOKEN.get(cls, 'GT3 car').replace(' car', '')} lap"
         return f" A quick {what} {where} is about {fmt_time(bench[0])}."
@@ -11799,8 +11866,8 @@ class Coach:
                     tid = bt[0] if bt else None
                 cls = car_class(game, car, f2)
                 b = benchmark_lap(game, car, cls, tid) if tid else None
-                if b and not b[1] and known_class(game, car) is None and game != "F1 25" and (game != "ACC" or " m2 " in _plain_name(car)):
-                    b = None                     # its name doesn't say what it is: a GT3's time would be a guess
+                if self._class_guessed(b, game, car):
+                    b = None
                 hit = (b[0], b[1], cls) if b else None
             except Exception:
                 hit = None
@@ -11874,7 +11941,7 @@ class Coach:
         ps, pst = f.penalty_s, f.penalty_stops
         fb, tcl, absl = f.ffb, f.tc_level, f.abs_level
         try:
-            bad = (not 0.0 <= p < 1.0 or not -1e6 < f.cur_time < 1e6 or not -1e6 < f.last_time < 1e6
+            bad = (not 0.0 <= p < 1.0 or not -1e6 < f.cur_time < 1e6 or not -1e5 < f.last_time <= 1e5
                    or not -1e4 < f.speed < 1e4 or not -10.0 < f.throttle < 10.0 or not -10.0 < f.brake < 10.0
                    or not -1e4 < f.steer < 1e4 or not -1e6 < f.fuel < 1e6 or not -1e6 < f.fuel_cap < 1e6
                    or not -1e6 < f.rpm < 1e7 or not 0.0 <= f.max_rpm < 1e7 or not 0 <= f.laps_done < 100000
@@ -12048,7 +12115,7 @@ class Coach:
                 for k_, a_, b_ in zip(("max_temp", "min_temp", "max_press", "min_press"), lt, cur):
                     self.pre_race_notes[k_] = a_ if a_ is not None else b_
                 self._start_new_session(f)
-            elif self.race_finished and f.session != "race":
+            elif f.session != "race" and (self.race_finished or (self.session == "race" and f.session and self.history)):
                 self._start_new_session(f)
             elif self.session is not None:
                 self.lap = Lap()
@@ -12123,7 +12190,7 @@ class Coach:
             self._sim_last_mid = f.last_time        # the sim's "last lap" as it reads during this lap
         if (f.laps_done < self.last_laps_done and not behind_by_one) or restarted_finished:
             if self.race_finished or (self.history and f.session == "race" and f.laps_done == 0
-                                      and self.last_laps_done >= 1):
+                                      and self.last_laps_done >= 1 and not _flashback(f)):
                 self._start_new_session(f)
             else:
                 self.race_finished = False
@@ -12145,7 +12212,6 @@ class Coach:
             self._crossing_frames.clear()
             self.spoken_exit.clear()
             self.cued.clear()
-            self.beeped.clear()
             self.prev_i = None
             self.last_laps_done = f.laps_done
         elif not self.race_finished and (crossed_line_pct or self._crossing_frames) and self.lap.coverage() > 0.70:
@@ -12161,6 +12227,16 @@ class Coach:
                     self.cued.clear()
                     self.beeped.clear()
                     self.prev_i = None
+                elif (len(self._crossing_frames) >= 8 and f.session == "race" and f.laps_done == 0 and not f.race_over
+                      and f.game not in RALLY_GAMES and self.lap.gently_driven()):
+                    self.lap = Lap()                # the end of a formation lap: not a lap time
+                    for cf in self._crossing_frames:
+                        self.lap.add(cf)
+                    self._crossing_frames.clear()
+                    self.spoken_exit.clear()
+                    self.cued.clear()
+                    self.prev_i = None
+                    flushed = True
                 elif f.race_over or (len(self._crossing_frames) >= 8 and (f.cur_time < 10.0 or len(self._crossing_frames) >= 15)):
                     if f.race_over or f.cur_time < 10.0 or (self.lap._t_hi > 10.0 and f.cur_time < self.lap._t_hi - 5.0):
                         self.finish_lap(f.last_time, now)
@@ -12172,7 +12248,6 @@ class Coach:
                     self._crossing_frames.clear()
                     self.spoken_exit.clear()
                     self.cued.clear()
-                    self.beeped.clear()
                     self.prev_i = None
                     flushed = True
 
@@ -12423,6 +12498,9 @@ class Coach:
         if not candidates:
             return
         spoken = self.spoken_exit
+        f = self.last_frame
+        if f is not None and f.session == "race" and f.laps_done == 0 and f.game not in RALLY_GAMES and self.lap.gently_driven():
+            return                                    # a formation lap
         for ci, c, w0, w1 in candidates:
             if ci in spoken:
                 continue
@@ -13058,6 +13136,14 @@ class Coach:
         H["said"][key], H["last"] = fd["peak"], self.lap_no
         return brake_heat_text(fd, H["game"], again=was is not None)
 
+    def _seen_corners(self, lap, filled):
+        """What the lap did in each corner. One the data has a hole in gets no time and no braking point."""
+        per = {ci: corner_metrics(filled, c) for ci, c in enumerate(self.corners)}
+        for ci, c in enumerate(self.corners):
+            if not lap.observed(*_corner_window(c)):
+                per[ci]["seg"], per[ci]["bp"] = math.nan, None
+        return per
+
     def finish_lap(self, lap_time, now):
         lap = self.lap
         self.lap_no += 1
@@ -13085,16 +13171,17 @@ class Coach:
         if lap.pit and not in_race:
             return
         cov = lap.coverage()
+        whole = cov > 0.80 and lap.whole()
         filled = lap.filled() if cov >= 0.25 else None
         self._balance_note_lap(lap, filled, cov)
-        if lap.invalid or (cov > 0.80 and filled is not None):
+        if lap.invalid or (whole and filled is not None):
             self.rookie.note_lap(not lap.invalid and not lap.pit, lap_time)
             if not lap.invalid and not lap.pit and filled is not None:
                 moves = pedal_moves(filled)
                 if moves:
                     self.pedal_laps = self.pedal_laps[-7:] + [moves]
         fuel_used = max(0.0, (lap.fuel_start or 0) - (lap.fuel_end or 0))
-        if cov <= 0.80 or filled is None:
+        if not whole or filled is None:
             if (in_race or self.ref is not None) and cov >= 0.25 and lap._samples >= 30 and not wall_timed:
                 per = {ci: corner_metrics(filled, c) for ci, c in enumerate(self.corners)
                        if lap.observed(*_corner_window(c))} if (filled and self.corners) else {}
@@ -13110,18 +13197,17 @@ class Coach:
                 self.say("Didn't see that whole lap. I'll map the corners on the next one.", now, force=True)
             return
         if lap.pit and in_race:
-            per = {ci: corner_metrics(filled, c) for ci, c in enumerate(self.corners)} if self.corners else {}
-            self.history.append({"time": lap_time, "corners": per, "fuel": fuel_used,
-                                 "invalid": bool(lap.invalid), "pit": True,
+            self.history.append({"time": lap_time, "corners": self._seen_corners(lap, filled), "fuel": fuel_used,
+                                 "invalid": bool(lap.invalid), "pit": True, "_seen": bytes(lap.seen) if self.ref_provisional else None,
                                  "_filled": filled if self.ref_provisional else None})
             self._keep_filled()
             self._state_rev += 1
             return
         if lap.invalid and self.ref is not None:
             self.last_filled = filled
-            per = {ci: corner_metrics(filled, c) for ci, c in enumerate(self.corners)}
+            per = self._seen_corners(lap, filled)
             self.history.append({"time": lap_time, "corners": per, "fuel": fuel_used,
-                                 "invalid": True, "pit": False,
+                                 "invalid": True, "pit": False, "_seen": bytes(lap.seen) if self.ref_provisional else None,
                                  "_filled": filled if self.ref_provisional else None})
             self._keep_filled()
             w = lambda c: (max(0, c[0] - _W0_PAD), min(BINS - 1, c[2] + _W1_PAD))
@@ -13164,7 +13250,7 @@ class Coach:
             self.ref = filled
             self.best_time = lap_time
             self.corners = find_corners(filled)
-            self.best_corner = {ci: corner_metrics(filled, c) for ci, c in enumerate(self.corners)}
+            self.best_corner = self._seen_corners(lap, filled)
             if replacing:
                 self.issue_counts.clear()
                 self.last_issue.clear()
@@ -13179,6 +13265,7 @@ class Coach:
                         h["corners"] = {}
             self.history.append({"time": lap_time, "corners": dict(self.best_corner), "provisional": self.ref_provisional,
                                  "fuel": fuel_used, "invalid": bool(lap.invalid), "pit": False,
+                                 "_seen": bytes(lap.seen) if self.ref_provisional else None,
                                  "_filled": filled if self.ref_provisional else None})
             self._keep_filled()
             self._ref_changed()
@@ -13204,7 +13291,7 @@ class Coach:
             return
 
         self.last_filled = filled
-        per = {ci: corner_metrics(filled, c) for ci, c in enumerate(self.corners)}
+        per = self._seen_corners(lap, filled)
         self.history.append({"time": lap_time, "corners": per, "fuel": fuel_used,
                              "invalid": False, "pit": False})
         self._heat_lap(lap, filled, since_pit)
@@ -13235,7 +13322,7 @@ class Coach:
                     self.overlay.post(goal="")
                 self.goals = []                 # their times were measured over the old corners
                 self.corners = find_corners(filled)
-                self.best_corner = per = {ci: corner_metrics(filled, c) for ci, c in enumerate(self.corners)}
+                self.best_corner = per = self._seen_corners(lap, filled)
                 self.issue_counts.clear()
                 self.last_issue.clear()
                 for h in self.history:
@@ -13258,7 +13345,7 @@ class Coach:
                 avg[ci] = sum(vals) / len(vals)
         self.focus = []
         for ci, l in sorted(avg.items(), key=lambda kv: -kv[1])[:2]:
-            if l > 0.08:
+            if l > 0.08 and ok(per[ci]["seg"]):
                 tip = self.diagnose(per[ci], self.best_corner[ci], cue=True)
                 if tip:
                     self.focus.append((ci, tip))
@@ -14721,6 +14808,7 @@ class Crew:
         S = self.strat
         S["said"], S["pos"], S["pos_new"], S["gaps"] = set(), None, None, []
         S["boxed_lap"], S["plan"], S["rain"], S["wet"] = None, None, None, False
+        S["on_wets"] = None
         S["mc"], S["mc_chk"] = {}, 0.0
 
     def _new_stint(self, f):
@@ -15057,7 +15145,7 @@ class Crew:
             self.energy_at_line = None
         line = self.last_laps is not None and f.laps_done > self.last_laps
         if self.last_laps is not None and f.laps_done < self.last_laps:
-            if f.session == "race" and not f.race_over and (f.laps_done == 0 or self.race_finished):
+            if f.session == "race" and not f.race_over and ((f.laps_done == 0 and not _flashback(f)) or self.race_finished):
                 self._new_race(f)
             else:
                 self.fuel_at_line = f.fuel if f.fuel > 0 else None
@@ -17742,7 +17830,7 @@ def spoken_text(s):
     s = re.sub(r"(?is)<think(?:ing)?>.*?(?:</think(?:ing)?>|$)", " ", s or "")
     s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s)
     s = re.sub(r"https?://\S+", "", s)
-    s = re.sub(r"(?m)^\s*(?:[-\u2022]|\d{1,2}[.)])\s+", "", re.sub(r"[*`#]|(?<!\w)_+|_+(?!\w)", "", s))
+    s = re.sub(r"(?m)^\s*(?:[-\u2022]\s+(?!\d)|\d{1,2}[.)]\s+(?=[A-Z*_]))", "", re.sub(r"[*`#]|(?<!\w)_+|_+(?!\w)", "", s))
     s = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]", "", s)
     s = re.sub(r"\b(\d{1,2}):(\d{2}\.\d+)\b", r"\1 \2", s)
     return re.sub(r"\s+", " ", s).strip()
@@ -19090,7 +19178,8 @@ class SetupApplier:
     _TY_FIT = re.compile(r"\b(?:start\w*|fit\w*|use|go\s+with|going\s+with|run(?:ning)?\s+the|stick\w*|stay\w*|bolt\w*|put\w*|choose|pick|recommend\w*|so\b|therefore)\b")
 
     # what may stand in front of "5 -> 3" when that is the change itself, not the reason for it
-    _PAIR_LEAD = re.compile(r"(?i)(?:[\s:]|\b(?:the|it|and|to|by|set|move|take|bring|change|adjust|go|reduce|drop|lower|cut|raise|increase|soften|stiffen|soft|stiff|softer|stiffer|firmer|"
+    _PAIR_LEAD = re.compile(r"(?i)(?:[\s:,(-]|\b(?:going|softening|stiffening|lowering|raising|[lh]s[cbr]|damping|blades?|decreased?|reduced|increased|lowered|raised|softened|stiffened|dropped|moved|shift(?:ed)?|trim(?:med)?|turn(?:ed)?|dial(?:led)?|step|switch|try|run|use|current(?:ly)?|"
+                            r"position|value|now|in|out|of|your|new|old|was|a?gain|further|rearwards?|towards|open(?:ed|ing)?|closed?|tyres?|stiffness|the|it|and|to|by|set|move|take|bring|change|adjust|go|reduce|drop|lower|cut|raise|increase|soften|stiffen|soft|stiff|softer|stiffer|firmer|"
                             r"less|more|down|up|back|open|close|forward|rearward|forwards|rearwards|add|front|rear|left|right|both|fl|fr|rl|rr|brake|brakes|bias|balance|"
                             r"wing|splitter|aero|anti-?roll|roll|sway|arbs?|bars?|dampers?|slow|fast|low|high|speed|bump|rebound|compression|preload|diff|differential|"
                             r"ducts?|cooling|tc\d?|abs|traction|control|setting|level|clicks?|from|slightly)\b)*")
@@ -19103,12 +19192,16 @@ class SetupApplier:
         what = f"{area} {setting} {text}".lower()
         text = re.sub(r"(?i)(?<![\d.,])(\d+),(\d{1,2})(?=\s*(?:litres?|liters?|l\b|kg\b|kilos?|%|percent))", r"\1.\2", text)      # "62,5 litres"
         if re.search(r"\bfuel\b", what):
-            m = re.match(r"(?i)\s*\d+(?:\.\d+)?\s*(?:laps?\s*)?[x\u00d7*+][^(]*\d[^(]*=\s*(\d+(?:\.\d+)?\s*(?:litres?|liters?|l|kg)\b[^\d=]*)$", text)
-            if m and re.search(r"\bper\b|\bstops?\b|a lap", f"{setting}".lower()):
+            m = re.match(r"(?i)\s*\d+(?:\.\d+)?\s*(?:(?:laps?|l|litres?|liters?|kg|per|a|/)\s*)*[x\u00d7*+][^(]*\d[^(]*=\s*(\d+(?:\.\d+)?\s*(?:litres?|liters?|l|kg)\b[^\d=]*)$", text)
+            m = re.fullmatch(r"(?i)\s*\d[^(=]*[x\u00d7*][^(=]*=\s*\d+(?:\.\d+)?\s*l?\s*\((?:plus|\+)[^()=]*=\s*(\d+(?:\.\d+)?\s*l)\s*\)\s*", text) or m
+            if m and re.search(r"\bper\s+lap\b|a lap|^\s*pit\s*stops?\b|^\s*stops?\b", f"{setting}".lower()):
                 m = None                            # a sum in another row only explains it
             return m.group(1) if m else text                                                # "20 x 2.9 L = 58 L + 4 L = 62 L"
         if re.search(r"psi|pressure", what):
             return text
+        bias = bool(re.search(r"\bbias\b|\bbrake\s*(?:balance|force|distribution)\b", what))
+        if bias:                                    # "56/44 -> 55/45": front / rear
+            text = re.sub(r"(?<![\d.])(\d\d(?:\.\d+)?)\s*%?\s*/\s*\d\d(?:\.\d+)?(?![\d.])", r"\1", text)
         dry, wet = r"(?:slicks?|dry|softs?|mediums?|hards?)", r"(?:wets?|inters?|intermediates?)"
         ty = r"(?:\s+(?:tyres?|tires?|compound))?\s*->\s*"
         if re.match(rf"(?i)\s*(?:{dry}{ty}{wet}|{wet}{ty}{dry})\b", text):
@@ -19134,14 +19227,27 @@ class SetupApplier:
         m = re.search(pair, text)
         if m and "preload" in what and max(float(m["old"]), float(m["new"])) > 20:
             return None                             # Nm, not clicks
+        by = re.search(r"(?i)\b(\d+(?:\.\d+)?|a|an|one|two|three|four)\b(?=(?:\s*(?:clicks?|steps?|notch(?:es)?|lower|softer|stiffer|less|more|down|up))*\W*(?:from\s*)?$)",
+                       text[:m.start()]) if m and clicks and not level else None
+        if by and not cls._PAIR_LEAD.fullmatch(text[:m.start()]):         # "Reduce by 2, 5 -> 3", "1 step softer (5 -> 3)"
+            n = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4}.get(by[1].lower()) or float(by[1])
+            if n != abs(float(m["new"]) - float(m["old"])):
+                return None                         # says two different things
+            text = re.sub(r"(?i)[+\u2212-]?\s*(?:\bby\s*)?$", " ", text[:by.start()]) + re.sub(r"(?i)\b(?:clicks?|steps?|notch(?:es)?)\b|[(,:]", " ", text[by.end():m.start()]) \
+                + text[m.start():].replace(")", "", 1)
+            m = re.search(pair, text)
         if m and not cls._PAIR_LEAD.fullmatch(text[:m.start()]):
+            if (level or clicks or bias) and not re.search(r"\d|\b(?:a|an|one|two|three|four|touch|bit|couple|few|half|slightly|little)\b", text[:m.start()].lower()):
+                return None                         # old and new, or part of the reason? The driver knows
             m, reason = None, bool(re.search(r"\d|\b(?:a|one|two|three|touch|bit)\b", text[:m.start()].lower()))    # "Soften a click, tyre temps 95 -> 90"
         else:
             reason = False
-        if m and (level or clicks or "bias" in what):
+        if m and (level or clicks or bias):
             old, new, before = float(m["old"]), float(m["new"]), text[:m.start()]
             sure = m["from"] or m["way"] == "->" or " " in m["way"].strip() or new < old         # "2 to 3 clicks" is about how many
-            if "bias" in what and not level and not clicks and 40 <= old <= 75 and 40 <= new <= 75:
+            if bias and not level and not clicks:
+                if not (30 <= old <= 90 and 30 <= new <= 90):
+                    return None if sure else text
                 return f"{before}to {m['new']}% {text[m.end():]}".strip()
             if sure and level and not clicks:
                 return f"{before}to {m['new']} {text[m.end():]}".strip()
@@ -21071,7 +21177,9 @@ class Conversation:
                                r"((reset|clear|delete) (the |my |this )?reference|(start |set )?(a )?new reference)"
                                r"(,? please|,? now)?$")
     _RE_BRAKE_TONES = re.compile(r"\b(brake|braking) (markers|callouts|tones|beeps)\b")
-    _RE_OFF = re.compile(r"\b(off|stop|no|disable|mute|kill|silence|lose|cut|(?:don'?t|do not|didn'?t|never) (?:\w+ )?(?:want|need|like|give me|use|play)|enough of|get rid of|hate)\b")
+    _RE_OFF = re.compile(r"\b(off|stop|no|disable|mute|kill|silence|(?:don'?t|do not) (?:\w+ )?(?:want|need|like|give me|use|play)|enough of|get rid of)\b"
+                         r"|\b(?:lose|cut|hate) (?:the |those |these |all )*(?:brake|braking|split|sector) (?:tones|beeps|callouts|deltas?)\b"
+                         r"|\bnever (?:want|need|use) (?:the |those |these )*(?:brake|braking) (?:tones|beeps|callouts)\b")
     # "don't turn off the tones", "keep the tones on" - and a remark about them rather than an order
     _RE_KEEP = re.compile(r"\b(?:don'?t|do not|never) (?:\w+ )?(?:turn|switch|stop|mute|disable|kill|silence|lose|cut|take)\b"
                           r"|^(?:please |coach,? )?(?:keep|leave)\b(?!.*\b(?:off|on)\b)")
@@ -21110,7 +21218,10 @@ class Conversation:
     _RE_PLAN = re.compile(r"\b(what('s| is| are) (the|our|my) (race |fuel )?(plan|strategy|stops)|(race|fuel) (plan|strategy)|"
                           r"strategy (update|check|report)|how many (more )?(pit ?)?stops)\b")
     _RE_PIT = re.compile(r"\b(best (?:time|lap) to (?:pit|box|stop)|should i (pit|box)|when (to|should i) (pit|box)|pit (window|stop|strategy|now)|good time to (make a )?pit( stop)?|box this lap)\b")
-    _RE_PIT_PAST = re.compile(r"\b(?:was|were|went|took|did|last (?:pit ?)?stop)\b")          # about a stop already made
+    # about a stop already made
+    _RE_PIT_PAST = re.compile(r"\bhow (?:was|were|did|long did)\b.*\bstop\b|\b(?:my|the|that|our) (?:last |first |second )?(?:pit ?)?stop (?:was|went|took|cost)\b|\blast (?:pit ?)?stop\b")
+    _RE_STAY_OUT = re.compile(r"(?:(?:ok|okay|no|coach),? )*(?:(?:don'?t|do not|(?:i'?m|we'?re|i am|we are) not(?: going to| gonna)?|(?:i|we) won'?t|let'?s not|not) (?:pit|box|stop)(?:ting|ping|ing)?|(?:(?:i'?m|we'?re|let'?s) )?stay(?:ing)? out)"
+                              r"(?: (?:now|yet|this lap|this time|please|coach))*")
     _RE_DEBRIEF = re.compile(r"\b(after[- ]?race (report|debrief)|race debrief|full debrief)\b")
     _RE_SHEET = re.compile(r"\b(setup sheet|written setup|(show|open|bring up|display|see)( me)? (the |my )?"
                            r"(race |car |written )?setup)\b")
@@ -21325,24 +21436,36 @@ class Conversation:
             return ""
         return None
 
-    _RE_NOT_FACT = re.compile(r"\b(why|should|avoid|how (?:do|can|did) (?:i|we)|what if|his|her|their|leader'?s?|car (?:ahead|behind|in front))\b")
-    _RE_POSITION = re.compile(r"\b(?:(?:what|which) (?:position|place|p) (?:am i|are we)|what(?:'s| is) (?:my|our) (?:current )?(?:position|place)"
-                              r"|where (?:am i|are we)(?: (?:running|placed|in the (?:race|field|order)|right now|now))*$|(?:am i|are we) (?:still )?(?:leading|winning|in the lead|last)$)")
-    _RE_TOGO = re.compile(r"\b(?:how many (?:more )?laps (?:(?:are|is|have (?:i|we)(?: got)?|do (?:i|we) have) )?(?:left|to go|remaining|remain|to the (?:end|finish|flag))"
-                          r"|how many laps do (?:i|we) have$|laps (?:left|to go|remaining)$|how (?:long|much time|many minutes|much longer)(?: (?:is|are|do (?:i|we) have|have (?:i|we) got|does the race have))?(?: there)?"
-                          r"(?: (?:left|to go|remaining|until the end|to the end|in the (?:race|session)))*$|(?:race )?time (?:left|remaining)$)")
-    _RE_RAIN = re.compile(r"\b(?:(?:is|will|does|when(?:'s| is| will)|any|going to|gonna)\b.*\brain(?:ing)?\b|rain (?:coming|expected|forecast|soon)|(?:weather|forecast)(?: (?:update|report|check|forecast|radar|like|doing|looking)){0,2}$)")
-    _RE_LAP_NO = re.compile(r"\b(?:(?:what|which) lap (?:am i|are we|is (?:this|it))(?: on| in)?$|how many laps have (?:i|we) (?:done|driven|completed))")
-    _RE_PENALTY = re.compile(r"\b(?:(?:do i|do we|have i|have we|did i|did we|any|got|how many|how much)\b(?!.*\bmean\b).*\b(?:penalt(?:y|ies)|track limits?(?: warnings?)?|warnings)|(?:penalty|track limits?) (?:check|status|count))\b")
+    # Race facts, answered at once: only a question that says exactly this. Anything longer ("how much grip will I lose
+    # in the rain", "my position in class") is for the engineer.
+    _ASK = r"(?:(?:hey|ok|okay|so|and|coach|please|tell me|can you tell me|do you know|quick question),? )*(?:%s)(?:,? (?:right now|now|at the moment|currently|please|coach|mate|then|so far))*"
+    _RE_POSITION = re.compile(_ASK % (
+        r"(?:what|which) (?:position|place|p) (?:am i|are we)(?: in)?(?: in)?(?: (?:the )?race| overall)?|(?:what's|what is|whats) (?:my|our) (?:current |race |overall )?(?:position|place)(?: in the race| overall)?"
+        r"|where (?:am i|are we)(?: running| placed)?(?: in the (?:race|field|order|standings))?|(?:am i|are we) (?:still )?(?:leading|winning|in the lead|last)(?: the race)?|(?:my )?position(?: check)?"))
+    _RE_TOGO = re.compile(_ASK % (
+        r"how many (?:more )?laps (?:(?:are|is) )?(?:there )?(?:left|to go|remaining|remain)(?: (?:in|of) the (?:race|session))?(?: do (?:i|we) have)?"
+        r"|how many (?:more )?laps (?:do (?:i|we) have|have (?:i|we)(?: got)?)(?: (?:left|to go|remaining))?(?: in the race)?|how many (?:more )?laps (?:until|till|to|before) the (?:end|finish|flag|chequered flag)"
+        r"|(?:laps|(?:race |session )?time) (?:left|to go|remaining)|how much longer(?: (?:is|does) the (?:race|session)(?: last)?)?"
+        r"|how (?:long|much time|many minutes)(?: (?:is|are|do (?:i|we) have|have (?:i|we) got|does the (?:race|session) have))?(?: there)?(?: (?:left|to go|remaining)(?: in the (?:race|session))?| (?:until|till|to) the (?:end|finish|flag)(?: of the (?:race|session))?)"))
+    _RE_LAP_NO = re.compile(_ASK % r"(?:what|which) lap (?:am i|are we|is this|is it)(?: on| in)?|how many laps have (?:i|we) (?:done|driven|completed)(?: in (?:the|this) race)?")
+    _RE_RAIN = re.compile(_ASK % (
+        r"(?:is it|will it|is it going to|is it gonna|does it look like it will|when will it|when is it going to|when's it going to|will it (?:start|stop)) (?:(?:still|start|stop|keep) )?rain(?:ing)?(?: (?:soon|later|again|at all|today|later on|in the race|during the race|before the end))?"
+        r"|(?:is there|will there be|any|do we have|do you see|is) (?:any |more )?rain (?:coming|expected|forecast|in the forecast|on the way|soon|later|on the radar|around|about)(?: soon| later)?|(?:any|is there any) rain"
+        r"|will the rain (?:stop|ease|ease off|last|continue|get worse|get heavier|keep up|come back)(?: soon)?|is the rain (?:going to |gonna )?(?:stop|stopping|ease|easing|(?:get|getting) (?:heavier|worse|lighter))(?: off)?|when(?:'s| is| will) the rain (?:coming|due|stopping|going to stop|stop|arriving|arrive|start|starting)"
+        r"|(?:what's|what is|whats|how's|how is) the (?:weather|forecast)(?: (?:like|doing|looking|looking like|forecast|update|report|going to do|going to be like|for the race))?|(?:weather|forecast)(?: (?:update|report|check|forecast|radar))?|rain (?:update|check|radar|forecast)"))
+    _RE_PENALTY = re.compile(_ASK % (
+        r"(?:do|have) (?:i|we) (?:have |got |have got )?(?:any |a |a time )?(?:penalty|penalties|track limits?(?: warnings?)?)(?: (?:to serve|against me|on me))?|did (?:i|we) (?:just )?(?:get|pick up) (?:a|any) (?:penalty|penalties)(?: (?:for that|there))?"
+        r"|any (?:penalty|penalties|track limits?(?: warnings?)?|warnings)|(?:penalty|penalties|track limits?) (?:check|status|count|update)|what (?:penalty|penalties) (?:do|have) (?:i|we) (?:have|got)"
+        r"|how many (?:penalties|warnings|track limits?(?: warnings?)?) (?:do|have) (?:i|we) (?:have|got|had)"))
 
     def _race_cmd(self, t):
         """Position, distance left, weather and penalties, straight from the sim. None: not one of these."""
         c = self.coach
         f, crew = c.last_frame, c.crew
-        if f is None or crew is None or self._RE_NOT_FACT.search(t):
+        if f is None or crew is None:
             return None
         race = f.session == "race"
-        if self._RE_POSITION.search(t):
+        if self._RE_POSITION.fullmatch(t):
             if f.game in RALLY_GAMES and not f.position:
                 return "There's no running order on a stage. The split times tell you how you're doing."
             if not f.position:
@@ -21353,7 +21476,7 @@ class Conversation:
                 gaps += [f"{f.gap_behind:.1f} back to the car behind"] if f.gap_behind is not None else []
                 line += f" {', '.join(gaps).capitalize()}." if gaps else ""
             return line
-        if self._RE_TOGO.search(t) and not re.search(r"\b(?:fuel|energy|tyres?|tires?|tank|stint|stop|pit|window|drill|lesson)\b", t):
+        if self._RE_TOGO.fullmatch(t):
             mins = None
             if f.time_left is not None and f.time_left > 0:
                 m = round(f.time_left / 60)
@@ -21373,21 +21496,24 @@ class Conversation:
                     return laps[:1].upper() + laps[1:] + "."
                 return (f"{mins} left, so about {laps}." if mins and n > 1 else f"{laps}.").replace("about This", "this")
             return f"{mins} left. I need a lap time to say how many laps that is." if mins else "This sim isn't telling me how long the race is."
-        if self._RE_LAP_NO.search(t) and f.game not in RALLY_GAMES:
+        if self._RE_LAP_NO.fullmatch(t) and f.game not in RALLY_GAMES:
             return f"You're on lap {f.laps_done + 1}" + (f" of {f.race_laps}." if race and f.race_laps else ".")
-        if self._RE_RAIN.search(t) and not re.search(r"\b(?:tyres?|tires?|line|setup|driv\w+|brak\w+|last|wets|slicks|was)\b", t):
+        if self._RE_RAIN.fullmatch(t):
             now_ = f.precip if f.precip is not None else f.rain
             ahead = [(f.rain_in_10, "in the next ten minutes"), (f.rain_in_30, "within half an hour"), (f.rain_later, "later on")]
             if now_ is None and all(v is None for v, _w in ahead):
                 return "This sim doesn't give me the weather."
-            here = "It's raining now." if (now_ or 0.0) >= 0.05 else "It's dry now, but the track is wet." if (f.rain or 0.0) >= 0.05 else "It's dry now."
             if all(v is None for v, _w in ahead):
-                return here + " This sim doesn't give me a forecast."
-            when = next((w for v, w in ahead if (v or 0.0) >= 0.25), None)
+                return ("It's raining now." if (now_ or 0.0) >= 0.05 else "It's dry now, but the track is wet." if (f.rain or 0.0) >= 0.05
+                        else "It's dry now.") + " This sim doesn't give me a forecast."
             if (now_ or 0.0) >= 0.05:
-                return here + (f" More is expected {when}." if when else " The forecast says it should ease off.")
-            return here + (f" Rain is expected {when}." if when else " No rain in the forecast.")
-        if self._RE_PENALTY.search(t):
+                up = next((w for v, w in ahead if v is not None and v >= now_ + 0.15), None)
+                down = next((w for v, w in ahead[:2] if v is not None and (v < 0.05 or v <= now_ - 0.15)), None)
+                return "It's raining now." + (f" It should get heavier {up}." if up else f" It should ease off {down}." if down else " No change in the forecast.")
+            here = "It's dry now, but the track is wet." if (f.rain or 0.0) >= 0.05 else "It's dry now."
+            hit = next(((v, w) for v, w in ahead if (v or 0.0) >= 0.05), None)
+            return here + (" No rain in the forecast." if hit is None else f" {'Rain is expected' if hit[0] >= 0.25 else 'Light rain is possible'} {hit[1]}.")
+        if self._RE_PENALTY.fullmatch(t):
             if f.penalty_s is None and f.penalty_stops is None and f.track_limits is None:
                 return "This sim doesn't tell me about penalties."
             out = [f"{f.penalty_s} seconds of time penalties"] if f.penalty_s else []
@@ -21402,14 +21528,19 @@ class Conversation:
             return line.strip()
         return None
 
+    _RE_NTH_LAP = re.compile(_ASK % (
+        r"what (?:was|did i do for) (?:my|the) (?:lap ?time|lap|time) (?P<n>\w+) laps? ago|how (?:fast|quick|slow) was (?:my|the) lap (?P<n2>\w+) laps? ago"
+        r"|what was (?:my|the) (?P<first>first) lap(?: time)?|(?:what was |how (?:fast|quick|slow) was )?my (?P<first2>first lap)(?: time)?"
+        r"|what was (?:my |the )?(?:lap ?time (?:on |for )?)?(?:my |the )?(?P<last2>lap before last)"))
+
     def _nth_lap(self, t):
         """"My lap time two laps ago", "my first lap": that lap, or None when it isn't asked."""
         hist = self.coach.history
-        if not re.search(r"\blaps?\b", t) or not re.search(r"\b(?:time|what was|how (?:fast|quick) was)\b", t):
+        m = self._RE_NTH_LAP.fullmatch(t)
+        if not m:
             return None
-        m = re.search(r"\b([a-z]+|\d+) laps? ago\b", t)
-        n = 2 if re.search(r"\blap before last\b|\bprevious lap\b.*\bbefore\b", t) else (1 if m and m.group(1) in ("a", "one") else self._num(m.group(1)) if m else None)
-        first = bool(re.search(r"\bfirst lap(?: time)?$|\btime (?:on|for) (?:my|the) first lap$", t))
+        first = bool(m.group("first") or m.group("first2"))
+        n = None if first else 2 if m.group("last2") else 1 if m.group("n") in ("a", "one") else self._num(m.group("n") or m.group("n2") or "")
         if not n and not first:
             return None
         if not hist or (n and n > len(hist)):
@@ -21420,7 +21551,7 @@ class Conversation:
 
     # a lap time that isn't one of the driver's own whole laps
     _RE_OTHER_LAP = re.compile(r"\b(?:leader'?s?|first place|pole|p\d+|who(?:'s| has| did| set)|(?:car|guy|driver|one) (?:ahead|behind|in front)|his|her|their|everyone|anyone|team ?mate'?s?)\b")
-    _RE_PART_LAP = re.compile(r"\b(?:(?:in|at|through|for|on) (?:turn|corner|sector|t)\s*\w+|(?:turn|sector) (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten))\b")
+    _RE_PART_LAP = re.compile(r"\b(?:(?:in|at|through|for|on) (?:turn|corner|sector) ?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)|(?:in|at|through|for|on) t ?\d+|(?:turn|sector) (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten))\b")
 
     def local(self, t):
         """Instant commands. Anything that changes settings or data must be a short, explicit command,
@@ -21454,6 +21585,8 @@ class Conversation:
             threading.Thread(target=c.collaborate_race_setup, args=(c.last_frame, time.monotonic()),
                              kwargs={"speak": True, "session_start": True, "asked": True}, daemon=True, name="full-briefing").start()
             return ""
+        if self._RE_STAY_OUT.fullmatch(t):
+            return "Copy, staying out."
         if self._RE_DRILL_STOP.search(t):
             return c.stop_drill()
         m_dr = self._RE_DRILL.search(t)
@@ -21628,6 +21761,7 @@ class Conversation:
             return cap.arm(secs)
         if cap is not None and self._RE_CAPTURE_STOP.search(t):
             return cap.stop()
+        t = re.sub(r"^never ?mind,? ", "", t)
         question = bool(self._RE_QUESTION.search(t))
         if self._RE_BRAKE_TONES.search(t) and question:
             mode = {"off": "off", "all": "on every corner"}.get(self.cfg.get("brake_callouts"), "on your focus corners")
@@ -21635,7 +21769,8 @@ class Conversation:
         if self._RE_SPLITS.search(t) and question:
             return ("Split deltas are on. Say split deltas off to stop them." if self.cfg.get("split_callouts")
                     else "Split deltas are off. Say split deltas on to hear them.")
-        if (self._RE_BRAKE_TONES.search(t) or self._RE_SPLITS.search(t)) and self._RE_REMARK.search(t):
+        if (self._RE_BRAKE_TONES.search(t) or self._RE_SPLITS.search(t)) and self._RE_REMARK.search(t) \
+                and not re.search(r"\b(?:turn|switch)\b.*\boff\b|\b(?:stop|mute|kill|disable) (?:them|it|the)\b", t):
             return None
         if self._RE_BRAKE_TONES.search(t):
             if self._RE_KEEP.search(t) and "back on" not in t:
@@ -21648,7 +21783,7 @@ class Conversation:
                 self.cfg["brake_callouts"] = "all"
                 self.overlay.post(tones="all")
                 return "Copy, braking tones on every corner."
-            if not self._RE_TONES_ON.search(t):
+            if not self._RE_TONES_ON.search(t) or re.search(r"\bnever\b", t):
                 return None                 # just mentioned ("I keep missing the brake markers"): not a command
             self.cfg["brake_callouts"] = "focus"
             self.overlay.post(tones="focus")
@@ -21657,7 +21792,7 @@ class Conversation:
             if self._RE_KEEP.search(t) and "back on" not in t:
                 return "Okay, I'll leave the split deltas as they are."
             on = not bool(self._RE_OFF.search(t))
-            if on and not self._RE_TONES_ON.search(t) and not re.fullmatch(r"(?:coach,? )?(?:(?:the|my) )?" + self._RE_SPLITS.pattern, t):
+            if on and not self._RE_TONES_ON.search(t) and not re.search(r"\b(?:i'?d like|like|hear|play|show me|read)\b", t) and not re.fullmatch(r"(?:hey )?(?:coach,? )?(?:(?:the|my) )?" + self._RE_SPLITS.pattern, t):
                 return None                 # just mentioned: not a command
             self.cfg["split_callouts"] = on
             self.overlay.post(splits=on)
@@ -21678,7 +21813,11 @@ class Conversation:
             if not fpl:
                 return "Need a lap or two to work out the fuel."
             u = fuel_unit(c.last_frame.game)
-            return f"{_say_laps(n)} is about {math.ceil(n * fpl)} {u}, at {fpl:.1f} a lap.".capitalize()
+            need, line = math.ceil(n * fpl), f"{_say_laps(n)} is about {math.ceil(n * fpl)} {u}, at {fpl:.1f} a lap.".capitalize()
+            have = c.last_frame.fuel
+            if have <= 0:
+                return line
+            return line + (f" You have {round(have)}, so that's enough." if have >= n * fpl else f" You have {round(have)}, so add about {math.ceil(need - have)}.")
         if self._RE_FUEL_NEED.search(t) and c.last_frame and c.crew:
             return c.crew.fuel_need(c.last_frame)
         if self._RE_TYRES.search(t) and c.last_frame and c.crew:
@@ -21741,8 +21880,6 @@ class Conversation:
                 return "I haven't timed a pit stop here yet. I'll have the number after your first stop in a race."
             free = c.crew._free_stop(c.last_frame) if c.last_frame.session == "race" else None
             return f"A stop here costs about {round(loss)} seconds with the pit lane." + (f" {free[0]}" if free else "")
-        if self._RE_PIT.search(t) and not question and re.search(r"\b(?:don'?t|do not|not|won'?t)\b.*\b(?:pit|box|stop)\b", t):
-            return "Copy, staying out."
         if self._RE_PIT.search(t) and not self._RE_PIT_PAST.search(t) and c.last_frame and c.crew:
             return c.crew.pit_advice(c.last_frame)
         if self._RE_DEBRIEF.search(t) and hist:
@@ -21803,7 +21940,7 @@ class Conversation:
         m = self._RE_CMD_REPLY.match(re.sub(r"(?is)<think(?:ing)?>.*?</think(?:ing)?>", "", reply or ""))
         if not m:
             return None
-        cmd = m.group(1).strip().splitlines()[0].strip().strip("'\"`").rstrip(".!").strip().lower()
+        cmd = (m.group(1).strip().splitlines() or [""])[0].strip().strip("'\"`").rstrip(".!").strip().lower()
         if not self._RE_AI_CMD.match(cmd):
             return "Say again, I didn't catch that command.", None
         out = self.local(cmd)
@@ -23418,7 +23555,7 @@ def shareable_lap(path):
             d = json.load(fh)
     except Exception:
         return None
-    if ref_problem(d) or d.get("provisional") or d.get("source") in ("library", "starter"):
+    if ref_problem(d) or d.get("provisional") or d.get("source") in ("library", "starter") or any(ref_damage(d)):
         return None
     return d
 
@@ -23531,7 +23668,7 @@ def library_submission_problem(d, name, current=None):
         return "a lap trace has a missing (NaN) value"
     if not (min(spd) >= 0 and max(spd) <= 500):
         return "speed trace out of range"
-    if t[0] > 5.0 or not (0.8 * bt <= t[-1] <= bt + 2.0):
+    if t[0] > min(5.0, 0.04 * bt) or not (0.8 * bt <= t[-1] <= bt + 2.0):
         return "the lap trace doesn't match the lap time"
     if sum(1 for a, b in zip(t, t[1:]) if b < a - 0.05) > BINS // 100:
         return "the lap trace runs backwards"
