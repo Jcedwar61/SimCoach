@@ -2,6 +2,13 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in the next release
+
+**Fixed:**
+
+- **Gaps:** your best lap could show a gap of -0.00. A gap that rounds to nothing now always reads +0.00, on the Laps tab,
+  the live delta and the Coach Report, and a level live delta no longer flickers between red and green.
+
 ## What's new in 6.43
 
 **Fixed:**
