@@ -19,7 +19,7 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.38)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.39)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -50,21 +50,27 @@ background.)
 
 ![Three overlays on the race screen: pedals and telemetry, a see-through radar, and see-through tyre temperatures and pressures](docs/media/overlay.png)
 
-**Pedals and telemetry:** your live delta, the coach's tip, and brake and throttle with the target band dashed. The trace
-under it turns amber where ABS cuts in and violet where traction control does. Below that is your steering.
+**Pedals and telemetry:** your live delta, the coach's tip, and a gauge each for brake and throttle. The bracket beside a gauge
+is what your reference lap uses at that point. The bar under the delta grows right in green while you're gaining and left in
+red while you're losing. The trace turns amber where ABS cuts in and violet where traction control does. Below that is
+your steering.
 
 ![Pedals and telemetry overlay while braking: the ABS lamp is lit and the brake trace is amber](docs/media/overlay-pedals.png)
 
 **Radar:** you're the white car in the middle, and the rings are 10 and 20 metres. Cars near you are yellow, and a car
-alongside turns red. **The tall red bar at the edge is the "car alongside" warning:** it lights up on the side the car is
+alongside turns red. **The red arc on the ring is the "car alongside" warning:** it lights up on the side the car is
 on, so you can see it without looking straight at the radar. The number is the distance to the nearest car.
 
-![Radar overlay twice: a car alongside on the left lights the left bar, and on the right lights the right bar](docs/media/overlay-radar.png)
+![Radar overlay twice: a car alongside on the left lights the left side of the ring, and on the right the right side](docs/media/overlay-radar.png)
 
 **Tyres:** the temperature and pressure of each tyre. Blue is cold, green is in the window, yellow and red are too hot. Where the
 sim shares it, you see the left, middle and right of the tread.
 
 ![Tyre overlay twice: all four tyres in their window, and one cold, one hot](docs/media/overlay-tyres.png)
+
+**Three sizes:** right-click any overlay for small, medium or large.
+
+![The three overlays in small, medium and large](docs/media/overlay-sizes.png)
 
 ## SimHub dashboard
 
@@ -168,7 +174,7 @@ with SimHub. iRacing has no tyre calls, and the rally games have no spotter (see
 - **Overlay and phone screen:** a click-through overlay with your delta and live pedals: brake and throttle gauges
   with target bands, and a scrolling trace of both over your best lap (dashed). The trace marks where ABS and
   traction control cut in, and under it runs your steering. The proximity radar and the live tyre
-  temperatures and pressures are see-through overlays of their own, each placed and sized separately. SimCoach's
+  temperatures and pressures are see-through overlays of their own. You place each one separately, in one of three sizes. SimCoach's
   built-in overlay solves your live pedal telemetry needs, so you do not need a separate input trace app just to see
   your braking and throttle curves. There's also a live page for a phone or tablet on the same Wi-Fi.
 - **SimHub dashboard:** the coaching on any SimHub screen, installed with one click; see
@@ -183,6 +189,56 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in 6.39
+
+**The race overlays, redrawn** (simulated data on a drawn background):
+
+![All three overlays on the race screen](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay.png)
+
+| ![Pedals and telemetry overlay](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-pedals.png) | ![Radar overlay, a car alongside on the left and then on the right](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-radar.png) | ![Tyre overlay](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-tyres.png) |
+|---|---|---|
+| **Pedals and telemetry** | **Radar** | **Tyres** |
+
+- **Pedals and telemetry:** smooth traces with a soft fill, larger numbers and cleaner panels. A new bar under the delta
+  grows to the right in green while you're gaining and to the left in red while you're losing. The bracket beside each
+  pedal gauge shows how much your reference lap uses at that point.
+- **Three sizes:** right-click the pedals overlay for small, medium or large, as the radar and the tyres already had.
+
+  ![The three overlays in small, medium and large](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-sizes.png)
+
+- **Radar:** smooth rings and cars you can recognise as cars. The warning for a car alongside is now a red arc on the ring,
+  on the side the car is on.
+- **Tyres:** one tile for each tyre, coloured by temperature, with the pressure underneath in white.
+
+**Bugs fixed after going through the whole app again:**
+
+- **Fuel and pit calls:** laps behind the safety car and the formation lap no longer spoil the fuel and pace figures. No
+  "box this lap" on the last lap, or when you're already in the pit lane. When energy runs out before fuel, the pit window
+  goes by the energy. With rain on the way, the crew tells you to wait instead of stopping you in the dry.
+- **Tyre pressures from the setup sheet:** a change for one tyre now goes to that tyre. "Drop the right front 0.3 psi" used to
+  change both fronts, and a list of four pressures could end up as one. SimCoach only changes a pressure when the row is
+  clear. A row with a condition ("if it overheats", "after 10 laps"), or one it can't place, is left as a note for you.
+- **iRacing:** ticking another row on the sheet no longer sends the pressure or fuel request a second time.
+- **Setup fuel:** "62 L (incl. 1.5 laps reserve)" now sets 62 litres.
+- **Corners:** a slow first lap could merge several corners into one. SimCoach maps them again from your first proper lap,
+  and repairs maps already saved that way.
+- **Tyre and brake heat:** warnings now come in a race that follows a long practice.
+- **rFactor 2 and Le Mans Ultimate:** your position on the lap is now updated between the game's own updates, so the BRAKE
+  tone and your braking points land where you brake.
+- **Spotter:** a car in the pit lane is no longer called as alongside.
+- **Voice:** when the internet drops, the Windows voice takes over within seconds, and at once after that. One failed line no
+  longer switches every line to it.
+- **Talking to it:** "don't apply the setup", "I can't load the setup" and "no more coaching" now do what you meant. So do
+  "is this the last lap?" and "how much fuel did I use last lap?".
+- **AI answers:** when an account is out of credit, or a free limit is used up, SimCoach says which it is, and tries your
+  other provider if you have one.
+- **Sharing:** automatic sharing without an account waits longer each time the drop-off says it's busy. Laps from flat-out
+  ovals are accepted.
+
+**Known limits:** the overlays and fixes were tested with simulated data and simulated races, not in the games themselves.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
 ### What's new in 6.38
 
@@ -201,11 +257,9 @@ and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 **The race overlays** (simulated data on a drawn background):
 
-![All three overlays on the race screen](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay.png)
-
 | ![Pedals and telemetry overlay](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-pedals.png) | ![Radar overlay, a car alongside on the left and then on the right](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-radar.png) | ![Tyre overlay](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-tyres.png) |
 |---|---|---|
-| **Pedals and telemetry** | **Radar**: the bar at the edge means a car is alongside on that side | **Tyres** |
+| **Pedals and telemetry** | **Radar**: the red arc means a car is alongside on that side | **Tyres** |
 
 **The SimHub dashboard** (demo data):
 

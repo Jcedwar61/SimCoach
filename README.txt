@@ -81,6 +81,26 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Race overlays redrawn, and bugs fixed after going through the whole app again (6.39):
+    * Pedals and telemetry: smooth traces, larger numbers, three sizes (right-click it). A new bar under the
+      delta grows right in green while you're gaining and left in red while you're losing. The bracket beside
+      each pedal gauge shows how much your reference lap uses at that point.
+    * Radar: smooth rings and car shapes. A car alongside lights a red arc on the ring, on its side.
+    * Tyres: one tile for each tyre, coloured by temperature, with the pressure underneath.
+    * Fixed: laps behind the safety car and the formation lap spoiled the fuel and pace figures; "box this
+      lap" on the last lap or in the pit lane; a stop in the dry with rain on the way.
+    * Fixed: a tyre pressure for one tyre on the setup sheet changed both. SimCoach only changes a pressure when
+      the row is clear; one with a condition ("if it overheats"), or one it can't place, is left as a note.
+    * Fixed: in iRacing, ticking another row sent the pressure or fuel request again.
+    * Fixed: a fuel load with "incl. reserve" behind it wasn't set.
+    * Fixed: a slow first lap merged corners into one. Maps saved that way are repaired.
+    * Fixed: tyre and brake heat weren't called in a race after a long practice.
+    * Fixed: in rFactor 2 and Le Mans Ultimate the BRAKE tone and braking points were off.
+    * Fixed: a car in the pit lane was called as alongside.
+    * Fixed: with the internet gone, calls came late. The Windows voice now takes over.
+    * Fixed: "don't apply the setup", "no more coaching" and similar did the opposite.
+    * Fixed: AI errors now say when an account is out of credit or a free limit is used up.
+    * Known limits: tested with simulated data and simulated races, not in the games themselves.
   - Share best laps without a GitHub account (6.38):
     * Share selected, Share all new and automatic sharing work without signing in to anything. Getting laps
       from the library never needed an account. Signing in to GitHub is optional.
@@ -502,21 +522,22 @@ In-game overlay (Overlay button, top right)
     place is saved).
   - Right-click any of them to hide or show each overlay, reset its position or lock them; on the pedals and
     telemetry one also to show/hide the pedal gauges and the steering trace. A hidden overlay stays hidden until
-    you show it again.
+    you show it again. Each one comes in small, medium or large.
   - The radar and the tyres are see-through: only the rings, cars, tyres and numbers are drawn. Until you lock the
-    overlays they have a handle at the top to drag. Right-click them for small, medium or large.
+    overlays they have a handle at the top to drag.
   - Lock overlay (the "Lock overlay" button on the main window, or "Lock (clicks go through to the game)"
     in the right-click menu; Windows only): makes all three click-through so mouse clicks pass straight
     to the sim and they never steal focus. The handles disappear.
-  - Pedals and telemetry: live delta to your best lap, the latest coach/crew message, live BRAKE and THROTTLE
-    pressure gauges with target bands from your reference lap (TOO MUCH / ENOUGH / TOO LITTLE, plus LOCK-UP and
+  - Pedals and telemetry: live delta to your best lap with a bar under it (right and green: gaining, left and
+    red: losing), the latest coach/crew message, live BRAKE and THROTTLE pressure gauges with a bracket beside
+    each for what your reference lap uses (TOO MUCH / ENOUGH / TOO LITTLE, plus LOCK-UP and
     WHEELSPIN flash alerts), and a scrolling pedal trace of about four seconds against your best lap.
   - ABS and traction control: the brake line turns amber where ABS cuts in, the throttle line turns violet
     where traction control does, and the ABS / TC lamps light up. A dimmed lamp: this sim doesn't say.
   - Steering trace: the wheel's angle over the last few seconds, over your best lap's (dashed) when that lap is
     your own.
   - Radar: the cars within 20 metres, seen from above with your car pointing up. A car alongside turns red and
-    lights up that side. In iRacing, which shares no positions, a car that isn't alongside is a bar ahead or
+    lights a red arc on that side of the ring. In iRacing, which shares no positions, a car that isn't alongside is a bar ahead or
     behind. If left and right are swapped, the spotter's swap setting turns the radar too.
   - Tyres: each tyre's temperature (°C) and pressure (psi): blue cold, green in the window, red too hot.
   - SimCoach's built-in overlay solves your live pedal telemetry needs, so you do not need a separate input

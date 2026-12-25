@@ -284,5 +284,19 @@ check(c_["radar_pos"] is c_["tyres_pos"] is None and c_["radar_size"] == c_["tyr
 cfg_from({"radar_pos": [-900, 400], "radar_size": "large"})
 c_ = sc.load_config()
 check(c_["radar_pos"] == [-900, 400] and c_["radar_size"] == "large", "good ones are kept, on a second monitor too")
+if sc._np is not None:                  # a steep reference line stays there wherever the dashes fall
+    class Pic:
+        def __init__(self, **k):
+            self.data = b""
+
+        def configure(self, data=b"", **k):
+            self.data = data
+    P = sc.TracePicture(type("Tk", (), {"PhotoImage": Pic}), 330, 60, "#101418", (0.0, 30.0), "#202830")
+    n, seen = 120, []
+    for at in range(40, 80):
+        P.draw(n, [("ref_brk", [0.0] * at + [1.0] * (n - at), "#b85a5a", 1.6, True, 0, None)])
+        body = sc._np.frombuffer(P.img.data.split(b" 255\n", 1)[1], sc._np.uint8).reshape(60, 330, 3)
+        seen.append(int((body[15:45, :, 0] > 120).any(axis=1).sum()))
+    check(min(seen) >= 28, f"the reference's braking edge is drawn top to bottom in every frame: {min(seen)} of 30 rows")
 check({"radar", "tyres"} <= set(dict(sc.BUTTON_ACTIONS)), "wheel buttons can show and hide the radar and the tyres")
 done()

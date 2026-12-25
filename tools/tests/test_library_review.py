@@ -59,7 +59,7 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, raw=b"\n".join(json.dumps(m).encode() if isinstance(m, dict) else m for m in inbox))
         if self.path == f"/repos/{REPO}":
             return self.reply(200, {"default_branch": "main"})
-        m = re.fullmatch(rf"/repos/{REPO}/commits\?path=(.+)&per_page=30", self.path)
+        m = re.fullmatch(rf"/repos/{REPO}/commits\?path=(.+)&per_page=100", self.path)
         if m:
             return self.reply(200, [{"commit": {"message": t}} for p, t in commits if p == m.group(1)])
         m = re.fullmatch(rf"/repos/{REPO}/pulls/(\d+)", self.path)
@@ -316,6 +316,8 @@ drop(lap(D1, 138.6))
 check(rv.collect() == [sc.library_file_name(D2)] and held(D1) == lap(D1, 138.0), "a slower lap is left out")
 del files[(REPO, "main", f"references/{sc.library_file_name(D2)}")]
 check(rv.collect() == [] and held(D2) is None, "a lap the owner took out of the library isn't put back")
+drop(lap(D2, 139.5))
+check(rv.collect() == [sc.library_file_name(D2)] and held(D2) == lap(D2, 139.5), "...and doesn't keep the next driver's lap out")
 inbox.clear()
 fast = json.loads(lap(D3, 100.0))                              # a made-up lap: a quick time squeezed onto a GT3 trace
 drop(json.dumps(fast).encode())
@@ -328,6 +330,7 @@ flat["ref"]["speed"] = [180.0] * len(flat["ref"]["speed"])
 drop(json.dumps(flat).encode())
 odd = json.loads(lap(("ACC", "x" * 200, "y_gt3"), 138.0))
 drop(json.dumps(odd).encode())
+drop(lap(D3, 138.0, saved="buy my stuff at example.com"))
 check(rv.collect() == [] and held(D3) is None, "made-up laps don't get in")
 check("far quicker" in sc.inbox_lap_problem(fast, sc.library_file_name(D3)) and "one lap" in sc.inbox_lap_problem(flat, sc.library_file_name(D3)),
       "...for the right reasons")
