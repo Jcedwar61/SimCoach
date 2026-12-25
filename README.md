@@ -222,6 +222,10 @@ and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - **Goals from your last session** survive a quick visit too short to judge them, and one isn't ticked off just because you
   imported a lap with different braking points.
 - **Tyre heat:** after a pit stop, the old set's laps no longer count against the new one.
+- **Why you spun:** someone who catches the slide quickly after too much throttle is no longer told they lifted off.
+- **Laps cut short,** by a tow or a gap in the data, no longer count as a quick lap.
+- **Car balance:** laps from before a setup change no longer count after it.
+- **Library downloads** that arrive damaged are fetched again at the next check.
 - **LMP2 and LMP3 cars** listed by team name aren't treated as Hypercars, and steady rain in Assetto Corsa is no longer
   forecast to ease off.
 - **Cars SimCoach can't place in a class** no longer get a GT3 lap time as their target.

@@ -93,6 +93,8 @@ What's new (latest updates)
     * Fixed: setup rows with an old and a new value ("56 % -> 55 %") and fuel sums read wrongly.
     * Fixed: a short session wiped the goals carried over from the last one, and the old tyres' heat counted
       against a new set after a stop.
+    * Fixed: a spin from too much throttle blamed on lifting off; a tow counted as a quick lap; a damaged
+      library download not fetched again.
     * Fixed: "I don't want braking tones" turned them on.
     * Fixed: "Install update" did nothing after "Not now" was pressed during the download.
   - Race overlays redrawn, and bugs fixed after going through the whole app again (6.39):

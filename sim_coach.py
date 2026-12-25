@@ -602,6 +602,8 @@ def load_config():
         cfg[f"{p}_model"] = (cfg.get(f"{p}_model") or "").strip() or DEFAULT_CONFIG[f"{p}_model"]
     tasks = cfg.get("ai_tasks") if isinstance(cfg.get("ai_tasks"), dict) else {}
     cfg["ai_tasks"] = {t: p for t, p in tasks.items() if t in AI_TASKS and isinstance(p, str) and p in AI_PROVIDERS}
+    sl = cfg.get("shared_laps")
+    cfg["shared_laps"] = {k: v for k, v in sl.items() if isinstance(v, dict)} if isinstance(sl, dict) else {}
     pl = cfg.get("pit_loss") if isinstance(cfg.get("pit_loss"), dict) else {}
     cfg["pit_loss"] = {str(k): float(v) for k, v in pl.items()
                        if isinstance(v, (int, float)) and not isinstance(v, bool) and 5.0 < v < 180.0}
@@ -10109,7 +10111,8 @@ def lesson_check(step, lap):
                 k += 1
                 continue
             off = k
-            while k < BINS and thr[k] < 0.2:     # off the throttle: find where it comes back on
+            while k < BINS and (thr[k] < 0.2 or lap["brk"][k] > 0.12):     # off the throttle (a blip while braking doesn't
+                #                                                          count): find where it comes back on
                 k += 1
             a = k
             if a < BINS and (t[a] - t[off] < 0.6 or not any(lap["brk"][j] > 0.1 or (scale and abs(steer[j]) > 0.25 * scale)
@@ -10414,7 +10417,7 @@ class Rookie:
                     break
                 if y[4] * x[4] < 0 and abs(y[4]) >= turned:
                     if Rookie._slid(B, x[0] - 1.0, x[0] + 1.5, turned):
-                        catch = x[0]
+                        catch = max(z[0] for z in B[k:] if z[0] < y[0] and z[4] * x[4] > 0 and abs(z[4]) >= turned)   # the last moment before it
                     break
             if catch is not None:
                 break
@@ -10472,7 +10475,7 @@ class Rookie:
         if len(rears) >= 3 and turning:
             return ("power", "You lost the rear because the rear wheels spun. Next time, squeeze the throttle on as you straighten "
                              "the wheel."), at
-        if thr_max > 0.5 and thr_end < 0.15 and turning:
+        if thr_max > 0.5 and thr_end < 0.15 and W[-1][2] < 0.15 and turning:
             return ("lift", "You lost the rear because you lifted off mid-corner. Next time, keep a little throttle."), at
         rise = min((x[2] for x in W), default=1.0)
         if thr_end > 0.5 and rise < 0.3 and turning:
@@ -12458,9 +12461,9 @@ class Coach:
             rep = self.balance_report()
             if not rep["enough"] or not rep["line"]:
                 return
+            self._bal_fresh = True                  # the next laps may be on a changed setup
             if rep["rows"] and not self.balance_to_sheet(rep):
                 return                              # nothing new since the last time it was said
-            self._bal_fresh = True
             self.say(rep["line"], now, force=True)
         except Exception as e:
             file_log(f"Car balance, pit call: {type(e).__name__}: {e}")
@@ -13205,7 +13208,8 @@ class Coach:
         mid = getattr(self, "_sim_last_mid", None)
         stale = lap_time > 10 and mid is not None and abs(lap_time - mid) < 1e-4 and abs(lap_time - own) > 0.05
         sim_time = lap_time if lap_time > 10 and not stale else None
-        if own > 10 and (lap_time <= 10 or stale or abs(lap_time - own) > 3.0):
+        unseen = lap._max_bin < 0.95 * BINS          # the end of the lap was never seen: our clock stopped short
+        if own > 10 and (lap_time <= 10 or stale or (abs(lap_time - own) > 3.0 and not (unseen and lap_time > own))):
             lap_time = own
         wall_timed = False
         if lap_time <= 10:
@@ -13228,15 +13232,16 @@ class Coach:
                     self.pedal_laps = self.pedal_laps[-7:] + [moves]
         fuel_used = max(0.0, (lap.fuel_start or 0) - (lap.fuel_end or 0))
         if not whole or filled is None:
+            cut = unseen and sim_time is None        # towed or back to the pits: not a lap time, like any pit lap
             if (in_race or self.ref is not None) and cov >= 0.25 and lap._samples >= 30 and not wall_timed:
                 per = {ci: corner_metrics(filled, c) for ci, c in enumerate(self.corners)
                        if lap.observed(*_corner_window(c))} if (filled and self.corners) else {}
                 self.history.append({"time": lap_time, "corners": per, "fuel": fuel_used,
-                                     "invalid": bool(lap.invalid), "pit": bool(lap.pit), "partial": True,
+                                     "invalid": bool(lap.invalid), "pit": bool(lap.pit or cut), "partial": True,
                                      "_filled": filled if self.ref_provisional else None,
                                      "_seen": bytes(lap.seen) if (self.ref_provisional and filled) else None})
                 self._keep_filled()
-                if self.best_time is None and not lap.invalid and not lap.pit:
+                if self.best_time is None and not lap.invalid and not lap.pit and not cut:
                     self.best_time = lap_time
                 self._state_rev += 1
             elif self.ref is None and cov >= 0.15:
@@ -21124,6 +21129,7 @@ class SetupApplier:
                     pass
         if coach is not None:
             coach.applied_setup = dict(st)
+            coach._bal_fresh = True                 # the laps so far were on the old setup
             lf = coach.last_frame
             if lf is not None and "fuel_load" in st and len(applied) > 0:
                 reader = getattr(coach, "_active_reader", None)
@@ -23377,6 +23383,8 @@ def fetch_library_lap(key, timeout=8.0, base=None):
 def list_library(timeout=8.0, api=None):
     """The laps in the shared library: [{"name", "sha", "size", "url"}] (sha changes whenever a file does)."""
     items = json.loads(_library_get(api or LIBRARY_API, timeout, limit=5_000_000).decode("utf-8"))
+    if not isinstance(items, list):
+        raise ValueError("the library's list of files isn't a list")       # not "the library is empty"
     return [{"name": it["name"], "sha": it.get("sha", ""), "size": int(it.get("size") or 0),
              "url": it.get("download_url") or ""}
             for it in items if isinstance(it, dict) and str(it.get("name", "")).endswith(".json")
@@ -23480,6 +23488,9 @@ def sync_library_tracks(seen, track_dir=None, timeout=8.0, api=None, log=print):
             else:
                 log(f"Library track {name} not downloaded (will try again): {e}")
             continue
+        if git_blob_sha(raw) != it["sha"]:          # cut off, a login page, or a copy from before the change
+            log(f"Library track {name} not downloaded (will try again): the file didn't arrive complete")
+            continue
         try:
             d = json.loads(raw.decode("utf-8"))
             prob = track_file_problem(d)
@@ -23556,6 +23567,9 @@ def sync_library(coach, seen, store_dir=None, timeout=8.0, api=None, log=print):
                 seen[name] = it["sha"]
             else:
                 log(f"Library lap {name} not downloaded (will try again): {e}")
+            continue
+        if git_blob_sha(raw) != it["sha"]:          # cut off, a login page, or a copy from before the change
+            log(f"Library lap {name} not downloaded (will try again): the file didn't arrive complete")
             continue
         try:
             d = _checked_library_lap(raw, name)
@@ -26711,7 +26725,7 @@ class App:
         print(msg)
 
     def post(self, **kw):
-        live = self.__dict__.setdefault("_live", {})
+        live = self.__dict__.setdefault("_live_vals", {})
         for k in ("delta", "delta_color", "focus", "tip", "goal", "head", "heard"):
             if k in kw:
                 if k in ("tip", "heard") and kw[k] and kw[k] != live.get(k):
@@ -26721,7 +26735,7 @@ class App:
 
     def _screen_data(self):
         """What the phone page shows (read without the coach lock: display values only)."""
-        c, live = self.coach, dict(getattr(self, "_live", {}))
+        c, live = self.coach, dict(getattr(self, "_live_vals", {}))
         with c.lock:                     # a consistent copy: the telemetry thread updates these
             f = c.last_frame if c.live() else None
             best_t = c.own_best()        # not a library lap's time, nor a calculated starter lap's
@@ -26871,7 +26885,7 @@ class App:
     def _simhub_data(self):
         """Everything a SimHub dashboard shows (sent ten times a second by SimHubLink)."""
         d = self._screen_data()
-        live, now = dict(getattr(self, "_live", {})), time.monotonic()
+        live, now = dict(getattr(self, "_live_vals", {})), time.monotonic()
         try:
             delta = float(live.get("delta"))
         except (TypeError, ValueError):
@@ -28857,7 +28871,7 @@ def unsupported_sim():
 def coach_loop(coach, readers, stop, test=False):
     cap = getattr(coach, "capture", None)
     active, clock = None, 0.0
-    told = None
+    told = failing = None
     err_msg, err_t = None, -99.0
     dt = 1.0 / LOOP_HZ
     next_tick = 0.0
@@ -28880,11 +28894,13 @@ def coach_loop(coach, readers, stop, test=False):
                 stop.wait(2)
                 continue
             coach._active_reader = active
-            coach.log(f"Connected to {active.name}")
+            if failing is None:
+                coach.log(f"Connected to {active.name}")
             next_tick = time.monotonic()
         try:
             if not active.connected():
                 coach.log("Sim closed")
+                failing = None
                 coach.clear_delta()
                 coach.closed_after_finish = coach.race_finished
                 if coach.race_finished and coach.history and not coach.pit_debrief_done:
@@ -28896,8 +28912,13 @@ def coach_loop(coach, readers, stop, test=False):
                 active = None
                 continue
             f = active.read()
+            if failing is not None:
+                failing = None
+                coach.log(f"Connected to {active.name}")
         except Exception as e:
-            coach.log(f"Read error: {e}")
+            if f"{e}" != failing:                   # once, not every second while it lasts
+                failing = f"{e}"
+                coach.log(f"Read error: {e}")
             active = None
             try:                                # same clean-up as a sim closing: no stale delta, capture closed
                 coach.clear_delta()

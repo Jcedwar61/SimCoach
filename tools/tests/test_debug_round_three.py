@@ -8,6 +8,7 @@ import os
 import random
 import struct
 import tempfile
+import threading
 import types
 import time as _time
 
@@ -413,5 +414,57 @@ sc.Voice._synth_edge = lambda self, text, vid, rate, part: (asked.append(text), 
 v._net_retry["edge"] = 0.0
 _time.sleep(1.5)
 check(len(asked) == 41, f"...and those lines are made once it's back: {len(asked)} of 41")
+
+# --- 10. towed half way round a race lap, damaged settings, an odd answer from GitHub, a sim that can't be read ---------------
+r = Run(session="race", race_laps=8)
+r.until(2, 0.5)
+r.pct, r.cur, r.done, r.lastf = 0.01, 0.0, 3, -1.0            # towed: the lap is counted, with no time
+r.kw["position"] = 5
+for _ in range(120):
+    r.step(speed=0.0)
+r.lastf = None
+r.until(6)
+clean = [h["time"] for h in r.c.history if not h.get("pit") and not h.get("invalid")]
+check(min(clean) > 60 and r.c.best_time > 60 and any(h.get("partial") and h.get("pit") for h in r.c.history),
+      f"a tow isn't a quick lap: {[(round(h['time'], 1), h.get('pit')) for h in r.c.history]}")
+
+path = os.path.join(tempfile.mkdtemp(), "config.json")
+json.dump({"shared_laps": {"a.json": None, "b.json": {"sha": "x", "status": "added"}}}, open(path, "w"))
+sc.CONFIG_PATH, was = path, sc.CONFIG_PATH
+check(sc.load_config()["shared_laps"] == {"b.json": {"sha": "x", "status": "added"}}, "a damaged record of shared laps is dropped")
+sc.CONFIG_PATH = was
+get, sc._library_get = sc._library_get, lambda *a, **k: b'{"message": "try later"}'
+try:
+    sc.list_library()
+    check(False, "an answer that isn't a list isn't an empty library")
+except ValueError:
+    check(True, "an answer that isn't a list isn't an empty library")
+sc._library_get = get
+
+
+class Broken:
+    name, n = "ACC", 0
+
+    def connected(self):
+        self.n += 1
+        if self.n > 30:
+            stop.set()
+        return True
+
+    def read(self):
+        raise OSError("access denied")
+
+
+class Stop(threading.Event):
+    def wait(self, timeout=None):
+        return self.is_set()
+
+
+stop, logs = Stop(), []
+r = Run()
+r.c.log = logs.append
+with contextlib.redirect_stdout(io.StringIO()):
+    sc.coach_loop(r.c, [Broken()], stop)
+check(sum("Read error" in m for m in logs) == 1 and sum("Connected to" in m for m in logs) == 1, f"a lasting read error is logged once: {logs[:6]}")
 
 done()

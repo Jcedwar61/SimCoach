@@ -1,6 +1,5 @@
 """Starter-lap track shapes from the library (references/tracks/, local stand-in for GitHub): downloaded, checked,
 used for a starter lap on a track SimCoach doesn't have built in, and removed when taken out of the library."""
-import hashlib
 import json
 import os
 import tempfile
@@ -34,7 +33,7 @@ class H(SimpleHTTPRequestHandler):
         if self.path == "/api/tracks":
             base = f"http://127.0.0.1:{self.server.server_port}/"
             body = json.dumps([{"name": n, "type": "file", "size": os.path.getsize(os.path.join(lib, n)),
-                                "sha": hashlib.sha1(open(os.path.join(lib, n), "rb").read()).hexdigest(),
+                                "sha": sc.git_blob_sha(open(os.path.join(lib, n), "rb").read()),
                                 "download_url": base + n} for n in sorted(os.listdir(lib))]).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))

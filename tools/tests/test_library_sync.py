@@ -1,7 +1,6 @@
 """Automatic library sync (with a local stand-in for GitHub's folder listing): new shared laps are added, changed
 library laps are updated, unchanged ones aren't downloaded again, bad files are skipped, the driver's own laps are
 never replaced, and a lap that arrives for the combination being driven is adopted and announced."""
-import hashlib
 import json
 import os
 import tempfile
@@ -39,7 +38,7 @@ class H(SimpleHTTPRequestHandler):
         if self.path == "/api":
             base = f"http://127.0.0.1:{self.server.server_port}/"
             items = [{"name": n, "type": "file", "size": os.path.getsize(os.path.join(lib, n)),
-                      "sha": hashlib.sha1(open(os.path.join(lib, n), "rb").read()).hexdigest(),
+                      "sha": sc.git_blob_sha(open(os.path.join(lib, n), "rb").read()),
                       "download_url": base + n} for n in sorted(os.listdir(lib))]
             items.append({"name": "README.md", "type": "file", "size": 10, "sha": "x", "download_url": base + "README.md"})
             body = json.dumps(items).encode()

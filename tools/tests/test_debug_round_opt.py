@@ -61,23 +61,35 @@ check(sc.laps_to_auto_share(best, refs, {}) == [], "a lap saved under a fallback
 
 # the library sync: a file that can't be read or written this time is tried again next time
 data = json.dumps(dict(LAP, source="library", best_time=LAP["best_time"] - 1.0)).encode()
-sc.list_library = lambda *a, **k: [{"name": NAME, "sha": "new", "url": "u", "size": len(data)}]
+sc.list_library = lambda *a, **k: [{"name": NAME, "sha": sc.git_blob_sha(data), "url": "u", "size": len(data)}]
 sc._library_get = lambda *a, **k: data
 store, seen = lap_dir(source="library"), {NAME: "old"}
 quiet = dict(log=lambda m: None)
 with Locked(NAME):
     sc.sync_library(None, seen, store, **quiet)
 check(seen == {NAME: "old"}, "a library lap whose copy here is locked isn't ticked off")
-check(sc.sync_library(None, seen, store, **quiet)[1] == [tuple(LAP["key"])] and seen == {NAME: "new"}, "...and is updated at the next check")
+check(sc.sync_library(None, seen, store, **quiet)[1] == [tuple(LAP["key"])] and seen == {NAME: sc.git_blob_sha(data)}, "...and is updated at the next check")
 track = {"id": "TestRing", "spoken": "Test Ring", "phrases": ["test ring"], "length": 4000.0, "steps": [0] * sc.BINS}
 body = json.dumps(track).encode()
-sc.list_library = lambda *a, **k: [{"name": "TestRing.json", "sha": "t1", "url": "u", "size": len(body)}]
+sc.list_library = lambda *a, **k: [{"name": "TestRing.json", "sha": sc.git_blob_sha(body), "url": "u", "size": len(body)}]
 sc._library_get = lambda *a, **k: body
 tdir, tseen = tempfile.mkdtemp(prefix="simcoach-test-t-"), {}
 with Locked("TestRing", writing=True):
     sc.sync_library_tracks(tseen, tdir, **quiet)
 check(not tseen, "a track that couldn't be saved isn't ticked off")
-check(sc.sync_library_tracks(tseen, tdir, **quiet) == ["Test Ring"] and tseen == {"TestRing.json": "t1"}, "...and is saved at the next check")
+check(sc.sync_library_tracks(tseen, tdir, **quiet) == ["Test Ring"] and tseen == {"TestRing.json": sc.git_blob_sha(body)}, "...and is saved at the next check")
+# a download that didn't arrive whole (cut off, or a hotel's login page) isn't ticked off
+for bad in (body[:len(body) // 2], b"<html>Please log in</html>"):
+    tdir, tseen = tempfile.mkdtemp(prefix="simcoach-test-t-"), {}
+    sc._library_get = lambda *a, **k: bad
+    sc.sync_library_tracks(tseen, tdir, **quiet)
+    sc.list_library = lambda *a, **k: [{"name": NAME, "sha": sc.git_blob_sha(data), "url": "u", "size": len(data)}]
+    store, seen = tempfile.mkdtemp(prefix="simcoach-test-l-"), {}
+    sc.sync_library(None, seen, store, **quiet)
+    check(not tseen and not seen and not os.listdir(store), "a damaged download is fetched again next time")
+    sc.list_library = lambda *a, **k: [{"name": "TestRing.json", "sha": sc.git_blob_sha(body), "url": "u", "size": len(body)}]
+    sc._library_get = lambda *a, **k: body
+    check(sc.sync_library_tracks(tseen, tdir, **quiet) == ["Test Ring"], "...and then used")
 
 # signing in to GitHub: a server error while the driver types the code isn't the end of it
 answers = [sc.GitHubError("GitHub said: Bad Gateway (502)", 502), {"error": "authorization_pending"}, {"access_token": "tok"}]
