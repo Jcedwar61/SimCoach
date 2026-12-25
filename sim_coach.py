@@ -71,7 +71,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.41"
+APP_VERSION = "6.42"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -95,8 +95,13 @@ DEFAULT_CONFIG = {
     "openai_stt_model": "gpt-transcribe",
     "ai_provider": "openai",
     "ai_fallback": True,
+    "ai_free_first": True,                # services with a free plan are asked before a paid key
     "gemini_api_key": "",
     "gemini_model": "gemini-3.5-flash",
+    "groq_api_key": "",
+    "groq_model": "openai/gpt-oss-120b",
+    "openrouter_api_key": "",
+    "openrouter_model": "openrouter/free",
     "deepseek_api_key": "",
     "deepseek_model": "deepseek-flash",
     "anthropic_api_key": "",
@@ -175,7 +180,9 @@ def fuel_unit(game, n=None):
     return u if n == 1 else u + "s"
 
 OPENAI_MODELS = ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.6-luna"]
-GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview", "gemini-flash-latest"]
+GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview", "gemini-flash-latest"]
+GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+OPENROUTER_MODELS = ["openrouter/free"]            # OpenRouter picks one of its free models itself
 DEEPSEEK_MODELS = ["deepseek-flash", "deepseek-v4-pro"]
 ANTHROPIC_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
 RETIRED_OPENAI_MODELS = ("gpt-4o", "gpt-4.1", "gpt-4-", "gpt-3.5")
@@ -451,7 +458,8 @@ def _sane_config(cfg):
     cfg["second_screen_port"] = int(sp) if _sane_num(sp) and 1024 <= int(sp) <= 65535 else 8765
 
 
-SECRET_KEYS = ("openai_api_key", "gemini_api_key", "deepseek_api_key", "anthropic_api_key", "github_token")
+SECRET_KEYS = ("openai_api_key", "gemini_api_key", "groq_api_key", "openrouter_api_key", "deepseek_api_key",
+               "anthropic_api_key", "github_token")
 _DPAPI_TAG = "dpapi:"
 
 
@@ -564,6 +572,9 @@ def load_config():
             cfg.update(d)
             if d and "simple_view" not in d:
                 cfg["simple_view"] = False      # an existing install keeps every tab it had (switch with the button)
+            if d.get("ai_fallback") is False and "ai_free_first" not in d:
+                main = d.get("ai_provider") if d.get("ai_provider") in tuple(AI_PROVIDERS) else "openai"      # they chose to use one provider only (if it can be used)
+                cfg["ai_free_first"] = not (d.get(f"{main}_api_key") or os.environ.get(f"{main.upper()}_API_KEY"))
             if d.get("overlay_pedals") is False:
                 for k in ("overlay_steer", "overlay_radar", "overlay_tyres"):     # a small overlay stays small
                     cfg[k] = d.get(k, False)
@@ -11619,6 +11630,9 @@ class Coach:
             except Exception as e:
                 self.log(f"AI session analysis unavailable ({openai_problem(e, ai_provider(self.cfg, 'report'))})")
                 a = None
+            else:
+                if a is None:
+                    self.log(f"AI session analysis left out: {who}'s reply couldn't be used.")
             finally:
                 with self.lock:
                     self._ai_analysis_busy = False
@@ -12988,7 +13002,7 @@ class Coach:
                      "grid": f"Start P{grid}" + (f" of {f.cars}" if f.cars else "") if grid else "",
                      "items": items, "strategist": strat_line, "coach": coach_line, "source": "Built-in advisor",
                      "made": time.strftime("%d %b %H:%M"), "key": (self.key, self.session_id)}
-            api_key = ai_key(self.cfg, ai_provider(self.cfg, "setup")) if ai_any_key(self.cfg) else ""
+            api_key = ai_key(self.cfg, ai_first(self.cfg, "setup")) if ai_any_key(self.cfg) else ""
             is_test_sim = (sim_name == "TEST")
 
         # The session-start sheet: forced open (even on the move) before the first lap is done, unless the
@@ -13125,6 +13139,7 @@ class Coach:
                 self.cfg,
                 [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
                 max_tokens=700, task="setup",
+                usable=lambda t: None not in parse_setup_dialogue(t, None, None),
             )
             s_out, c_out = parse_setup_dialogue(raw, fallback_strat, fallback_coach)
             if s_out == fallback_strat or c_out == fallback_coach:
@@ -13991,6 +14006,7 @@ CREW_PERSONAS = {
     "strategist": "the race strategist: upbeat American, competitive, loves numbers and a good battle",
     "spotter": "the spotter: laid-back Australian, quick, cheeky, short sentences",
 }
+_FREE_BANTER_GAP = 300.0     # seconds between AI-written banter lines on a free plan with few requests a day
 CHATTER_EVENTS = {
     "start": "the session is about to start, say something to get the driver in the mood",
     "gain": "the driver just gained a position",
@@ -14606,6 +14622,7 @@ class Crew:
         self._p_lock = threading.Lock()
         self.pending = deque()
         self.last_chat = -999.0
+        self._last_ai_chat = -999.0
         self.last_spoken = 0.0
         self._recent_lines = deque(maxlen=40)
         self.reset()
@@ -14767,9 +14784,11 @@ class Crew:
         self.last_chat = now
         gen = getattr(self, "_gen", 0)
         line = self._canned(role, event, facts)
-        if not ai_any_key(self.cfg):
+        spare = ai_spare_banter(self.cfg)
+        if not ai_any_key(self.cfg) or (spare and now - self._last_ai_chat < _FREE_BANTER_GAP):
             self.say(role, line, now, chat=True)
             return
+        self._last_ai_chat = now
 
         def work():
             text = None
@@ -17582,19 +17601,29 @@ def parse_setup_sheet(raw):
     return out or None
 
 
-# --- AI providers (OpenAI, Google Gemini, DeepSeek) -----------------------------------------------------------
-# Gemini and DeepSeek both serve OpenAI-compatible chat endpoints, so the OpenAI client covers all three.
+# --- AI providers -----------------------------------------------------------------------------------------------
+# All but Anthropic serve OpenAI-compatible chat endpoints, so the OpenAI client covers them.
 # Anthropic (Claude) has its own Messages API, so it goes through the official anthropic SDK instead.
 CLAUDE_CREDITS_URL = "https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers"
 AI_PROVIDERS = OrderedDict((
-    ("openai", {"name": "OpenAI", "label": "OpenAI (GPT)", "base_url": None, "env": "OPENAI_API_KEY",
-                "models": OPENAI_MODELS, "key_url": "https://platform.openai.com/api-keys",
-                "tokens": "max_completion_tokens", "extra": {}}),
+    # "free": has a free plan, so it's asked before a paid key (ai_free_first). "few": that plan allows so few requests a
+    # day that crew banter mustn't use them up.
     ("gemini", {"name": "Gemini", "label": "Google Gemini", "env": "GEMINI_API_KEY",
                 "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
                 "models": GEMINI_MODELS, "key_url": "https://aistudio.google.com/apikey",
                 # Short radio replies: keep thinking light so answers come back fast.
-                "tokens": "max_tokens", "extra": {"reasoning_effort": "low"}}),
+                "tokens": "max_tokens", "extra": {"reasoning_effort": "low"},
+                "free": True, "few": True}),
+    ("groq", {"name": "Groq", "label": "Groq", "env": "GROQ_API_KEY", "base_url": "https://api.groq.com/openai/v1",
+              "models": GROQ_MODELS, "key_url": "https://console.groq.com/keys",
+              "tokens": "max_completion_tokens", "extra": {"reasoning_effort": "low"}, "free": True}),
+    ("openrouter", {"name": "OpenRouter", "label": "OpenRouter", "env": "OPENROUTER_API_KEY",
+                    "base_url": "https://openrouter.ai/api/v1", "models": OPENROUTER_MODELS,
+                    "key_url": "https://openrouter.ai/settings/keys", "tokens": "max_tokens",
+                    "extra": {"reasoning": {"effort": "low"}}, "free": True, "few": True}),
+    ("openai", {"name": "OpenAI", "label": "OpenAI (GPT)", "base_url": None, "env": "OPENAI_API_KEY",
+                "models": OPENAI_MODELS, "key_url": "https://platform.openai.com/api-keys",
+                "tokens": "max_completion_tokens", "extra": {}}),
     ("deepseek", {"name": "DeepSeek", "label": "DeepSeek", "base_url": "https://api.deepseek.com",
                   "env": "DEEPSEEK_API_KEY", "models": DEEPSEEK_MODELS,
                   "key_url": "https://platform.deepseek.com/api_keys", "tokens": "max_tokens",
@@ -17614,8 +17643,10 @@ AI_TASKS = OrderedDict((
 ))
 _AI_LABELS = [p["label"] for p in AI_PROVIDERS.values()]
 _AI_BY_LABEL = {p["label"]: k for k, p in AI_PROVIDERS.items()}
-_AI_TASK_MAIN = "Main provider"
+_AI_TASK_MAIN = "Automatic"
 
+_AI_SWAP = {}       # (provider, model it no longer has) -> the model of theirs that answered instead
+_AI_REST = {}       # (provider, key) -> when to ask it again (monotonic): it was busy, down or out of free requests
 _OPENAI_CLIENTS = {}
 _OPENAI_LOCK = threading.Lock()
 
@@ -17635,12 +17666,9 @@ def ai_provider(cfg, task=None):
 
 
 def ai_any_key(cfg):
-    """True when at least one provider has a key (with fallback on, any key keeps the AI features working)."""
-    if ai_key(cfg):
-        return True
-    if any(p in AI_PROVIDERS and ai_key(cfg, p) for p in ((cfg or {}).get("ai_tasks") or {}).values()):
-        return True
-    return bool(cfg.get("ai_fallback", True)) and any(ai_key(cfg, p) for p in AI_PROVIDERS)
+    """True when a provider SimCoach may use has a key."""
+    return any(ai_key(cfg, p) for p in ai_order(cfg)) or any(
+        p in AI_PROVIDERS and ai_key(cfg, p) for p in ((cfg or {}).get("ai_tasks") or {}).values())
 
 
 def ai_key(cfg, provider=None):
@@ -17651,7 +17679,8 @@ def ai_key(cfg, provider=None):
 
 def ai_model(cfg, provider=None):
     p = provider or ai_provider(cfg)
-    return ((cfg or {}).get(f"{p}_model") or DEFAULT_CONFIG[f"{p}_model"]).strip()
+    m = ((cfg or {}).get(f"{p}_model") or DEFAULT_CONFIG[f"{p}_model"]).strip()
+    return _AI_SWAP.get((p, m), m)
 
 
 def ai_label(cfg, provider=None):
@@ -17733,7 +17762,7 @@ def anthropic_chat(key, model, messages, max_tokens=300, timeout=20.0):
     raised as OpenAIReplyError (same rules as openai_chat)."""
     spec = AI_PROVIDERS["anthropic"]
     name = spec["name"]
-    client = anthropic_client(key, spec["base_url"]).with_options(timeout=timeout)
+    client = anthropic_client(key, spec["base_url"]).with_options(timeout=timeout, max_retries=0)
     system, turns = _anthropic_turns(messages)
     if not turns:
         raise OpenAIReplyError(f"{name} got nothing to answer. Try again.")
@@ -17766,7 +17795,7 @@ def openai_chat(key, model, messages, max_tokens=300, timeout=20.0, provider="op
     if spec.get("sdk") == "anthropic":
         return anthropic_chat(key, model, messages, max_tokens=max_tokens, timeout=timeout)
     name = spec["name"]
-    client = openai_client(key, spec["base_url"]).with_options(timeout=timeout)
+    client = openai_client(key, spec["base_url"]).with_options(timeout=timeout, max_retries=0)
     kw = {"model": model, "messages": messages}
     extra = dict(spec["extra"])
     param = [spec["tokens"]]
@@ -17787,6 +17816,8 @@ def openai_chat(key, model, messages, max_tokens=300, timeout=20.0, provider="op
                 extra.pop(bad)
 
     budgets = (max_tokens, max(1024, max_tokens * 4))
+    if spec.get("free"):            # their models think first: room for that at once, as a second try costs a request of the day's few
+        budgets = (max(1024, max_tokens * 2), max(4096, max_tokens * 4))
     for attempt, budget in enumerate(budgets):
         r = request(budget)
         if not r.choices:
@@ -17820,42 +17851,144 @@ def _ai_transient(e):
         import anthropic
     except Exception:
         return False
-    return _out_of_credit(e) or isinstance(e, (openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError,
+    return _out_of_credit(e) or _model_gone(e) or getattr(e, "status_code", None) == 413 or isinstance(e, (openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError,
                           anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.InternalServerError))
 
 
+def _model_gone(e):
+    """The provider answered, but no longer has (or never had) that model."""
+    code = getattr(e, "status_code", None)
+    msg = f"{e} {getattr(e, 'body', None) or ''}".lower()
+    return code == 404 and "data policy" not in msg or (code == 400 and re.search(
+        r"model[^.]{0,80}(?:not exist|not found|decommissioned|deprecated|retired|no longer|shut ?down)", msg) is not None)
+
+
+def _per_day(e):
+    """A daily allowance is used up (rather than too many requests this minute)."""
+    return re.search(r"per.?day|\((?:rpd|tpd)\)", f"{e} {getattr(e, 'body', None) or ''}".lower()) is not None
+
+
+def _retry_after(e):
+    """Seconds the provider asked us to wait (0 when it didn't say)."""
+    try:
+        wait = float(e.response.headers.get("retry-after") or 0)
+    except Exception:
+        return 0.0
+    return wait if math.isfinite(wait) and wait > 0 else 0.0
+
+
+def _ai_rest_for(e):
+    """Seconds to leave a provider alone after this failure."""
+    code, wait = getattr(e, "status_code", None), _retry_after(e)
+    if _out_of_credit(e):
+        return 600.0                    # they may top it up while driving
+    if code in (401, 403) or (code == 429 and _per_day(e) and wait < 60):
+        return 3600.0
+    return min(3600.0, max(60.0, wait))
+
+
 def ai_order(cfg, task=None):
-    """Providers to try, in order: the task's own provider, the main one, then (with fallback on) any other
-    provider with a key. A provider with no key is skipped unless nothing else is left."""
-    first = ai_provider(cfg, task)
-    order = [first]
+    """Providers to try, in order: the one chosen for this job, then (with 'ai_free_first' on) those with a free plan,
+    then the main one, then (with fallback on) any other with a key. One without a key is left out; one that just failed
+    (busy, out of free requests) goes to the back for a while."""
+    cfg = cfg or {}
+    chosen = (cfg.get("ai_tasks") or {}).get(task) if task else None
     main = ai_provider(cfg)
-    if main != first and ai_key(cfg, main):
-        order.append(main)
+    order = [chosen] if chosen in AI_PROVIDERS else []
+    if cfg.get("ai_free_first", True):
+        free = [p for p, spec in AI_PROVIDERS.items() if spec.get("free")]
+        # The main provider leads when it's one of them; crew banter leaves the small allowances for real questions.
+        free.sort(key=lambda p: (task == "banter" and bool(AI_PROVIDERS[p].get("few")), p != main))
+        order += free
+    order.append(main)
     if cfg.get("ai_fallback", True):
-        order += [p for p in AI_PROVIDERS if p not in order and ai_key(cfg, p)]
-    if not ai_key(cfg, first) and len(order) > 1:
-        order = order[1:]
-    return order
+        order += list(AI_PROVIDERS)
+    order = [p for p in OrderedDict.fromkeys(order) if ai_key(cfg, p)] or [main]
+    now = time.monotonic()
+    return sorted(order, key=lambda p: _AI_REST.get((p, ai_key(cfg, p)), 0.0) > now)      # (keeps the order otherwise)
 
 
-def ai_chat_ex(cfg, messages, max_tokens=300, timeout=20.0, task=None):
-    """(reply, 'Provider model') from the provider chosen for this task (else the main one). With 'ai_fallback'
-    on, a network, rate-limit or server failure (or a missing key) moves on to the other providers that have a
-    key, so the radio keeps working. A failure carries .ai_provider (the provider that failed last) so the
-    spoken explanation names the right one."""
+def ai_first(cfg, task=None):
+    """The provider that will be asked first for a job."""
+    return ai_order(cfg, task)[0]
+
+
+def ai_spare_banter(cfg):
+    """True when crew banter would use up a small free allowance that radio answers need."""
+    p = ai_first(cfg, "banter")
+    return bool(AI_PROVIDERS[p].get("few") and p != (cfg.get("ai_tasks") or {}).get("banter")
+                and (cfg.get("ai_free_first", True) or p != ai_provider(cfg)))
+
+
+def _ai_try(key, p, model, messages, max_tokens, timeout, again):
+    """One request; 'again': a dropped line, a server error or a very short wait is tried a second time. (The packages' own
+    retry would sleep for as long as the provider asks, up to minutes of silence.)"""
+    try:
+        return openai_chat(key, model, messages, max_tokens=max_tokens, timeout=timeout, provider=p)
+    except Exception as e:
+        wait = max(0.5, _retry_after(e))
+        if (not again or wait > 3 or not _ai_transient(e) or _model_gone(e) or _out_of_credit(e) or _per_day(e)
+                or getattr(e, "status_code", None) == 413 or type(e).__name__ == "APITimeoutError"):
+            raise
+    time.sleep(wait)
+    return openai_chat(key, model, messages, max_tokens=max_tokens, timeout=timeout, provider=p)
+
+
+def _ai_ask(cfg, p, messages, max_tokens, timeout, again):
+    """One provider's reply. If it no longer has the model in Settings, its other models are tried, and the one that
+    answers is used from then on."""
+    key, model = ai_key(cfg, p), ai_model(cfg, p)
+    try:
+        return _ai_try(key, p, model, messages, max_tokens, timeout, again)
+    except Exception as e:
+        if not _model_gone(e):
+            raise
+        for other in AI_PROVIDERS[p]["models"]:
+            if other == model:
+                continue
+            try:
+                text = _ai_try(key, p, other, messages, max_tokens, timeout, again)
+            except Exception as e2:
+                if _model_gone(e2):
+                    continue
+                raise
+            file_log(f"{AI_PROVIDERS[p]['name']} no longer has the model {model}; using {other}.")
+            _AI_SWAP[(p, ((cfg or {}).get(f"{p}_model") or DEFAULT_CONFIG[f"{p}_model"]).strip())] = other
+            return text
+        raise
+
+
+# With someone else to ask, a driver waiting for an answer isn't kept waiting by one that hangs (seconds).
+_AI_PATIENCE = {"chat": 12.0, "banter": 12.0, "setup": 15.0}
+
+
+def ai_chat_ex(cfg, messages, max_tokens=300, timeout=20.0, task=None, usable=None):
+    """(reply, 'Provider model') from the first provider in ai_order that answers. A network, rate-limit or server
+    failure moves on to the next one, so the radio keeps working; with free AI first, so does anything else that's wrong
+    with one. usable(text): False for a reply that can't be used, and the next is asked for a better one. A failure
+    carries .ai_provider (the provider that failed last) so the spoken explanation names the right one."""
     order = ai_order(cfg, task)
     for i, p in enumerate(order):
+        last = i == len(order) - 1
+        name = AI_PROVIDERS[p]["name"]
         try:
-            return openai_chat(ai_key(cfg, p), ai_model(cfg, p), messages, max_tokens=max_tokens,
-                               timeout=timeout, provider=p), ai_label(cfg, p)
+            text = _ai_ask(cfg, p, messages, max_tokens, timeout if last else min(timeout, _AI_PATIENCE.get(task, timeout)), last)
+            if last or usable is None or usable(text):
+                _AI_REST.pop((p, ai_key(cfg, p)), None)
+                return text, ai_label(cfg, p)
+            why = "its reply couldn't be used"
         except Exception as e:
             try:
                 e.ai_provider = p
             except Exception:
                 pass
-            if i == len(order) - 1 or not _ai_transient(e):
+            on = _ai_transient(e) or bool(cfg.get("ai_free_first", True))
+            if on and not isinstance(e, OpenAIReplyError) and not _model_gone(e):
+                _AI_REST[(p, ai_key(cfg, p))] = time.monotonic() + _ai_rest_for(e)
+            if last or not on:
                 raise
+            why = openai_problem(e, p)
+        file_log(f"{name}: {why} Asking {AI_PROVIDERS[order[i + 1]]['name']} instead.")
 
 
 def ai_chat(cfg, messages, max_tokens=300, timeout=20.0, task=None):
@@ -17905,7 +18038,7 @@ def ai_session_analysis(cfg, data):
     raw, who = ai_chat_ex(cfg, [{"role": "system", "content": ANALYSIS_PROMPT.format(persona=persona, name=name)},
                                 {"role": "user", "content": "SESSION DATA: " + json.dumps(data, separators=(",", ":"),
                                                                                            default=str)}],
-                          max_tokens=900, timeout=45.0, task="report")
+                          max_tokens=900, timeout=45.0, task="report", usable=lambda t: parse_analysis(t) is not None)
     return parse_analysis(raw), who
 
 
@@ -17980,16 +18113,22 @@ def openai_problem(e, provider="openai"):
         return f"{name} didn't accept the API key. Check it in Settings."
     if isinstance(e, openai.PermissionDeniedError):
         return f"{name} refused access for this key. Check the key and model in Settings."
+    if isinstance(e, openai.NotFoundError) and "data policy" in msg:
+        return f"Your {name} privacy settings don't allow any of its free models. Change them on {name}'s website."
     if isinstance(e, openai.NotFoundError):
         return f"{name} couldn't find that model. Check it in Settings."
     if isinstance(e, openai.RateLimitError):
+        if (AI_PROVIDERS.get(provider) or {}).get("free") and _per_day(e):
+            if re.search(r"(?:retry|try again) in \d+[hm]", msg):         # minutes or hours: a rolling day. Seconds say nothing.
+                return f"The free {name} requests are used up for now. Try again a bit later."
+            return f"Today's free {name} requests are used up. They come back tomorrow."
         if ("quota" in msg or "billing" in msg or "balance" in msg) and not re.search(r"free.?tier|per.?min|(?:retry|try again) in|rate_limit_exceeded", msg):
             return f"The {name} account is out of credit. Top it up, then try again."
-        if re.search(r"free.?tier", msg) and re.search(r"per.?day", msg):
-            return f"Today's free {name} requests are used up. They come back tomorrow."
         return f"{name} is rate limiting us. Give it a few seconds."
     if isinstance(e, openai.APIStatusError) and _out_of_credit(e):
         return f"The {name} account is out of credit. Top it up, then try again."
+    if getattr(e, "status_code", None) == 413:
+        return f"That was too much for {name} in one go. Try a shorter question."
     if isinstance(e, openai.APIConnectionError):
         return f"Can't reach {name} right now. Check the internet connection."
     if isinstance(e, openai.BadRequestError):
@@ -18827,7 +18966,7 @@ class SetupApplier:
         m_end = re.search(r"(?:\b(?:for|on|at|to)\s+(?:the\s+)?|\(\s*)((?:front|rear)s?)(?:\s+(?:only|axle|bars?|tyres?|end|dampers?|arb))?\s*(?:$|[,;:.)])", c_low)
         m_first = re.search(r"\b(?:front|rear)s?\s+\d", c_low)         # "Front 26.5, rear 25.5 psi": the first one named
         m_head = re.match(r"\s*((?:\S+\s+){0,3}?(?:front|rear)\b[^:,;]{0,24}?)(?::|\s[-\u2013\u2014]\s)", c_low)     # "Rear anti-roll bar: soften 1 click"
-        end_w = r"(?:just\s+|only\s+)?(?:the\s+)?((?:front|rear)s?)(?:\s+(?:only|axle|bars?|tyres?|end|dampers?|arb))?"
+        end_w = r"(?:just\s+|only\s+)?(?:both\s+)?(?:the\s+)?((?:front|rear)s?)(?:\s+(?:only|axle|bars?|tyres?|end|dampers?|arb))?"
         m_tail = re.search(r"(?:[,;]|\s[-\u2013\u2014]\s)\s*" + end_w + r"\s*$", c_low)          # "+1 click, rear only"
         m_open = re.match(r"\s*" + end_w + r"\s*(?:\([^)]*\)\s*)?(?:[:,;]|\s[-\u2013\u2014]\s)", c_low)     # "Rears: -0.3 psi", "Front (turn-in): soften 1 click"
         if m_first and ("front" in lead_s or "rear" in lead_s):
@@ -22167,16 +22306,14 @@ class Conversation:
         return (out if out is not None else "Say again, I didn't catch that."), cmd
 
     def _ask_openai(self, text):
-        prov = ai_provider(self.cfg, "chat")
-        name = AI_PROVIDERS[prov]["name"]
+        prov = ai_first(self.cfg, "chat")
         now = time.monotonic
         if not ai_any_key(self.cfg):
-            msg = f"I can't chat yet. Add your {name} API key in Settings."
+            msg = "I can't chat yet. Add an AI key in Settings. Google Gemini's is free."
             self.voice.say(msg, now(), "answer")
-            self.overlay.post(rc_t=now(), rc_reply=msg, rc_ai_fail=f"No {name} API key")
+            self.overlay.post(rc_t=now(), rc_reply=msg, rc_ai_fail="No AI key yet")
             return
-        model = ai_model(self.cfg, prov)
-        self.overlay.post(rc_t=now(), rc_thinking=model)
+        self.overlay.post(rc_t=now(), rc_thinking=ai_label(self.cfg, prov))
         t0 = now()
         with self._lock:
             recent = list(self.history[-6:])
@@ -22211,8 +22348,7 @@ class Conversation:
     def _ask_openai_setup(self, text):
         """Collaborative Strategist + Coach race setup recommendation powered by the chosen AI."""
         now = time.monotonic
-        model = ai_model(self.cfg, ai_provider(self.cfg, "setup"))
-        self.overlay.post(rc_t=now(), rc_thinking=f"{model} (Strategist + Coach setup)")
+        self.overlay.post(rc_t=now(), rc_thinking=f"{ai_label(self.cfg, ai_first(self.cfg, 'setup'))} (Strategist + Coach setup)")
         t0 = now()
         s_line, c_line = self.coach.collaborate_race_setup(
             self.coach.last_frame, t0, speak=False, use_openai=True, user_query=text
@@ -25780,7 +25916,7 @@ class App:
             self._rc_line("You", kw["rc_heard"], "you", kw.get("rc_stt", ""))
             self._rc_set("ai", "busy", "Thinking…")
         if "rc_thinking" in kw:
-            self._rc_set("ai", "busy", f"Asking {AI_PROVIDERS[ai_provider(self.cfg)]['name']} {kw['rc_thinking']}…")
+            self._rc_set("ai", "busy", f"Asking {kw['rc_thinking']}…")
         if "rc_reply" in kw:
             fail = kw.get("rc_ai_fail")
             self._rc_set("ai", "bad" if fail else "ok", (fail or kw.get("rc_ai", "")) + ("" if fail else " ✓"))
@@ -25899,21 +26035,42 @@ class App:
         ttk.Label(cv, text="Conversation (AI)", style="Sec.TLabel").pack(anchor="w", pady=(0, 6))
         cg_ai = grid_rows(cv)
         self.vars["ai_provider"] = tk.StringVar(value=AI_PROVIDERS[ai_provider(self.cfg)]["label"])
-        prov_combo = self._combo(cg_ai, self.vars["ai_provider"], _AI_LABELS)
-        row(cg_ai, 0, "AI provider", prov_combo, "answers, banter & setups")
+        self.vars["ai_free_first"] = tk.BooleanVar(value=bool(self.cfg.get("ai_free_first", True)))
         self.key_entries = {}
-        for i, (pid, spec) in enumerate(AI_PROVIDERS.items(), start=1):
-            kf = ttk.Frame(cg_ai, style="Card.TFrame")
+
+        def key_row(g, i, pid, hint=""):
+            spec = AI_PROVIDERS[pid]
+            kf = ttk.Frame(g, style="Card.TFrame")
             self.vars[f"{pid}_api_key"] = tk.StringVar(value=self.cfg.get(f"{pid}_api_key") or "")
-            ent = ttk.Entry(kf, textvariable=self.vars[f"{pid}_api_key"], width=24, show="•")
+            ent = ttk.Entry(kf, textvariable=self.vars[f"{pid}_api_key"], width=20, show="•")
             ent.pack(side="left")
             ttk.Button(kf, text="Show", style="Small.TButton", command=lambda e=ent: e.configure(
-                show="" if e.cget("show") else "•")).pack(side="left", padx=6)
+                show="" if e.cget("show") else "•")).pack(side="left", padx=(6, 0))
+            ttk.Button(kf, text="Get a key", style="Small.TButton",
+                       command=lambda u=spec["key_url"]: self._open(u)).pack(side="left", padx=(6, 0))
             self.key_entries[pid] = ent
-            row(cg_ai, i, f"{spec['name']} API key", kf, "also used for online speech" if pid == "openai" else "")
+            row(g, i, f"{spec['name']} API key", kf, hint)
             self.vars[f"{pid}_model"] = tk.StringVar(value=ai_model(self.cfg, pid))
+
+        def head(g, r_, text):
+            ttk.Label(g, text=text, style="Mut.TLabel", wraplength=420, justify="left").grid(
+                row=2 * r_, column=0, columnspan=2, sticky="w", pady=(6, 2))
+        free = [k for k, v in AI_PROVIDERS.items() if v.get("free")]
+        paid = [k for k in AI_PROVIDERS if k not in free]
+        head(cg_ai, 0, "Free: make a key on their website, no payment needed. One is enough; with more, SimCoach moves on when "
+                       "one runs out for the day. Free plans may keep and learn from what's sent: your questions and "
+                       "session data.")
+        for i, pid in enumerate(free, start=1):
+            key_row(cg_ai, i, pid, {"gemini": "the easiest to set up"}.get(pid, ""))
+        n0 = len(free) + 1
+        head(cg_ai, n0, "Paid: optional. You pay the provider for what you use.")
+        for i, pid in enumerate(paid, start=n0 + 1):
+            key_row(cg_ai, i, pid, "also used for online speech" if pid == "openai" else "")
+        n0 += len(paid) + 1
+        prov_combo = self._combo(cg_ai, self.vars["ai_provider"], _AI_LABELS)
+        row(cg_ai, n0, "Main provider", prov_combo, "asked when free AI is off or can't answer")
         self.model_combo = self._combo(cg_ai, state="normal")
-        row(cg_ai, len(AI_PROVIDERS) + 1, "Model", self.model_combo, adv=True)
+        row(cg_ai, n0 + 1, "Its model", self.model_combo, adv=True)
 
         def on_provider(_e=None):
             pid = _AI_BY_LABEL.get(self.vars["ai_provider"].get(), "openai")
@@ -25927,10 +26084,12 @@ class App:
                 else:
                     self.claude_plan.pack_forget()
         prov_combo.bind("<<ComboboxSelected>>", on_provider)
+        ttk.Checkbutton(cv, text="Use free AI first, and a paid key only when free AI can't answer",
+                        variable=self.vars["ai_free_first"]).pack(anchor="w", pady=(6, 0))
         self.vars["ai_fallback"] = tk.BooleanVar(value=bool(self.cfg.get("ai_fallback", True)))
         w_ = ttk.Checkbutton(cv, text="If the provider is down or busy, try my other keys",
                              variable=self.vars["ai_fallback"])
-        w_.pack(anchor="w", pady=(6, 0))
+        w_.pack(anchor="w", pady=(2, 0))
         self._adv(w_)
         self.vars["ai_reports"] = tk.BooleanVar(value=bool(self.cfg.get("ai_reports", True)))
         ttk.Checkbutton(cv, text="Write a coach's analysis and practice plan into each report",
@@ -25939,7 +26098,7 @@ class App:
         w_ = ttk.Checkbutton(cv, text="Understand commands however I word them", variable=self.vars["ai_commands"])
         w_.pack(anchor="w", pady=(2, 0))
         self._adv(w_)
-        w_ = ttk.Label(cv, text="Who does what (e.g. DeepSeek for banter, OpenAI for answers)", style="Mut.TLabel")
+        w_ = ttk.Label(cv, text="Who does what (a provider picked here is asked first)", style="Mut.TLabel")
         w_.pack(anchor="w", pady=(8, 2))
         self._adv(w_)
         cg_task = grid_rows(cv)
@@ -25951,9 +26110,7 @@ class App:
             row(cg_task, i, tlabel, self._combo(cg_task, self.vars[f"ai_task_{tid}"], [_AI_TASK_MAIN] + _AI_LABELS), lw=max(17, *map(len, AI_TASKS.values())))
         kb = ttk.Frame(cv, style="Card.TFrame")
         kb.pack(fill="x", pady=(8, 0))
-        ttk.Button(kb, text="Get an API key", command=lambda: self._open(
-            AI_PROVIDERS[_AI_BY_LABEL.get(self.vars["ai_provider"].get(), "openai")]["key_url"])).pack(side="left")
-        ttk.Button(kb, text="Test key", command=self.test_key).pack(side="left", padx=8)
+        ttk.Button(kb, text="Test my keys", command=self.test_key).pack(side="left", padx=(0, 8))
         self.key_lbl = ttk.Label(kb, text="", style="Mut.TLabel", wraplength=300)
         self.key_lbl.pack(side="left")
         # Anthropic doesn't let other apps sign in with a Claude plan, but these plans come with credits for API keys
@@ -27498,28 +27655,40 @@ class App:
                 self.voice.say(lines[role], now, "urgent", voice=crew.voice_for(role), who=role.upper())
 
     def _ai_status(self):
-        if ai_key(self.cfg):
-            return ai_label(self.cfg)
-        return f"No {AI_PROVIDERS[ai_provider(self.cfg)]['name']} key yet: commands work, questions need a key (Settings)"
+        if ai_any_key(self.cfg):
+            return ai_label(self.cfg, ai_first(self.cfg, "chat"))
+        return "No AI key yet: commands work, open questions need one (Settings, a free one will do)"
 
     def test_key(self):
-        pid = _AI_BY_LABEL.get(self.vars["ai_provider"].get(), "openai")
-        key = (self.vars[f"{pid}_api_key"].get().strip() or os.environ.get(AI_PROVIDERS[pid]["env"]) or "").strip()
-        model = (self.vars[f"{pid}_model"].get() or DEFAULT_CONFIG[f"{pid}_model"]).strip()
-        if not key:
+        """Ask every provider with a key for one word, and say how each got on."""
+        jobs = []
+        for pid, spec in AI_PROVIDERS.items():
+            key = (self.vars[f"{pid}_api_key"].get().strip() or os.environ.get(spec["env"]) or "").strip()
+            if key:
+                jobs.append((pid, key, (self.vars[f"{pid}_model"].get() or DEFAULT_CONFIG[f"{pid}_model"]).strip()))
+        if not jobs:
             self.key_lbl.configure(text="Paste a key first.")
             return
         self.key_lbl.configure(text="Testing…")
+        out = {}
+        self._key_test = out            # an older test still waiting for an answer doesn't write over this one
 
-        def work():
+        def work(pid, key, model):
+            name = AI_PROVIDERS[pid]["name"]
+            one = {f"{pid}_api_key": key, f"{pid}_model": model}
             try:
-                reply = openai_chat(key, model, [{"role": "user", "content": "Reply with the word OK."}], max_tokens=16,
-                                    provider=pid)
-                self.post(keytest=f"Key works with {model} ✓" if reply else "Connected, but the model sent no reply")
+                _ai_ask(one, pid, [{"role": "user", "content": "Reply with the word OK."}], 16, 20.0, True)
+                _AI_REST.pop((pid, key), None)
+                line = f"{name}: works with {ai_model(one, pid)} ✓"
             except Exception as e:
-                self.log(f"Key test failed: {type(e).__name__}: {e}")
-                self.post(keytest=openai_problem(e, pid).replace(" Check it in Settings.", ""))
-        threading.Thread(target=work, daemon=True, name="test-ai-key").start()
+                self.log(f"{name} key test failed: {type(e).__name__}: {e}")
+                line = f"{name}: {openai_problem(e, pid).replace(' Check it in Settings.', '')}"
+            out[pid] = line
+            if self._key_test is not out:
+                return
+            self.post(keytest="\n".join(out.get(p, f"{AI_PROVIDERS[p]['name']}: testing…") for p, _k, _m in jobs))
+        for j in jobs:
+            threading.Thread(target=work, args=j, daemon=True, name=f"test-ai-key-{j[0]}").start()
 
     def refresh_devices(self):
         def work():
@@ -27631,6 +27800,7 @@ class App:
         self.cfg["mic_gain"] = round(float(v["mic_gain"].get()), 2)
         self.cfg["ai_provider"] = _AI_BY_LABEL.get(v["ai_provider"].get(), "openai")
         self.cfg["ai_fallback"] = bool(v["ai_fallback"].get())
+        self.cfg["ai_free_first"] = bool(v["ai_free_first"].get())
         self.cfg["ai_reports"] = bool(v["ai_reports"].get())
         self.cfg["ai_commands"] = bool(v["ai_commands"].get())
         self.cfg["ai_tasks"] = {t: _AI_BY_LABEL[v[f"ai_task_{t}"].get()] for t in AI_TASKS

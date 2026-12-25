@@ -1,11 +1,28 @@
 """Shared helpers for SimCoach's tests: load sim_coach.py in a throwaway settings folder and count failures."""
 import importlib.util
 import os
+import socket
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
+
+
+_real_lookup = socket.getaddrinfo
+
+
+def _local_only(host, *a, **k):
+    """The tests are offline: a real address isn't looked up, so no result depends on a website or its limits."""
+    name = host.decode() if isinstance(host, bytes) else host
+    if name in (None, "", "localhost", "0.0.0.0", "::", "::1") or str(name).startswith("127."):
+        return _real_lookup(host, *a, **k)
+    raise socket.gaierror(socket.EAI_NONAME, f"the tests are offline ({name})")
+
+
+socket.getaddrinfo = _local_only
+for _v in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+    os.environ.pop(_v, None)
 
 
 def load(path=None):
