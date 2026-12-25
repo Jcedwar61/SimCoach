@@ -635,6 +635,33 @@ def braked_in(lift_to_brake, straight, hands):
     return ls and ls["what"]
 
 
+def braked_twice(dip, blip):
+    """Off the throttle with the wheel already turned, hard on the brake, the rear steps out; the pedal is eased for a moment
+    and pressed again, with or without a blip of the throttle for a downshift."""
+    s = Sim(new=False, lesson=5)
+    s.drive(1.2)
+    while s.pct < 0.40:
+        v, th, br, st = s.want(s.pct)
+        s.frame(v, th, br, st)
+        s.step(v)
+    s.new()
+    v = 190.0
+    for k in range(7 * 60):
+        x = k / 60
+        brk = 0.0 if x < 1.55 else 0.1 if dip <= x < dip + 0.1 else 0.85
+        gas = 1.0 if x < 1.5 else 0.6 if blip and 1.75 <= x < 1.85 else 0.0
+        w = [v, v, v * 0.6, v * 0.6] if x > 1.95 else [v * 0.97] * 4
+        v = max(0, v - (45 if brk > 0.5 else 0) / 60)
+        s.frame(v, gas, brk, ramp(x, [(0, 0.0), (1.1, 0.0), (1.4, 0.35), (2.15, 0.35), (2.4, -0.5), (3.0, -0.5), (3.4, 0), (9, 0)]), wheel_kmh=w)
+        s.step(v)
+    ls = s.coach.rookie.last_spin
+    return ls and ls["what"]
+
+
+got = [braked_twice(a, b) for a in (2.0, 2.1, 2.2) for b in (False, True)]
+check(got == ["brake"] * 6, f"braking hard in a bend is a braking spin, also when the pedal is eased or the throttle blipped: {got}")
+
+
 def floored_out(trail, press):
     """Brake, turn in, too much throttle on the way out: the rears spin up, and then a foot goes to the brake."""
     s = Sim(new=False, lesson=5)

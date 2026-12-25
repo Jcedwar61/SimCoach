@@ -10489,8 +10489,12 @@ class Rookie:
         if catch is None:
             return ("hit", "You hit something, but I can't see what led up to it."), at
         # a foot that goes to the brake once the car is already sliding didn't cause it
-        t_brk = next((x[0] for was, x in reversed(list(zip([None] + W, W))) if x[3] > 0.3 and (was is None or was[3] <= 0.3)),
-                     math.inf)                       # (the last press: the one before it was for the corner)
+        t_brk = math.inf                             # (the first press after the last throttle: one before that was for the corner)
+        for x in reversed(W):
+            if x[3] > 0.3:
+                t_brk = x[0]
+            elif x[2] > 0.3 and t_brk < math.inf:    # (throttle while braking is a blip for a downshift)
+                break
         t_thr = max((x[0] for x in W if x[2] > 0.3 and x[0] < t_brk), default=t_brk)
         panic = sum(1 for x in rears if x[0] < t_brk) >= 3 or (thr_max > 0.5 and t_brk - t_thr >= 0.18 and any(
             x[0] == t_thr and abs(x[4]) > turned for x in W))       # (off the throttle on a straight, then braking: no lift)
@@ -10857,6 +10861,7 @@ class Coach:
         self.ref_wet = 0.0               # how wet the track was for the reference lap
         self._wet_left, self._wet_ses = 0.0, None
         self._wet_beeps_told, self._wet_tip, self._wet_said = False, None, {}
+        self._beep_hush = False
         self.ref_imported = False        # a "library" lap that somebody gave the driver as a file
         self.ref_source = None           # "own", "library" (the shared library) or "starter" (from the track shape)
         self._starter = None
@@ -11472,7 +11477,7 @@ class Coach:
         return {"date": self.session_start, "best": best_t, "clean": bool(clean), "laps": len(times), "theoretical": self.theoretical_best(),
                 "consistency": cons["sd"] if cons else stdev(ref_t), "consistency_pct": round(cons["pct"], 3) if cons else None,
                 "pace_pct": round(pace, 2) if pace else None, "target": t[0] if t else None,
-                "goals": session_goals(self) if sum(1 for h in self.history if not (h.get("pit") or h.get("invalid") or h.get("wet"))) >= 3
+                "goals": session_goals(self) if any(len(_clean_segs(self.history, ci, c)) >= 3 for ci, c in enumerate(self.corners))
                 else None}
 
     def _goal_focus(self, focus):
@@ -12561,6 +12566,7 @@ class Coach:
         if not self._bp_list:
             return
         if getattr(self, "_yellow_now", False):
+            self._beep_hush = True
             return
         if self.wet_apart():                     # the beeps mark where to brake on a dry track
             if not self._wet_beeps_told:
@@ -12579,9 +12585,12 @@ class Coach:
                     beeped[ci] = 0
                 continue
             n = beeped.get(ci, 0)
+            if self._beep_hush:                  # the flag has just cleared: the tones already due are missed, not caught up
+                n = beeped[ci] = max(n, sum(t_to <= x for x in (1.0, 0.5, last)))
             if n < 3 and t_to <= (1.0, 0.5, last)[n]:
                 self.voice.tone(1250 if n == 2 else 760, 150 if n == 2 else 80)
                 beeped[ci] = n + 1
+        self._beep_hush = False
 
     def cue_focus(self, f, i, now):
         if f.speed < 30 or not self._focus_cues or self.wet_apart() or getattr(self, "_yellow_now", False):
@@ -13350,7 +13359,7 @@ class Coach:
                         tip = self.diagnose(per[ci], self.best_corner[ci], cue=True)
                         if tip:
                             focus_inv.append((loss_c, ci, tip))
-            if self.wet_apart(lap.ctx_wet) and not self.drill:
+            if self.wet_apart(lap.ctx_wet):
                 self._set_focus([])
             elif focus_inv and not self.drill and not self.rookie.lessons_on():
                 self._set_focus([(ci, tip) for _, ci, tip in sorted(focus_inv, reverse=True)[:2]])
@@ -13473,7 +13482,7 @@ class Coach:
                   "the tyres were still coming in" if since_pit == 0 else None)
         self.focus = []
         if self._wet_left and self.ref_wet < WET_FROM:
-            dry = [h["time"] for h in self.history if not (h.get("pit") or h.get("invalid") or h.get("wet"))]
+            dry = [h["time"] for h in self.history if not (h.get("pit") or h.get("invalid") or h.get("wet") or h.get("yellow"))]
             if lap_time <= 1.03 * max([self.best_time] + ([min(dry)] if dry else [])):
                 self._wet_left = 0.0                # nearly as quick as in the dry: it has dried
         for ci, l in [] if wet else sorted(avg.items(), key=lambda kv: -kv[1])[:2]:
@@ -13509,7 +13518,7 @@ class Coach:
                         how = ("your best yet" if loss < -0.02 else f"as good as {self.ref_words()}" if loss < 0.1 else
                                f"a bit slower than {self.ref_words()}")
                         drill_msg = f"Lap {d['done']} of {d['laps']} for {self.turn(d['ci'])}: {how}. {plain_tip(d['tip'])}"
-        if self.drill:
+        if self.drill and not wet:
             self.focus = [(self.drill["ci"], self.drill["tip"])]
         if changed or pb:
             self.save()
@@ -19358,7 +19367,10 @@ class SetupApplier:
                 m = None                            # a sum in another row only explains it
             return m.group(1) if m else text                                                # "20 x 2.9 L = 58 L + 4 L = 62 L"
         if re.search(r"(?i)^\s*brakes?\s*$", f"{setting}") and re.search(r"(?i)\d\s*(?:%|percent)\s*(?:power|pressure)\b", text):
-            return None                             # how hard they press, not the share
+            text = re.sub(r"(?i)(?:\band\s+|[,;/&]\s*)?(?<![\d.])\d+(?:\.\d+)?\s*(?:%|percent)\s*(?:brak(?:e|ing)\s+)?(?:power|pressure)\b", "", text).strip(" ,;/&")
+            if not re.search(r"\d", text):          # how hard they press, not the share
+                return None
+            what = f"{area} {setting} {text}".lower()
         if re.search(r"psi|pressure", what):
             return text
         bias = bool(re.search(r"\bbias\b|\bbrake\s*(?:torque\s*)?(?:balance|force|distribution|split)\b", what)) or bool(
@@ -19376,16 +19388,20 @@ class SetupApplier:
             r"(?i)\bfront\s*$|\b(?:rear|for)wards?\b", text) and bool(re.search(r"(?i)\brear\b", f"{setting}") or re.match(r"(?i)\s*rear\s*:?\s*\d", text)
             or re.search(r"(?i)\b\d\d(?:\.\d+)?\s*(?:%|percent)?\s*\(?rear(?:\s+(?:brake\s+)?(?:bias|share))?\)?\s*(?:->|to\b|[,;.(]|$)", text))
         if rear:
-            text = re.sub(r"(?i)^\s*(?:(increase|raise|more|add|up)|reduce|lower|decrease|less|cut|drop|down)(?:\s+it)?(?:\s+by\s+(?=\d)|\s+(?=\d(?:\.\d+)?\s*(?:%|percent|clicks?)))",
+            text = re.sub(r"(?i)\b(an?|one|two|three)(?=\s+(?:clicks?|steps?|percent)\b)", lambda x: {"two": "2", "three": "3"}.get(x[1].lower(), "1"), text)
+            text = re.sub(r"(?i)^\s*(?:(increase|raise|more|add|up)|reduce|lower|decrease|less|cut|drop|down)(?:\s+it)?(?:\s+by\s+(?=\d)|\s+(?=\d(?:\.\d+)?\s*(?:%|percent|clicks?|$)))",
                           lambda x: "+" if x[1] else "-", text)
             text = re.sub(r"(?i)^\s*(\d(?:\.\d+)?\s*(?:%|percent|clicks?))\s+(?:(more|higher|up)|less|lower|down)\b", lambda x: ("+" if x[2] else "-") + x[1], text)
             step = re.match(r"\s*([+\u2212-])\s*(\d+(?:\.\d+)?)\s*(%|percent|clicks?)?(?!\s*(?:to|towards?)\b)", text)
             if step:                                # more on the rear is less on the front
                 return f"{step[2]}{' ' + step[3] if (step[3] or '').startswith('c') else '%'} {'rearward' if step[1] == '+' else 'forward'}{text[step.end():]}"
-            m = re.fullmatch(r"(?i)\s*(?:(?:set|move|shift|go|change|raise|lower|reduce|increase|drop)\s+)?(?:it\s+)?(?:to\s+)?(?:rear\s*:?\s*)?"
+            m = re.fullmatch(r"(?i)\s*(?:(?:set|move|shift|go|change|raise|lower|reduce|increase|decrease|drop)\s+)?(?:it\s+)?(?:(?:up|down)\s+)?(?:to\s+)?(?:rear\s*:?\s*)?"
                              r"(\d\d(?:\.\d+)?)\s*(?:%|percent)?\s*\(?(?:rear(?:\s+(?:brake\s+)?(?:bias|share))?)?\)?\s*(?:(?:[,;(]|\.(?!\d)|from\b).*)?", text)
             if m:
                 return f"to {100 - float(m[1]):g}% front" if 10 <= float(m[1]) < 50 else None
+            if re.match(r"(?i)\s*(?:a\s+(?:bit|little|touch)\s+)?(?:slightly\s+)?(?:increase|raise|more|add|up|reduce|lower|decrease|less|cut|drop|down)\b", text) \
+                    and not re.search(r"->|\bto\s+\d", text):
+                return None                         # which way for the front is clear, how much isn't
         if bias:                                    # "56/44 -> 55/45": front / rear
             text = re.sub(r"(?i)(?<![\d.])(\d\d(?:\.\d+)?)\s*%?\s*f?\s*/\s*\d\d(?:\.\d+)?(?![\d.])(?:\s*%?\s*r\b)?", r"\1", text)
         if bias:                                    # "44% rear -> 45% rear"

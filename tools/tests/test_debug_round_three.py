@@ -677,4 +677,62 @@ for setting, change, want in (("Rear brake bias", "increase to 45.5% from 44.5%"
 for change in ("100% power", "95% pressure"):
     check(all(x["key"] != "brake_bias_pct" for x in sc.SetupApplier.parse_items("Brakes", "Brakes", change)), f"Brakes | {change} isn't the bias")
 
+# --- 15. goals after a safety car race, a drill in the rain, a flag clearing just before a braking point ------------------------
+r = Run(session="race", race_laps=30)
+r.until(1, 0.5)
+r.kw["flag"], r.scale = "sc", 0.7
+r.until(4, 0.5)
+r.kw["flag"], r.scale = None, 1.0
+r.until(5, 0.5)
+ts = [h["time"] for h in r.c.history]
+check(len(ts) >= 3 and r.c._session_entry(min(ts), ts, ts, ts)["goals"] is None, "a race mostly behind the safety car leaves the goals from practice alone")
+
+r = Run(rain=0.0)
+r.until(4, 0.5)
+r.c.start_drill(1, 5)
+r.until(5, 0.5)
+n = len(r.said)
+r.kw["rain"], r.scale = 0.5, 0.88
+r.until(9, 0.5)
+wet = [m for m in r.said[n:] if "in the wet" in m]
+check(len(wet) >= 3 and not [m for m in r.said[n:] if re.search("deeper|arry|isolate", m)], f"no \"brake deeper\" on a wet track because of a drill: {wet}")
+
+r = Run(rain=0.0, session="race", race_laps=30)
+step4 = r.c.update
+r.c.update = lambda f, now: (setattr(f, "game", "AMS2"), step4(f, now))
+r.until(4, 0.5)
+r.c.history[:] = [dict(r.c.history[-1], time=r.c.best_time * 1.6, yellow=b"\1" * sc.BINS)]
+r.kw["rain"], r.scale = 0.6, 0.88
+r.until(5, 0.5)
+r.kw["rain"] = 0.0
+r.until(7, 0.5)
+check(r.c._wet_left > 0.3 and r.c.history[-1]["wet"], "a lap behind the safety car isn't the dry pace that says a track has dried")
+
+for left in (0.8, 0.4, 0.2):
+    r = Run()
+    r.cfg["brake_callouts"] = "all"
+    r.until(4, 0.5)
+    bp = r.c.best_corner[2]["bp"]
+    step5, state = r.c.update, {}
+
+
+    def clears(f, now):
+        to = ((bp / sc.BINS - f.pct) % 1.0) * f.track_len / max(1.0, f.speed / 3.6)
+        f.flag = "yellow" if left < to < 12 else None
+        step5(f, now)
+
+
+    r.c.update = clears
+    n = len(r.tones)
+    r.until(5, 0.5)
+    ts = [t for t, _ in r.tones[n:]]
+    check(len(ts) > 3 and min(b - a for a, b in zip(ts, ts[1:])) > 0.25, f"a flag clearing {left} s before the braking point: no burst of tones")
+
+for setting, change, want in (("Rear brake bias", "down to 44%", ("set", 56.0)), ("Rear brake bias", "increase by one click", ("delta", -1.0)),
+                              ("Rear brake bias", "reduce 1", ("delta", 1.0)), ("Brakes", "56% front, 95% pressure", ("set", 56.0)),
+                              ("Brakes", "100% power, 55% bias", ("set", 55.0))):
+    x = sc.SetupApplier.parse_items("Brakes", setting, change)[0]
+    check((x["key"], x["op"], x["val"]) == ("brake_bias_pct",) + want, f"{setting} | {change} -> {want} (got {x['key'], x['op'], x['val']})")
+check(all(x["key"] != "brake_bias_pct" for x in sc.SetupApplier.parse_items("Brakes", "Rear brake bias", "increase slightly")), "...no amount: a note")
+
 done()
