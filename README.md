@@ -59,12 +59,12 @@ Support the project (for free!): If you find this update useful, please leave a 
 
 ## See it in action
 
-Screens from SimCoach 6.38, running a simulated session at Spa. The [100-second tour](docs/media/tour.mp4) and the clips
-show the same tabs in an earlier version (6.24).
+Pictures and videos are from SimCoach 6.43, running a simulated session at Spa. The
+[two-minute tour](docs/media/tour.mp4) shows every part of it.
 
 | | |
 |---|---|
-| ![Race setup sheet open over the Live tab, with a box to tick for each change](docs/media/setup-sheet.png) | ![Radio check: typed questions and the coach's answers](docs/media/radio-check.png) |
+| ![Race setup sheet open over the Live tab, with four of its changes ticked](docs/media/setup-sheet.png) | ![Radio check: typed questions and the coach's answers](docs/media/radio-check.png) |
 | **Race setup sheet**: the pre-race plan, each change ready to apply in the sim. [Clip](docs/media/setup-sheet.mp4) | **Radio check**: ask the coach anything, typed or spoken, and hear the answer. [Clip](docs/media/radio-check.mp4) |
 | ![Laps and corners for the session](docs/media/laps.png) | ![Settings: voice, wheel buttons, AI provider and coaching](docs/media/settings.png) |
 | **Laps & corners**: every lap, with the time lost and the speed for each corner. | **Settings**: add a free or paid AI key, choose the voice, wheel buttons and more. |
