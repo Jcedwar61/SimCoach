@@ -789,19 +789,6 @@ class Reader:
                 out[name] = x
         return out
 
-    def load_raw_blocks(self, blocks):
-        """The other way round, for replaying a capture: put recorded bytes where the live blocks would be."""
-        for name, attr, idx in self.CAP_BLOCKS:
-            data = blocks.get(name)
-            blk = _RawBlock(data) if data is not None else None
-            if idx is None:
-                setattr(self, attr, blk)
-            else:
-                cur = list(getattr(self, attr, None) or [])
-                cur += [None] * (idx + 1 - len(cur))
-                cur[idx] = blk
-                setattr(self, attr, cur)
-
     def read(self) -> Optional[Frame]:
         raise NotImplementedError
 
@@ -3363,7 +3350,6 @@ _IR_HDR = struct.Struct("<10i")            # ver, status, tickRate, sessionInfoU
 _IR_VARBUF = struct.Struct("<2i")          # tickCount, bufOffset (then 2 pad ints); 4 of them from offset 48
 _IR_VARHDR = struct.Struct("<3i?3x32s")    # type, offset, count, countAsTime, name (desc/unit follow; 144 bytes each)
 _IR_FMT = {0: "c", 1: "?", 2: "i", 3: "I", 4: "f", 5: "d"}
-_IR_SIZE = {0: 1, 1: 1, 2: 4, 3: 4, 4: 4, 5: 8}
 # irsdk_Flags
 _IR_FLAG_YELLOW, _IR_FLAG_BLUE, _IR_FLAG_YELLOW_WAVING = 0x8, 0x20, 0x100
 _IR_FLAG_CAUTION, _IR_FLAG_CAUTION_WAVING = 0x4000, 0x8000
@@ -7559,11 +7545,9 @@ _STARTER_CLASS_WORDS = (   # first match wins; a word matches at the start of a 
     ("gte", ("gte", "gtlm", "rsr", "gt2")),
     ("gt3", ("gt3", "lmgt3")),
 )
-_STARTER_DATA = None
-
-
-_STARTER_NAMES = None
-_STARTER_GAMES = {}              # track id: the only sims it is for (files with a "games" list)
+# The library sync puts new files in place while the coaching thread reads these tables. So each is one name, and a
+# reader takes what it stands for once: never None halfway, never half of the old and half of the new.
+_STARTER = None      # ({track id: [length, steps]}, {track id: (spoken, phrases)}, {track id: the only sims it is for})
 # Benchmark lap times by sim and car class (quick, repeatable laps from setup shops, leaderboards and league
 # results; times only). Starter laps are tuned to them and the coach quotes them as a target. The library's
 # references/benchmarks/laps.json (downloaded to BENCH_PATH) replaces this copy. Rebuilt by
@@ -7690,7 +7674,8 @@ def bench_problem(d):
 
 def benchmarks():
     global _BENCH
-    if _BENCH is None:
+    b = _BENCH
+    if b is None:
         d = None
         try:
             with open(BENCH_PATH, encoding="utf-8") as fh:
@@ -7699,8 +7684,8 @@ def benchmarks():
                 d = None
         except Exception:
             d = None
-        _BENCH = d or STARTER_BENCH
-    return _BENCH
+        _BENCH = b = d or STARTER_BENCH
+    return b
 
 
 def benchmarks_changed():
@@ -7752,25 +7737,20 @@ def starter_grip(tid, game, car, cls):
     this class match the benchmark for this sim. Without a benchmark for the class, the GT3 correction for the
     track is used (it mostly corrects the track shape). A benchmark more than 10 % from the calculation, or one that
     needs a big grip change, is left alone: the car or the layout is too different from the model."""
-    data = _starter_data()
-    if tid not in data:
+    track = _starter_data().get(tid)
+    if track is None:
         return 1.0, None
     bench = benchmark_lap(game, car, cls, tid)
     use_cls, target = (cls, bench[0]) if bench else ("gt3", (benchmark_lap(game, car, "gt3", tid) or (None,))[0])
     if not target:
         return 1.0, bench
     key = (tid, use_cls, target)
-    if key not in _GRIP:
-        L, steps = data[tid]
-        k, acc = [], 0
-        for d in steps:
-            acc += d
-            k.append(acc / 1e5)
+    g = _GRIP.get(key)
+    if g is None:
+        k, ds = _starter_shape(track)
 
         def lap_t(gr):
-            c = dict(STARTER_CARS.get(use_cls, STARTER_CARS["gt3"]))
-            c["mu"], c["mu_brk"] = c["mu"] * gr, c["mu_brk"] * gr
-            return _lap_sim(k, L / BINS, c)[4]
+            return _lap_time(k, ds, _starter_car(use_cls, gr))
         g, base = 1.0, lap_t(1.0)
         if abs(target - base) / base <= 0.10:
             lo, hi = 0.6, 1.5
@@ -7783,7 +7763,7 @@ def starter_grip(tid, game, car, cls):
             if not 0.85 <= g <= 1.2:                 # too big a correction: another layout, or an unusual car
                 g = 1.0
         _GRIP[key] = g
-    return _GRIP[key], bench
+    return g, bench
 
 
 def starter_table():
@@ -7811,13 +7791,11 @@ def starter_table():
         poles = [r[2] for r in real["f1.json"]["poles"].get(tid, []) if len(r) == 3]
         return "  ·  ".join(out + ([f"Real F1 pole {clock(min(poles))}"] if poles else []))
     rows = []
-    data = _starter_data()
-    for tid, (spoken, _phrases) in starter_tracks().items():
-        times = {}
-        for cls in ("gt3", "gt4", "proto", "f1"):
-            st = starter_reference(tid, cls)
-            if st:
-                times[cls] = st["best_time"]
+    data, tracks, _only = _starter_load()
+    shapes = [_starter_shape(data[tid]) for tid in tracks]
+    laps = {cls: _lap_times(shapes, _starter_car(cls)) for cls in ("gt3", "gt4", "proto", "f1")}
+    for i, (tid, (spoken, _phrases)) in enumerate(tracks.items()):
+        times = {cls: round(laps[cls][i], 3) for cls in laps}
         rows.append((spoken[4:] if spoken.startswith("the ") else spoken, float(data[tid][0]),
                      "Built in" if tid in STARTER_TRACKS else "Library", times, targets(tid)))
     for tid, o in b["tracks"].items():
@@ -7866,8 +7844,9 @@ def track_file_problem(d):
 
 def _starter_load():
     """Starter-lap tracks: the ones built into SimCoach plus any downloaded from the library (TRACK_DIR)."""
-    global _STARTER_DATA, _STARTER_NAMES, _STARTER_GAMES
-    if _STARTER_DATA is None:
+    global _STARTER
+    have = _STARTER
+    if have is None:
         try:
             import base64
             import zlib
@@ -7891,8 +7870,8 @@ def _starter_load():
                     games[d["id"]] = tuple(d["games"])
             except Exception:
                 continue
-        _STARTER_DATA, _STARTER_NAMES, _STARTER_GAMES = data, names, games
-    return _STARTER_DATA, _STARTER_NAMES
+        _STARTER = have = data, names, games
+    return have
 
 
 def _starter_data():
@@ -7905,8 +7884,8 @@ def starter_tracks():
 
 
 def starter_tracks_changed():
-    global _STARTER_DATA, _STARTER_NAMES
-    _STARTER_DATA = _STARTER_NAMES = None            # read again (and with them which sims each is for)
+    global _STARTER
+    _STARTER = None                                  # read again
     _GRIP.clear()
 
 
@@ -7926,9 +7905,9 @@ def starter_track(game, track, track_len):
     n = _plain_name(track)
     if " reverse " in n or " rev " in n or " oval " in n:    # the shapes are of road courses, the usual way round
         return None
-    data, best = _starter_data(), None
-    for tid, (_spoken, phrases) in starter_tracks().items():
-        games = _STARTER_GAMES.get(tid)
+    (data, names, only), best = _starter_load(), None
+    for tid, (_spoken, phrases) in names.items():
+        games = only.get(tid)
         if tid in data and (not games or game in games) and any(f" {ph} " in n for ph in phrases):
             L = data[tid][0]
             rank = (not games, abs(track_len - L) / L)
@@ -8157,7 +8136,8 @@ def real_problem(name, d):
 def real_laps():
     """{"races.json": ..., "f1.json": ...} as downloaded; a file that isn't there or isn't right is an empty one."""
     global _REAL
-    if _REAL is None:
+    have = _REAL
+    if have is None:
         out = {}
         for name in REAL_FILES:
             d = None
@@ -8167,8 +8147,8 @@ def real_laps():
             except (OSError, ValueError):
                 pass
             out[name] = d if d is not None and real_problem(name, d) is None else {"laps": {}, "poles": {}, "steady": {}, "moves": []}
-        _REAL = out
-    return _REAL
+        _REAL = have = out
+    return have
 
 
 def real_laps_changed():
@@ -8540,9 +8520,26 @@ class RealLife:
                   "drivers' laps of Laguna Seca in a 1963 race car, from Stanford's Revs Vehicle Dynamics Database, measured the same way.</p>")
 
 
-def _lap_sim(k, ds, car):
+def _starter_shape(track):
+    """(curvature at each of the BINS points, metres between them) of a starter-lap track: [length, steps]."""
+    L, steps = track
+    k, acc = [], 0
+    for d in steps:                                  # stored as differences, in 1e-5 / m
+        acc += d
+        k.append(acc / 1e5)
+    return k, L / BINS
+
+
+def _starter_car(cls, grip=1.0):
+    car = dict(STARTER_CARS.get(cls, STARTER_CARS["gt3"]))
+    car["mu"], car["mu_brk"] = car["mu"] * grip, car["mu_brk"] * grip
+    return car
+
+
+def _lap_speeds(k, ds, car):
     """Quasi-steady lap simulation: corner speeds from grip + downforce, then accelerate (grip / power / drag) and
-    brake (grip + downforce) into them with a friction ellipse. Returns speed m/s, throttle, brake, time."""
+    brake (grip + downforce) into them with a friction ellipse. Returns speed m/s, where it brakes (1 or 0) and where
+    it is flat out."""
     g, rho = 9.81, 1.2
     m, P, mu, mub = car["m"], car["P"], car["mu"], car["mu_brk"]
     kd, kdrag = 0.5 * rho * car["ClA"] / m, 0.5 * rho * car["CdA"] / m
@@ -8575,6 +8572,51 @@ def _lap_sim(k, ds, car):
         va_max = math.sqrt(vb * vb + 2 * dec * ds)
         if va_max < v[a]:
             v[a], brk[a] = va_max, 1.0
+    return v, brk, acc_lim
+
+
+def _lap_time(k, ds, car):
+    """Just the lap time of _lap_sim."""
+    t = 0.0
+    for x in _lap_speeds(k, ds, car)[0]:
+        t += ds / max(x, 1.0)
+    return t
+
+
+def _lap_times(shapes, car):
+    """_lap_time for many tracks at once: the same sums as _lap_speeds, a whole row of tracks per step."""
+    if _np is None or not shapes:
+        return [_lap_time(k, ds, car) for k, ds in shapes]
+    np, g, rho, m, mu = _np, 9.81, 1.2, car["m"], car["mu"]
+    kd, kdrag, P_m = 0.5 * rho * car["ClA"] / m, 0.5 * rho * car["CdA"] / m, car["P"] / m
+    ak, ds = np.abs(np.array([k for k, _ in shapes])) + 1e-9, np.array([ds for _, ds in shapes])
+    tight = ak > mu * kd
+    vlim = np.where(tight, np.minimum(120.0, np.sqrt(mu * g / np.where(tight, ak - mu * kd, 1.0))), 120.0)
+    n, at = ak.shape[1], np.argmin(vlim, axis=1)     # each track starts at its slowest point
+    turn = (np.arange(n) + at[:, None]) % n
+    ak, vlim = np.take_along_axis(ak, turn, 1).T, np.take_along_axis(vlim, turn, 1).T
+
+    def ellipse(v2, a):
+        load = g + kd * v2
+        r = np.minimum(1.0, v2 * a / (mu * load))
+        return load * np.sqrt(np.maximum(0.0, 1.0 - r * r))
+    v = np.empty_like(vlim)
+    v[0] = vlim[0]
+    for i in range(1, n):
+        va, a2 = v[i - 1], v[i - 1] * v[i - 1]
+        acc = np.minimum(mu * ellipse(a2, ak[i - 1]), P_m / np.maximum(va, 5.0)) - kdrag * a2
+        v[i] = np.minimum(np.sqrt(np.maximum(a2 + 2 * acc * ds, 0.0)), vlim[i])
+    for i in range(n - 1, 0, -1):
+        b2 = v[i] * v[i]
+        dec = car["mu_brk"] * ellipse(b2, ak[i]) + kdrag * b2
+        v[i - 1] = np.minimum(np.sqrt(b2 + 2 * dec * ds), v[i - 1])
+    return (ds * (1.0 / np.maximum(v, 1.0)).sum(axis=0)).tolist()
+
+
+def _lap_sim(k, ds, car):
+    """A whole simulated lap: speed m/s, throttle, brake, time at each point, lap time."""
+    v, brk, acc_lim = _lap_speeds(k, ds, car)
+    n = len(k)
     thr = [0.0 if brk[i] else (1.0 if acc_lim[i] else 0.45) for i in range(n)]
     # brake pressure: firm at the start of each stop, easing off towards the apex (trail braking)
     i = 0
@@ -8600,21 +8642,15 @@ def _lap_sim(k, ds, car):
 def starter_reference(tid, cls="gt3", shift=0, grip=1.0):
     """A complete SimCoach reference for track tid and car class cls. shift moves the track (in bins) to line it
     up with the sim's start line."""
-    data = _starter_data()
-    if tid not in data:
+    track = _starter_data().get(tid)
+    if track is None:
         return None
-    L, steps = data[tid]
-    k, acc = [], 0
-    for d in steps:                                  # stored as differences, in 1e-5 / m
-        acc += d
-        k.append(acc / 1e5)
+    k, ds = _starter_shape(track)
     if shift:
         shift %= BINS
         k = k[-shift:] + k[:-shift]
-    car = dict(STARTER_CARS.get(cls, STARTER_CARS["gt3"]))
     # grip: from starter_grip(), tunes the lap to a real quick lap here when there's a benchmark
-    car["mu"], car["mu_brk"] = car["mu"] * grip, car["mu_brk"] * grip
-    v, thr, brk, t, lap_t = _lap_sim(k, L / BINS, car)
+    v, thr, brk, t, lap_t = _lap_sim(k, ds, _starter_car(cls, grip))
     ref = {"speed": [round(x * 3.6, 2) for x in v], "thr": thr, "brk": brk, "t": [round(x, 3) for x in t],
            "steer": [0.0] * BINS, "lock": [0] * BINS, "spin": [0] * BINS, "overlap": [0] * BINS}
     corners = find_corners(ref)
@@ -10736,7 +10772,6 @@ class Coach:
             self.clear_delta()
         self._delta_shown = False
         self._last_head = None
-        self.invalid_said = False
         self.session = None
         self.race_finished = False
         self.race_finished_at = None
@@ -13448,7 +13483,7 @@ class Coach:
                         corner_losses.append((loss_avg, ci))
                 corner_losses.sort(reverse=True)
                 if corner_losses:
-                    best_loss, best_ci = corner_losses[-1]
+                    best_ci = corner_losses[-1][1]
                     top_loss, top_ci = corner_losses[0]
                     if len(corner_losses) >= 2 and best_ci != top_ci:
                         parts.append(f"Your strongest corner was {self.turn(best_ci)}.")
@@ -21563,18 +21598,6 @@ C = {"bg": "#0a0d12", "panel": "#11161d", "panel2": "#1a212b", "line": "#242c38"
      "line2": "#2f3946", "acc_lo": "#3a78e6", "sel": "#1b2c47", "faint": "#5d6878"}
 
 
-def _png_b64(w, h, px):
-    """Encode px(x, y) -> (r, g, b, a) floats 0..1 as a base64 RGBA PNG (Tk 8.6 reads PNG with alpha natively).
-    Lets the UI draw anti-aliased rounded shapes without Pillow."""
-    raw = bytearray()
-    for y in range(h):
-        raw.append(0)
-        for x in range(w):
-            r, g, b, a = px(x, y)
-            raw += bytes(max(0, min(255, int(v * 255 + 0.5))) for v in (r, g, b, a))
-    return _png_pack(w, h, raw)
-
-
 def _png_pack(w, h, raw, level=9):
     """RGBA rows, each with its filter byte in front, as a base64 PNG."""
     import base64
@@ -21592,15 +21615,8 @@ def _rgb(h):
     return tuple(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
 
 
-def _rr_sdf(x, y, x0, y0, x1, y1, r):
-    """Signed distance from (x, y) to a rounded rectangle (negative inside)."""
-    cx, cy, hx, hy = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2 - r, (y1 - y0) / 2 - r
-    qx, qy = abs(x - cx) - hx, abs(y - cy) - hy
-    return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - r
-
-
 class _Scalar:
-    """The few numpy functions the overlay shapes use, for one pixel at a time: when numpy isn't there."""
+    """The few numpy functions the pictures use, for one pixel at a time: when numpy isn't there."""
     maximum, minimum, hypot = staticmethod(max), staticmethod(min), staticmethod(math.hypot)
 
     @staticmethod
@@ -21608,12 +21624,29 @@ class _Scalar:
         return a if c else b
 
 
+def _png_b64(w, h, px, level=9):
+    """Encode px(x, y, m) -> (r, g, b, a) floats 0..1 as a base64 RGBA PNG (Tk 8.6 reads PNG with alpha natively).
+    Lets the UI draw anti-aliased rounded shapes without Pillow. x and y are pixel centres: whole numpy grids at once
+    with m = numpy, or one pixel at a time with m = _Scalar when numpy isn't there."""
+    if _np is None:
+        raw = bytearray()
+        for y in range(h):
+            raw.append(0)
+            for x in range(w):
+                raw += bytes(max(0, min(255, int(v * 255 + 0.5))) for v in px(x + 0.5, y + 0.5, _Scalar))
+        return _png_pack(w, h, raw, level)
+    y, x = _np.mgrid[0:h, 0:w] + 0.5
+    raw = _np.zeros((h, 1 + 4 * w), _np.uint8)
+    for i, v in enumerate(px(x, y, _np)):
+        raw[:, 1 + i::4] = _np.clip(v, 0.0, 1.0) * 255 + 0.5
+    return _png_pack(w, h, raw.tobytes(), level)
+
+
 def _paint(w, h, layers):
     """An overlay picture with smooth edges, as PNG data for Tk. `layers`, bottom first: (distance, colour), where
     distance(x, y, m) is how far a pixel is outside the shape and colour is (r, g, b) or a function of (x, y, m)."""
-    m = _np or _Scalar
-
-    def over(x, y, r, g, b, a):
+    def px(x, y, m):
+        r = g = b = a = 0.0
         for dist, col in layers:
             c = m.minimum(m.maximum(0.5 - dist(x, y, m), 0.0), 1.0)
             cr, cg, cb = col(x, y, m) if callable(col) else col
@@ -21622,14 +21655,7 @@ def _paint(w, h, layers):
             n = m.maximum(a, 1e-6)
             r, g, b = (cr * c + r * rest) / n, (cg * c + g * rest) / n, (cb * c + b * rest) / n
         return r, g, b, a
-    if _np is None:
-        return _png_b64(w, h, lambda x, y: over(x + 0.5, y + 0.5, 0.0, 0.0, 0.0, 0.0))
-    y, x = _np.mgrid[0:h, 0:w] + 0.5
-    zero = _np.zeros((h, w))
-    out = _np.stack([_np.broadcast_to(v, (h, w)) for v in over(x, y, zero, zero, zero, zero)], axis=2)
-    raw = _np.zeros((h, 1 + 4 * w), _np.uint8)
-    raw[:, 1:] = (_np.clip(out, 0.0, 1.0) * 255 + 0.5).astype(_np.uint8).reshape(h, 4 * w)
-    return _png_pack(w, h, raw.tobytes(), 1)
+    return _png_b64(w, h, px, 1)
 
 
 def _d_box(x0, y0, x1, y1, r):
@@ -21705,25 +21731,31 @@ class TracePicture:
             if not len(cols):
                 continue
             part = slice(int(cols[0]), int(cols[-1]) + 1)       # only the stretch it is on
-            away = self.rows - _np.where(on, y, 1e6)[part].astype(_np.float32)
-            # how far each pixel is from the line itself, not straight up or down from it: steep parts stay smooth
-            c = wide / 2 + 0.5 - _np.abs(away) / _np.sqrt(1.0 + slope[part] ** 2)
-            top, low = y.copy(), y.copy()                       # ...but no further than the line goes: no spikes at bends
+            top, low = y.copy(), y.copy()                       # no further than the line goes: no spikes at bends
             top[1:-1] = _np.fmin(_np.fmin(y[:-2], y[2:]), y[1:-1])
             low[1:-1] = _np.fmax(_np.fmax(y[:-2], y[2:]), y[1:-1])
-            _np.fmin(c, _np.fmin(self.rows - top[part], low[part] - self.rows) + wide / 2 + 0.5, out=c)
+            half = wide / 2 + 0.5
+            on, y, top, low = on[part], y[part], top[part], low[part]
+            band = slice(max(0, int(top[on].min() - half) - 1), min(h, int(low[on].max() + half) + 2))      # ...and the rows
+            rows, q = self.rows[band], _np.array(_rgb(col), _np.float32)[:, None, None] * 255
+            away = rows - _np.where(on, y, 1e6).astype(_np.float32)
+            # how far each pixel is from the line itself, not straight up or down from it: steep parts stay smooth
+            c = half - _np.abs(away) / _np.sqrt(1.0 + slope[part] ** 2)
+            _np.fmin(c, _np.fmin(rows - top, low - rows) + half, out=c)
             if fill:
                 c = _np.maximum(c, _np.minimum(away, 1.0) * fill)
+                under = a[:, band.stop:, part]                  # below the line there is only the tint
+                under += (q - under) * (on * _np.float32(fill))
             _np.clip(c, 0.0, 1.0, out=c)
-            for ch, q in zip(a, _rgb(col)):
-                ch[:, part] += (q * 255 - ch[:, part]) * c
+            box = a[:, band, part]
+            box += (q - box) * c
         self.show(a)
 
 
-def _seg_dist(px_, py_, ax, ay, bx, by):
+def _seg_dist(x, y, m, ax, ay, bx, by):
     dx, dy = bx - ax, by - ay
-    t = max(0.0, min(1.0, ((px_ - ax) * dx + (py_ - ay) * dy) / (dx * dx + dy * dy or 1)))
-    return math.hypot(px_ - (ax + t * dx), py_ - (ay + t * dy))
+    t = m.maximum(0.0, m.minimum(1.0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy or 1)))
+    return m.hypot(x - (ax + t * dx), y - (ay + t * dy))
 
 
 def _ui_shape(w, h, r, fill=None, border=None, bw=1.0, inset=0.0, mark=None, mark_col=None, mark_w=1.6, bar=None,
@@ -21731,66 +21763,41 @@ def _ui_shape(w, h, r, fill=None, border=None, bw=1.0, inset=0.0, mark=None, mar
     """One theme image: a rounded rectangle (fill and/or border, None = transparent) on a transparent canvas, plus
     optional polyline `mark` (checkmark, chevron) or dot, or `bar` = (colour, height) along the bottom edge.
     `under`: a solid colour to flatten it onto, making it opaque (opaque images redraw much faster in Tk)."""
-    if under:
-        ur = _rgb(under)
-        shape = _ui_shape(w, h, r, fill, border, bw, inset, mark, mark_col, mark_w, bar, rect)
-        import base64
-        import zlib
-        # decode our own PNG (filter 0 rows, RGBA) and blend each pixel onto `under`
-        data = base64.b64decode(shape)
-        idat = b""
-        i = 8
-        while i < len(data):
-            n = struct.unpack(">I", data[i:i + 4])[0]
-            if data[i + 4:i + 8] == b"IDAT":
-                idat += data[i + 8:i + 8 + n]
-            i += 12 + n
-        raw = zlib.decompress(idat)
-        stride = w * 4 + 1
+    x0, y0, x1, y1 = rect or (inset, inset, w - inset, h - inset)
+    box = _d_box(x0, y0, x1, y1, r)
 
-        def px2(x, y):
-            o = y * stride + 1 + x * 4
-            rr, gg, bb, aa = (v / 255 for v in raw[o:o + 4])
-            return (rr * aa + ur[0] * (1 - aa), gg * aa + ur[1] * (1 - aa), bb * aa + ur[2] * (1 - aa), 1.0)
-        return _png_b64(w, h, px2)
-    fc, bc = (_rgb(fill) if fill else None), (_rgb(border) if border else None)
-    mc = _rgb(mark_col) if mark_col else None
-
-    def px(x, y):
-        X, Y = x + 0.5, y + 0.5
+    def px(x, y, m):
+        def cover(d):
+            return m.maximum(0.0, m.minimum(1.0, d))
         if bar is not None:
-            col, bh = bar
-            if y >= h - bh:
-                return (*_rgb(col), 1.0)
-            return (*fc, 1.0) if fc else (0, 0, 0, 0)
-        d = _rr_sdf(X, Y, *(rect or (inset, inset, w - inset, h - inset)), r)
-        outer = max(0.0, min(1.0, 0.5 - d))
-        if outer <= 0:
-            return 0, 0, 0, 0
-        inner = max(0.0, min(1.0, 0.5 - (d + bw))) if bc else 1.0
-        cols, ws = [], []
-        if bc:
-            cols.append(bc)
-            ws.append(outer - inner)
-        if fc:
-            cols.append(fc)
-            ws.append(inner)
-        if mark and mc:
-            if mark[0] == "dot":
-                x0, y0, x1, y1 = rect or (0, 0, w, h)
-                m = max(0.0, min(1.0, 0.5 - (math.hypot(X - (x0 + x1) / 2, Y - (y0 + y1) / 2) - mark[1])))
-            else:
-                dist = min(_seg_dist(X, Y, *mark[i], *mark[i + 1]) for i in range(len(mark) - 1))
-                m = max(0.0, min(1.0, mark_w / 2 + 0.5 - dist))
-            ws = [v * (1 - m) for v in ws]
-            cols.append(mc)
-            ws.append(m * outer)
-        a = sum(ws)
-        if a <= 0:
-            return 0, 0, 0, 0
-        rgb = [sum(c[i] * wt for c, wt in zip(cols, ws)) / a for i in range(3)]
-        return rgb[0], rgb[1], rgb[2], min(1.0, a)
+            low = y > h - bar[1]
+            parts = [(_rgb(bar[0]), m.where(low, 1.0, 0.0))] + ([(_rgb(fill), m.where(low, 0.0, 1.0))] if fill else [])
+        else:
+            d = box(x, y, m)
+            outer, parts = cover(0.5 - d), []
+            inner = cover(0.5 - (d + bw)) if border else outer
+            if border:
+                parts.append((_rgb(border), outer - inner))
+            if fill:
+                parts.append((_rgb(fill), inner))
+            if mark and mark_col:
+                if mark[0] == "dot":
+                    cx0, cy0, cx1, cy1 = rect or (0, 0, w, h)
+                    k = cover(0.5 - (m.hypot(x - (cx0 + cx1) / 2, y - (cy0 + cy1) / 2) - mark[1]))
+                else:
+                    dist = _seg_dist(x, y, m, *mark[0], *mark[1])
+                    for p, q in zip(mark[1:], mark[2:]):
+                        dist = m.minimum(dist, _seg_dist(x, y, m, *p, *q))
+                    k = cover(mark_w / 2 + 0.5 - dist)
+                parts = [(c, v * (1 - k)) for c, v in parts] + [(_rgb(mark_col), k * outer)]
+        a = sum(v for _c, v in parts)
+        rgb = [sum(c[i] * v for c, v in parts) for i in range(3)]          # already times the opacity
+        if under:
+            return *(v + u * (1 - a) for v, u in zip(rgb, _rgb(under))), 1.0
+        n = m.maximum(a, 1e-9)
+        return *(v / n for v in rgb), a
     return _png_b64(w, h, px)
+
 
 _LOGO_PNG = (   # the header logo: the icon at 40 px, scaled smoothly (Tk can only halve an image)
     "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6"
@@ -22488,7 +22495,7 @@ class SetupSheetWindow:
 
         outer = tk.Frame(w, bg=C["panel"], highlightthickness=1, highlightbackground=C["line"])
         outer.pack(fill="both", expand=True, padx=16)
-        cv = self.canvas = tk.Canvas(outer, bg=C["panel"], highlightthickness=0, bd=0)
+        cv = tk.Canvas(outer, bg=C["panel"], highlightthickness=0, bd=0)
         sb = tk.Scrollbar(outer, orient="vertical", command=cv.yview)
         body = tk.Frame(cv, bg=C["panel"])
         cv.create_window((0, 0), window=body, anchor="nw")
@@ -23066,6 +23073,45 @@ def shareable_lap(path):
     return d
 
 
+def _file_sig(path):
+    """Size and time of a file: they change when it is written again. None when it isn't there."""
+    try:
+        st = os.stat(path)
+        return st.st_size, st.st_mtime_ns
+    except OSError:
+        return None
+
+
+_FILE_FACTS = {}
+
+
+def file_fact(path, work):
+    """work(path), worked out again only when the file has changed (a reference lap is about 100 KB of JSON)."""
+    sig = _file_sig(path)                            # before reading: a later change is then always noticed
+    hit = _FILE_FACTS.get((work, path))
+    if hit is None or hit[0] != sig or sig is None:
+        hit = _FILE_FACTS[(work, path)] = (sig, work(path))
+    return hit[1]
+
+
+def _is_shareable(path):
+    return shareable_lap(path) is not None
+
+
+def _best_lap_row(path):
+    """What the Best laps list shows of a file: (its git fingerprint, key, lap time, when), or None when unusable."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        d = json.loads(data.decode("utf-8"))
+        return git_blob_sha(data), d.get("key") or ["", "", ""], d.get("best_time") or 0, d.get("saved", "")
+    except Exception:
+        return None
+
+
+_BEST_IN_STEP = {}       # (reference file, best laps file): what both looked like when they last held the same lap
+
+
 def save_best_laps(ref_dir, best_dir):
     """Keep the Best laps folder in step with the driver's own reference laps: one ready-to-share file per sim /
     track / car, rewritten when the lap improves. Returns the file names written."""
@@ -23075,14 +23121,18 @@ def save_best_laps(ref_dir, best_dir):
     except OSError:
         return written
     for name in names:
-        d = shareable_lap(os.path.join(ref_dir, name))
+        src, dest = os.path.join(ref_dir, name), os.path.join(best_dir, name)
+        sigs = _file_sig(src), _file_sig(dest)
+        if not file_fact(src, _is_shareable) or (None not in sigs and _BEST_IN_STEP.get((src, dest)) == sigs):
+            continue
+        d = shareable_lap(src)
         if d is None:
             continue
         data = share_payload(d)
-        dest = os.path.join(best_dir, name)
         try:
             with open(dest, "rb") as fh:
                 if fh.read() == data:
+                    _BEST_IN_STEP[(src, dest)] = sigs
                     continue
         except OSError:
             pass
@@ -23091,6 +23141,7 @@ def save_best_laps(ref_dir, best_dir):
             with open(dest + ".tmp", "wb") as fh:
                 fh.write(data)
             os.replace(dest + ".tmp", dest)
+            _BEST_IN_STEP[(src, dest)] = sigs[0], _file_sig(dest)
             written.append(name)
         except OSError:
             continue
@@ -23296,7 +23347,7 @@ def laps_to_auto_share(best_dir, ref_dir, shared):
     except OSError:
         return out
     for name in names:
-        if shareable_lap(os.path.join(ref_dir, name)) is None:
+        if not file_fact(os.path.join(ref_dir, name), _is_shareable):
             continue                            # the driver deleted that lap (or a library lap took its place)
         try:
             with open(os.path.join(best_dir, name), "rb") as fh:
@@ -24622,7 +24673,6 @@ class App:
         inner.bind("<Configure>", sync)
         cv.bind("<Configure>", resize)
         cv.bind_all("<MouseWheel>", wheel, add="+")
-        self._settings_canvas = cv
         return inner
 
     COMBO_CHARS = (25, 60)                           # narrowest (so short lists line up) and widest a dropdown gets
@@ -24790,6 +24840,10 @@ class App:
         self.log("Simple view: the essentials only. 'Show everything' brings back every tab and setting."
                  if self.cfg["simple_view"] else
                  "Showing everything: Radio check, References, Best laps, Log and every setting.")
+
+    def _on_tab(self, tab):
+        """Is this the tab on screen? A list on another one is filled when it is opened, not every time it changes."""
+        return self.nb.select() == str(tab)
 
     def _tab_changed(self, _e=None):
         tab = self.nb.select()
@@ -25118,7 +25172,6 @@ class App:
             self.key_entries[pid] = ent
             row(cg_ai, i, f"{spec['name']} API key", kf, "also used for online speech" if pid == "openai" else "")
             self.vars[f"{pid}_model"] = tk.StringVar(value=ai_model(self.cfg, pid))
-        self.key_entry = self.key_entries["openai"]
         self.model_combo = self._combo(cg_ai, state="normal")
         row(cg_ai, len(AI_PROVIDERS) + 1, "Model", self.model_combo, adv=True)
 
@@ -25365,19 +25418,16 @@ class App:
                                          ("gt3", "GT3"), ("gt4", "GT4"), ("proto", "Prototype"), ("f1", "F1"),
                                          ("targets", "Real target times (sim, class or car, lap)")],
                                      (170, 84, 120, 70, 70, 96, 70, 520), 8)
-        self._starter_sig = None
-        self.load_refs()
+        self._starter_src = None                 # what the table was made from; filled when the tab is opened
 
     def load_starters(self):
         """Fill the Starter laps table (worked out in the background; redone when tracks or benchmarks change)."""
-        sig = (tuple(sorted(starter_tracks())), id(benchmarks()), id(real_laps()))
-        if sig == self._starter_sig:
-            return
-        self._starter_sig = sig
-
         def work():
             try:
-                self.post(starter_rows=starter_table())
+                src, was = (_starter_load(), benchmarks(), real_laps()), self._starter_src
+                if was is None or any(a is not b for a, b in zip(src, was)):
+                    self._starter_src = src
+                    self.post(starter_rows=starter_table())
             except Exception as e:
                 file_log(f"Starter laps table: {type(e).__name__}: {e}")
         threading.Thread(target=work, daemon=True, name="starter-table").start()
@@ -25408,6 +25458,7 @@ class App:
         """Reference list. Rows are cached by file size + mtime: only new or changed files are parsed
         (each is ~100 KB of JSON; re-reading them all on every report blocked the window)."""
         tv = self.ref_tv
+        keep, top = tv.selection(), tv.yview()[0]
         tv.delete(*tv.get_children())
         self.load_starters()
         cache = self.__dict__.setdefault("_ref_rows", {})
@@ -25434,6 +25485,8 @@ class App:
         for f in list(cache):
             if f not in seen:
                 del cache[f]
+        tv.selection_set([f for f in keep if tv.exists(f)])
+        tv.yview_moveto(top)
 
     def share_ref(self):
         """References tab: share the selected lap (the Best laps tab does the work)."""
@@ -25516,7 +25569,7 @@ class App:
             if names:
                 self.log(f"Sharing {len(names)} new best lap{'s' if len(names) != 1 else ''} to the library automatically.")
             names += [n for n in laps_to_send_again(BEST_DIR, shared) if n not in names
-                      and shareable_lap(os.path.join(REF_DIR, n)) is not None]
+                      and file_fact(os.path.join(REF_DIR, n), _is_shareable)]
             if not names:
                 return False
             results, errors = share_laps(BEST_DIR, names, token, log=self.log)
@@ -25689,15 +25742,12 @@ class App:
         except OSError:
             names = []
         for name in names:
-            if shareable_lap(os.path.join(REF_DIR, name)) is None:
+            if not file_fact(os.path.join(REF_DIR, name), _is_shareable):
                 continue                  # the reference was deleted (or replaced by a library lap)
-            try:
-                with open(os.path.join(BEST_DIR, name), "rb") as fh:
-                    data = fh.read()
-                d = json.loads(data.decode("utf-8"))
-            except Exception:
+            row = file_fact(os.path.join(BEST_DIR, name), _best_lap_row)
+            if row is None:
                 continue
-            sha = git_blob_sha(data)
+            sha, k, best_time, saved = row
             rec = shared.get(name) or {}
             if idx is not None and idx.get(name) == sha:
                 status = "In the library ✓"
@@ -25713,10 +25763,8 @@ class App:
                 status = "Faster than the lap you shared"
             else:
                 status = "Not shared"
-            k = d.get("key") or ["", "", ""]
             tv.insert("", "end", iid=name, values=(k[0], k[1].replace("_", " "), k[2].replace("_", " "),
-                                                   fmt_time(d.get("best_time") or 0).replace(" ", ":"),
-                                                   d.get("saved", ""), status))
+                                                   fmt_time(best_time).replace(" ", ":"), saved, status))
         for n in keep:
             if tv.exists(n):
                 tv.selection_add(n)
@@ -25998,8 +26046,7 @@ class App:
         self._wrap(self.rep_status).pack(anchor="w", pady=(2, 4))
         self.rep_tv = self._tree(t, [("date", "Date"), ("name", "Session")], (160, 820), 16)
         self.rep_tv.bind("<Double-1>", lambda e: self.open_report())
-        self.rep_tv.bind("<Delete>", lambda e: self.delete_report())
-        self.load_reports()
+        self.rep_tv.bind("<Delete>", lambda e: self.delete_report())      # filled when the tab is opened
 
     def _log(self):
         tk, ttk = self.tk, self.ttk
@@ -26655,8 +26702,7 @@ class App:
         if path and path != getattr(self, "_report_logged", None):
             self._report_logged = path
             self.log(f"Report saved: {path}")
-            self.load_reports()
-            self.load_refs()
+            self._fresh_lists()
         self.running = False
         self.head_lbl.configure(text="Press Start coaching, then go on track in any supported sim.")
         self.start_btn.configure(text="Start coaching", style="Accent.TButton")
@@ -26893,6 +26939,15 @@ class App:
             tv.see(pick)
         self._rep_note(f"{len(kids)} report{'s' if len(kids) != 1 else ''} in {d}" if kids else
                        "No reports yet. They're written when a session ends, or with Write report now.")
+
+    def _fresh_lists(self):
+        """A report, setup sheet or reference lap was written: show it if its list is on screen."""
+        if self._on_tab(self.tab_rep):
+            sel = self.rep_tv.selection()
+            first = self.rep_tv.get_children()[:1]
+            self.load_reports(select=sel[0] if sel and sel != first else None)
+        elif self._on_tab(self.tab_ref):
+            self.load_refs()
 
     def _rep_note(self, text):
         if hasattr(self, "rep_status"):
@@ -27621,9 +27676,7 @@ class App:
                 self._set_status(st_txt, C["good"])
                 self._refresh_tables_now(force=True)
             if ("report_ready" in merged and merged["report_ready"]) or "setup_sheet" in merged:
-                self.load_reports()
-                if "report_ready" in merged and merged["report_ready"]:
-                    self.load_refs()
+                self._fresh_lists()
             if "mute" in merged:
                 self.mute_var.set(bool(merged["mute"]))
                 if merged["mute"]:
@@ -27672,7 +27725,7 @@ class App:
             if "library_sync" in merged:
                 if merged["library_sync"]:
                     self.share_lbl.configure(text=merged["library_sync"])
-                self.load_refs()
+                self._fresh_lists()
             if "update" in merged:
                 self._show_update(merged["update"])
             if "update_progress" in merged:
@@ -28313,13 +28366,11 @@ def first_run_setup():
     heavy imports and download the offline speech model, so the first real launch opens straight away.
     Every step is optional: a failure here only means that step happens on first use instead."""
     cfg = load_config()
-    steps = 0
     print("SimCoach setup: checking packages...", flush=True)
     for mod in ("numpy", "pygame", "sounddevice", "faster_whisper", "edge_tts", "openai", "psutil"):
         try:
             __import__(mod)
             print(f"  ok  {mod}", flush=True)
-            steps += 1
         except Exception as e:
             print(f"  --  {mod}: {e}", flush=True)
     name = cfg.get("whisper_model") or "small.en"

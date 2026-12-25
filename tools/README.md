@@ -42,6 +42,7 @@ Needs `numpy`, `openai` and `pyflakes` (and `tkinter` for `--gui`).
 | reference library files | every lap in `references/` is valid (`tools/references/check_library.py`) |
 | net_test_update_check | update check, installer download checked against the release's published SHA-256 (`--network`) |
 | test_overlay_live | overlay data from every sim: ABS / TC cutting in, steering, cars for the radar, tread temperatures; the radar's geometry, tyre colours, each overlay's saved place and size |
+| test_speed | the faster ways of working (all starter tracks at once, remembered file facts, theme pictures) give the same answers as the plain ones |
 | gui_test_app | Settings, Simple view, welcome box, setup sheet confirm, overlay SETUP button, phone page, update banner (`--gui`) |
 
 ## Releasing a new version
