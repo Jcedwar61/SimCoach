@@ -1,4 +1,5 @@
-"""Shared helpers for SimCoach's tests: load sim_coach.py in a throwaway settings folder and count failures."""
+"""Shared helpers: load sim_coach.py in a throwaway settings folder and count failures. Used by the tests and by the
+library's own tools (tools/references), which need the internet: only the tests are kept off it."""
 import importlib.util
 import os
 import socket
@@ -20,9 +21,10 @@ def _local_only(host, *a, **k):
     raise socket.gaierror(socket.EAI_NONAME, f"the tests are offline ({name})")
 
 
-socket.getaddrinfo = _local_only
-for _v in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-    os.environ.pop(_v, None)
+if os.path.basename(sys.argv[0]).startswith(("test_", "gui_test_")):       # not the library check, which GitHub runs for real
+    socket.getaddrinfo = _local_only
+    for _v in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        os.environ.pop(_v, None)
 
 
 def load(path=None):
