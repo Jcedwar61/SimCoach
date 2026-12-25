@@ -220,4 +220,22 @@ t0 = time.monotonic()
 th.start()
 th.join(6)
 check(len(calls) >= 3 and calls[2] - t0 < 2.5, f"while SimHub takes the port, it's looked at twice a second ({calls[-1] - t0:.1f} s for 3)")
+
+# --- a gap that rounds to nothing is never shown as -0.00 ---------------------------------------------------------------
+co, said = car()
+d = Drive(co)
+d.lap(1.05)
+d.lap(1.02)
+shown = []
+co.overlay.post = lambda **kw: shown.append((kw["delta"], kw["delta_color"])) if "delta" in kw else None
+half = BINS // 2
+for off in (-0.004, 0.004, -0.2, 0.2):
+    d.now += 0.2
+    d.frame((half + 0.5) / BINS, co.ref["t"][half] + off)
+check([x[0] for x in shown] == ["+0.00", "-0.20", "+0.20"], f"the live delta: {[x[0] for x in shown]}")
+check([x[1] for x in shown] == ["#66bb6a", "#66bb6a", "#ef5350"], "...level or quicker is green, slower is red")
+best = min(co.history, key=lambda h: h["time"])
+best["time"] = co.best_time - 0.0004                  # the best lap is kept to the thousandth, the lap list isn't
+page = open(sc.write_report(co, []), encoding="utf-8").read()
+check("<td>+0.00</td>" in page and "-0.00" not in page, "the Coach Report's best lap is +0.00 behind itself")
 done()

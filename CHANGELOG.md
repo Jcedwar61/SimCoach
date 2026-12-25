@@ -2,6 +2,25 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.44
+
+**Fixed:**
+
+- **Gaps:** your best lap could show a gap of -0.00. A gap that rounds to nothing now always reads +0.00, on the Laps tab,
+  the live delta and the Coach Report.
+- **Live delta colour:** when you're level with your best, it stays green instead of flickering between red and green.
+
+**Updated:**
+
+- The guide that comes with SimCoach (README.txt) is shorter, with free AI near the top.
+- The example Coach Report shows what a report looks like today.
+
+**Not tested:** checked with simulated drives, not in the games or on a real Windows PC.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
+**[Support SimCoach on Patreon](https://www.patreon.com/cw/SimCoachAI)** · **[My mods on OverTake.gg](https://www.overtake.gg/downloads/authors/jcedwar61.4479010/)**
+
 ## What's new in 6.43
 
 **Fixed:**

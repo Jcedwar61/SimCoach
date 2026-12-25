@@ -71,7 +71,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.43"
+APP_VERSION = "6.44"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -8626,7 +8626,7 @@ class RealLife:
         rows.sort(key=lambda r: (not r["same"], r["time"]))
         body = ""
         for r in rows:
-            gap = f"{100.0 * (best / r['time'] - 1.0):+.1f}%" if best and r["same"] and not r["other_layout"] else "—"
+            gap = f"{_signed(100.0 * (best / r['time'] - 1.0), 1)}%" if best and r["same"] and not r["other_layout"] else "—"
             cells = (r["what"] + (" (your class)" if r["same"] else ""), clock(r["time"]), r["driver"], r["car"], r["where"], r["date"], gap)
             body += "<tr>" + "".join(f"<td>{esc(x)}</td>" for x in cells) + "</tr>"
         out = ("<h2>Real life at this track</h2><div class=\"wrap\"><table><tr><th>Lap</th><th>Time</th><th>Driver</th><th>Car</th>"
@@ -9174,6 +9174,11 @@ def balance_html(coach):
     used = "steering" + (", the car's path" if sig.get("path") else "") + (", wheel speeds" if sig.get("wheels") else "")
     return (f"<h2>Car balance</h2><p>Read from {rep['laps']} clean laps ({used}). It's a reading of the telemetry, "
             f"not a certainty: only what repeated at the same place lap after lap is listed.</p><ul>{items}{rows}</ul>")
+
+
+def _signed(x, places=2):
+    """A gap with its sign, for the screen: -0.004 reads "+0.00", never "-0.00"."""
+    return f"{round(x, places) + 0.0:+.{places}f}"
 
 
 def fmt_time(s):
@@ -12434,8 +12439,8 @@ class Coach:
         if now - self._post_t >= 0.1:
             self._post_t = now
             if delta is not None:
-                d_str = f"{delta:+.2f}"
-                d_col = "#ef5350" if delta > 0 else "#66bb6a"
+                d_str = _signed(delta)
+                d_col = "#ef5350" if round(delta, 2) > 0 else "#66bb6a"
                 if getattr(self, "_last_delta_post", None) != (d_str, d_col):
                     self._last_delta_post = (d_str, d_col)
                     self.overlay.post(delta=d_str, delta_color=d_col)
@@ -14529,8 +14534,8 @@ def stage_sections_html(coach):
     for k, (t, _bt, g) in enumerate(d["sections"]):
         where = f" <span style=\"color:var(--mut)\">{k * L / n / 1000:.1f}–{(k + 1) * L / n / 1000:.1f} km</span>" if L else ""
         rows.append(f"<tr><td>Section {k + 1}{where}</td><td>{'—' if t is None else fmt_time(t).replace(' ', ':')}</td>"
-                    f"<td>{'—' if g is None else f'{g:+.2f}'}</td></tr>")
-    gap = "" if d["best"] is None else f", {d['time'] - d['best']:+.2f} against your best before it"
+                    f"<td>{'—' if g is None else _signed(g)}</td></tr>")
+    gap = "" if d["best"] is None else f", {_signed(d['time'] - d['best'])} against your best before it"
     note = html.escape(f"Run {d['run']}: {fmt_time(d['time']).replace(' ', ':')}{gap}.")
     return (f"<h2>Stage sections</h2><p class=\"sub\">{note}</p><div class=\"wrap\"><table><tr><th>Section</th><th>Time</th>"
             f"<th>Gap to best</th></tr>{''.join(rows)}</table></div>")
@@ -17294,12 +17299,12 @@ def driver_compare_html(cmp):
             return "—"
         return "same" if abs(x) < 0.5 else f"{abs(x):.0f} {unit} {more if x > 0 else less}"
     trs = "".join(
-        f"<tr><td>Turn {r['turn']}</td><td>{'—' if r['dt'] is None else f'''{r['dt']:+.2f}s'''}</td>"
+        f"<tr><td>Turn {r['turn']}</td><td>{'—' if r['dt'] is None else _signed(r['dt']) + 's'}</td>"
         f"<td>{where(r['bp'], 'm', 'earlier', 'later')}</td>"
-        f"<td>{'—' if r['vmin'] is None else f'''{r['vmin']:+.0f} km/h'''}</td>"
+        f"<td>{'—' if r['vmin'] is None else _signed(r['vmin'], 0) + ' km/h'}</td>"
         f"<td>{where(r['tp'], 'm', 'sooner', 'later')}</td></tr>" for r in cmp["rows"])
     if cmp.get("rest") is not None:
-        trs += f"<tr><td>Rest of the lap</td><td>{cmp['rest']:+.2f}s</td><td></td><td></td><td></td></tr>"
+        trs += f"<tr><td>Rest of the lap</td><td>{_signed(cmp['rest'])}s</td><td></td><td></td><td></td></tr>"
     table = (f'<div class="wrap"><table><tr><th>Corner</th><th>Time vs {name} (+ = you lose)</th><th>You brake</th>'
              f'<th>Your minimum speed</th><th>You\'re back on full throttle</th></tr>{trs}</table></div>'
              if cmp["rows"] else "")
@@ -17314,7 +17319,7 @@ def driver_compare_html(cmp):
                     else _svg_trace(clean(them_tr), None, cmp["corners"])))
     return (f'<h2>You vs {name}</h2><div class="kpis"><div class="k"><span>{html.escape(cmp["you_label"])}</span>'
             f'<b>{clock(cmp["you_time"])}</b></div><div class="k"><span>{name}</span><b>{clock(cmp["them_time"])}</b></div>'
-            f'<div class="k"><span>Gap</span><b>{cmp["gap"]:+.3f}s</b></div></div>'
+            f'<div class="k"><span>Gap</span><b>{_signed(cmp["gap"], 3)}s</b></div></div>'
             f'<p>{html.escape(cmp["summary"])}</p>{chart}{table}')
 
 
@@ -17359,13 +17364,13 @@ def write_report(coach, sessions, existing_path=None):
     rows_sorted = sorted(rows, key=lambda r: -(r[1] or 0))
     focus = ", ".join(f"Turn {r[0]}" for r in rows_sorted[:3] if (r[1] or 0) > 0.05) or "consistency"
     trows = "".join(
-        f"<tr><td>Turn {r[0]}</td><td>{'' if r[1] is None else f'{r[1]:+.2f}s'}</td><td>{'' if r[1] is None else f'{r[2]:.2f}s'}</td>"
+        f"<tr><td>Turn {r[0]}</td><td>{'' if r[1] is None else _signed(r[1]) + 's'}</td><td>{'' if r[1] is None else f'{r[2]:.2f}s'}</td>"
         f"<td>{r[3]:.0f}</td><td>{r[4] or ''}</td><td>{r[5] or ''}</td><td>{html.escape(r[6].replace('k p h', 'km/h'))}</td></tr>" for r in rows)
     lrows_list = []
     for i, h in enumerate(coach.history):
         t = h["time"]
         note = " (pit)" if h.get("pit") else (" (off track)" if h.get("invalid") else "") + (" (wet)" if h.get("wet") else "")
-        lrows_list.append(f"<tr><td>{i + 1}</td><td>{fmt_time(t).replace(' ', ':')}{note}</td><td>{t - best_t:+.2f}</td></tr>")
+        lrows_list.append(f"<tr><td>{i + 1}</td><td>{fmt_time(t).replace(' ', ':')}{note}</td><td>{_signed(t - best_t)}</td></tr>")
     lrows = "".join(lrows_list)
     prog = "".join(f"<tr><td>{html.escape(str(x['date']))}</td><td>{fmt_time(x['best']).replace(' ', ':')}</td>"
                    f"<td>{x['laps']}</td><td>{_pct(x.get('pace_pct'), '{:.1f}%')}</td>"
@@ -17390,10 +17395,10 @@ def write_report(coach, sessions, existing_path=None):
     verdict = f"<p><strong>Where you are:</strong> {html.escape(advice)}</p>" if advice else ""
 
     def _sgn(x):
-        return "—" if x is None else f"{x:+.2f}s"
+        return "—" if x is None else _signed(x) + "s"
     def _goal_row(g):
         fix = html.escape((g.get("issue") or g.get("tip") or "—").replace("k p h", "km/h"))
-        chg = "—" if g["change"] is None else f"{g['change']:+.2f}s" + (" ✓ done" if g["done"] else "")
+        chg = "—" if g["change"] is None else _signed(g['change']) + "s" + (" ✓ done" if g["done"] else "")
         return (f"<tr><td>Turn {g['ci'] + 1}</td><td>{g['loss']:.2f}s a lap</td><td>{fix}</td><td>{chg}</td>"
                 f"<td>{g['n']}</td></tr>")
     goals = goal_progress(coach)
@@ -26846,7 +26851,7 @@ class App:
             except Exception:
                 goals = []
         cons = consistency_of(clean)
-        laps = [{"n": n, "time": _clock(t_), "s": round(t_, 3), "gap": round(t_ - best, 3) if best else None,
+        laps = [{"n": n, "time": _clock(t_), "s": round(t_, 3), "gap": round(t_ - best, 3) + 0.0 if best else None,
                  "pit": pit, "invalid": inv} for n, (t_, inv, pit) in enumerate(hist, 1)][-8:]
         out = {"laps_done": len(hist), "last_s": round(hist[-1][0], 3) if hist else None,
                "last": _clock(hist[-1][0]) if hist else None,
@@ -28447,12 +28452,12 @@ class App:
             tv = self.laps_tv
             ref = best or (min(alltimes) if alltimes else 0)
             lap_rows = [(str(n), fmt_time(t_).replace(" ", ":") + (" (pit)" if pit else (" (off track)" if inv else "")),
-                         f"{t_ - ref:+.2f}") for n, (t_, inv, pit) in enumerate(hist_snap, 1)]
+                         _signed(t_ - ref)) for n, (t_, inv, pit) in enumerate(hist_snap, 1)]
             if lap_rows != [tuple(map(str, tv.item(i, "values"))) for i in tv.get_children()]:
                 tv.delete(*tv.get_children())
                 for r_ in lap_rows:
                     tv.insert("", "end", values=r_)
-            rows = [(f"Turn {x['turn']}", "" if x.get("last_lap_loss_s") is None else f"{x['last_lap_loss_s']:+.2f}s",
+            rows = [(f"Turn {x['turn']}", "" if x.get("last_lap_loss_s") is None else _signed(x['last_lap_loss_s']) + "s",
                      f"{x['best_min_speed_kmh']:.0f} km/h", self._pretty(x.get("last_issue") or ""))
                     for x in s.get("corners", [])]
             tv = self.turns_tv
