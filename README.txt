@@ -125,22 +125,12 @@ One-time game settings
 
 What's new
 ----------
-  - 6.43:
-    * Shared laps: the automatic check that adds them to the library stopped when 6.42 came out. It works
-      again.
-    * Lap times: when the sim's data drops out just before the line, a lap could count as seconds faster than
-      it was. It's now timed to the line.
-    * First lap of a race: after a long wait on the grid, a first lap that was cut short could become your
-      reference.
-    * DiRT Rally 2.0 and EA SPORTS WRC: a run now counts when the last metres before the finish don't arrive.
-    * iRacing spins: a stab of throttle that spins the car is called a power spin, not lift-off.
-    * Rain: one very slow dry lap no longer makes a wet track look dry, and a damp lap isn't compared with a
-      soaked one.
-    * Brakes: the throttle lesson works with a brake pedal that never reads zero.
-    * Voice: an online voice that hangs no longer keeps the coach quiet on a PC without a Windows voice.
-    * SimHub: when SimHub starts after SimCoach, the two share the sim's data sooner.
-    * When a sim sends no lap clock, SimCoach says so instead of building a reference it can't use.
-    * The race overlays use about a seventh less of the processor.
+  - 6.44:
+    * Gaps: your best lap could show a gap of -0.00. A gap that rounds to nothing now always reads +0.00, on
+      the Laps tab, the live delta and the Coach Report.
+    * Live delta colour: when you're level with your best, it stays green instead of flickering between red
+      and green.
+    * This guide is shorter, with free AI near the top, and the example Coach Report is a current one.
   - Not tested: checked with simulated drives, not in the games or on a real Windows PC.
   - Every earlier version: https://github.com/Jcedwar61/SimCoach/blob/main/CHANGELOG.md
 
