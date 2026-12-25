@@ -97,6 +97,7 @@ What's new (latest updates)
       library download not fetched again.
     * Fixed: in the rain, SimCoach compared you with your best dry lap and told you to brake later. Now wet laps
       aren't compared with dry ones, and the braking beeps stop until it dries.
+    * Fixed: after a lap behind a safety car, the slow lap was used to tell you what to work on next.
     * Fixed: "I don't want braking tones" turned them on.
     * Fixed: "Install update" did nothing after "Not now" was pressed during the download.
   - Race overlays redrawn, and bugs fixed after going through the whole app again (6.39):

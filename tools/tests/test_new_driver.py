@@ -609,6 +609,34 @@ for kind in ("power", "lift", "brake"):
 for kind in ("power", "lift"):
     got = [spun(kind, hands, True, foot) for hands in (0.35, 0.45, 0.6) for foot in (0.2, 0.3, 0.4)]
     check(got == [kind] * 9, f"a spin from {kind}, then a foot on the brake: {got}")
+
+
+def braked_in(lift_to_brake, straight, hands):
+    """Flat out, off the throttle, brake in a straight line, turn in still braking: the rear goes."""
+    s = Sim(new=False, lesson=5)
+    s.drive(1.2)
+    while s.pct < 0.40:
+        v, th, br, st = s.want(s.pct)
+        s.frame(v, th, br, st)
+        s.step(v)
+    s.new()
+    v, t_brk = 200.0, 1.5 + lift_to_brake
+    turn = t_brk + straight
+    go, back = turn + 0.3, turn + 0.3 + hands
+    for k in range(8 * 60):
+        x = k / 60
+        brk = 0.8 if x > t_brk else 0
+        w = [v * (0.6 if x > go + 0.1 else 1)] * 4
+        v = max(0, v - (45 if brk else 0) / 60)
+        s.frame(v, 1.0 if x < 1.5 else 0.0, brk, ramp(x, [(0, 0.0), (turn, 0.0), (turn + 0.2, 0.35), (back, 0.35), (back + 0.25, -0.5), (back + 0.8, -0.5),
+                                                          (back + 1.1, 0), (9, 0)]), wheel_kmh=w)
+        s.step(v)
+    ls = s.coach.rookie.last_spin
+    return ls and ls["what"]
+
+
+got = [braked_in(a, b, c) for a in (0.05, 0.25) for b in (0.0, 0.4, 0.9) for c in (0.2, 0.4)]
+check(got == ["brake"] * 12, f"braking on the straight and on into the corner is a braking spin, not a lift: {got}")
 got = [spun("power", x / 10, False) for x in range(1, 7)]
 check(not set(got) & {"lift", "brake"}, f"no wheel speeds: too much throttle is never called a lift: {got}")
 

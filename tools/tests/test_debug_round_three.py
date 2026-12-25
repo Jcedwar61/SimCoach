@@ -499,7 +499,7 @@ for new in (False, True):
     wet = r.said[n:]
     check(not [m for m in wet if re.search(TIPS, m)] and r.c.best_time == best and json.dumps(r.c.issue_counts) == issues and not r.c.focus,
           f"new driver {new}: a wet lap isn't told to brake later: {[m for m in wet if re.search(TIPS, m)][:3]}")
-    check(len(r.tones) == beeps and sum("beeps off" in m for m in r.said) == 1, "the braking beeps, timed for the dry, stop, and it says so once")
+    check(len(r.tones) == beeps and sum("beeps are off" in m for m in r.said) == 1, "the braking beeps, timed for the dry, stop, and it says so once")
     if not new:
         check(sum("in the wet" in m for m in wet) >= 3, f"the lap time says it was wet: {wet[:3]}")
     r.until(9)
@@ -535,5 +535,80 @@ for setting, change, want in (("Rear brake bias", "+1%", ("brake_bias_pct", "del
                               ("Rear dampers", "-1 click to stop the rear bias to oversteer", ("dampers_rear", "delta", -1))):
     x = sc.SetupApplier.parse_items("Brakes" if "bias" in setting.lower() else "Aero", setting, change)[0]
     check((x["key"], x["op"], x["val"]) == want, f"{setting} | {change} -> {want} (got {x['key'], x['op'], x['val']})")
+
+# --- 13. drizzle, a drying track, a safety car, drills and reports in the wet --------------------------------------------------
+r = Run(rain=0.0)
+r.until(4, 0.5)
+r.kw["rain"], r.scale = 0.1, 1.02
+r.until(6, 0.5)
+check(r.c.ref_wet == 0.0 and r.c.best_time < 67, "a personal best in drizzle is as good as a dry lap")
+r.kw["rain"], r.scale = 0.55, 0.88
+r.until(7, 0.02)
+n, beeps = len(r.said), len(r.tones)
+r.until(9, 0.5)
+check(not [m for m in r.said[n:] if re.search(TIPS, m)] and len(r.tones) == beeps, f"...so real rain still isn't measured against it: {r.said[n:][:2]}")
+for game, laps in (("AMS2", 2), ("ACC", 0)):
+    r = Run(rain=0.0)
+    step = r.c.update
+    r.c.update = lambda f, now, g=game, step=step: (setattr(f, "game", g), step(f, now))
+    r.until(4, 0.5)
+    r.kw["rain"], r.scale = 0.5, 0.88
+    r.until(6, 0.5)
+    r.kw["rain"], r.scale = 0.0, 0.9
+    r.until(7, 0.5)
+    k = len(r.c.history)
+    r.until(7 + 2, 0.5)
+    after = [bool(h["wet"]) for h in r.c.history[k:]]
+    check(sum(after) == laps, f"{game}: the rain has stopped, and the track is still wet {'for a while' if laps else 'only if it says so'}: {after}")
+    r.scale = 1.0
+    r.until(13, 0.5)
+    check(not r.c.history[-1]["wet"], f"{game}: back at the dry pace, it's dry")
+
+r = Run(session="race", race_laps=30)
+r.until(4, 0.5)
+issues = sc.corner_rows(r.c)
+r.kw["flag"], r.scale = "sc", 0.7
+r.until(5, 0.6)
+r.kw["flag"], r.scale = None, 1.0
+n = len(r.said)
+r.until(7, 0.5)
+big = [m for m in r.said[n:] for x in re.findall(r"[Cc]arry (\d+) more", m) if int(x) > 15]
+check(not big, f"the lap behind the safety car isn't what to work on: {big}")
+check(max(x[1] for x in sc.corner_rows(r.c)) < 0.8 and all(g["loss"] < 0.8 for g in sc.session_goals(r.c)), "or in the goals and the report")
+
+r = Run(rain=0.0)
+r.until(4, 0.5)
+check(r.c.start_drill(1, 3).startswith("Drill on"), "a drill in the dry")
+r.until(5, 0.5)
+done_n = r.c.drill["done"]
+r.kw["rain"], r.scale = 0.5, 0.88
+r.until(8, 0.5)
+check(r.c.drill and r.c.drill["done"] == done_n and sum("waits until the track is dry" in m for m in r.said) == 1, "the drill waits while it's wet")
+r.kw["rain"], r.scale = 0.0, 1.0
+r.until(11, 0.5)
+check(not r.c.drill or r.c.drill["done"] > done_n, "...and goes on once it's dry")
+r = Run(rain=0.5)
+r.until(3, 0.5)
+r.c.ref_wet = 0.0
+check("needs a dry track" in r.c.start_drill(1, 3), "no new drill in the wet")
+talk_ = r.c.after_race_debrief(r.c.last_frame, clock[0], speak=False)
+check(not re.search("on the table|Against the target|pushing your braking", talk_), "no dry optimum or target after a wet race")
+
+r = Run(store=tempfile.mkdtemp(), rain=0.5)
+r.until(3, 0.5)
+_time.sleep(0.3)
+path = r.c._path()
+check(json.load(open(path))["wet"] == 0.5 and sc.shareable_lap(path) is None, "a wet lap is saved as one, and isn't shared")
+r.kw["rain"] = 0.0
+r.scale = 1.05
+r.until(5, 0.5)
+_time.sleep(0.3)
+check("wet" not in json.load(open(path)) and sc.shareable_lap(path) is not None, "a dry one is")
+
+for setting, change, want in (("Rear brake bias", "44.5% -> 45.5%", ("set", 54.5)), ("Brake bias", "45.5% rear -> 46.5% rear", ("set", 53.5)),
+                              ("Rear brake bias", "increase by 1%", ("delta", -1.0)), ("Rear brake bias", "1% more", ("delta", -1.0)),
+                              ("Rear brake bias", "reduce 1%", ("delta", 1.0)), ("Brakes", "46% rear", ("set", 54.0)), ("Brake bias", "increase by 1%", ("delta", 1.0))):
+    x = sc.SetupApplier.parse_items("Brakes", setting, change)[0]
+    check((x["key"], x["op"], x["val"]) == ("brake_bias_pct",) + want, f"{setting} | {change} -> {want} (got {x['key'], x['op'], x['val']})")
 
 done()
