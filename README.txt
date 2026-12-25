@@ -81,6 +81,18 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Faster start, race questions answered without an AI key, and bugs fixed (6.40):
+    * The window is ready in about a third of the time (measured here: 4.2 seconds before, 1.3 now), and the
+      Best laps list reloads almost at once.
+    * "What position am I in", "how many laps left", "is it going to rain" and "do I have a penalty" are
+      answered from the sim straight away. If the sim doesn't give SimCoach the answer, it says so.
+    * Fixed: starting SimCoach just after a lap had begun could save a Turn 1 time that no lap can beat. A lap
+      saved that way is put right when it's next loaded.
+    * Fixed: formation laps timed in sims that don't count them; a flashback over the line taken for a restart.
+    * Fixed: a pit stop called when the fuel reaches the flag.
+    * Fixed: setup rows with an old and a new value ("56 % -> 55 %") and fuel sums read wrongly.
+    * Fixed: "I don't want braking tones" turned them on.
+    * Fixed: "Install update" did nothing after "Not now" was pressed during the download.
   - Race overlays redrawn, and bugs fixed after going through the whole app again (6.39):
     * Pedals and telemetry: smooth traces, larger numbers, three sizes (right-click it). A new bar under the
       delta grows right in green while you're gaining and left in red while you're losing. The bracket beside

@@ -206,6 +206,10 @@ and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 **Bugs fixed after going through the whole app several times:**
 
+- **Joining part way round a lap:** starting SimCoach just after a lap had begun could save a Turn 1 time that no lap can
+  beat. That no longer happens, and a lap saved that way is put right when it's next loaded.
+- **Formation laps** in sims that don't count them are no longer timed or criticised. A flashback over the line isn't taken
+  for a restart, and leaving a race for practice starts a new session.
 - **Fuel and pit calls:** no stop is called when the fuel reaches the flag, even with little to spare. On long tracks such as
   the Nürburgring 24h layout, the first fuel guess allows for the length of the lap, and you're told it's a guess.
 - **Setup sheet:** rows with an old and a new value ("56 % → 55 %", "from 8 to 6 clicks"), sums ("20 x 2.9 L = 58 L") and

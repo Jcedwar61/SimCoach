@@ -8,12 +8,13 @@
 #
 # It runs on a timer because GitHub has blocked the pull_request_target trigger in public repositories by default
 # since 2 December 2026, and an ordinary pull_request run from a fork may not write to the repository.
+# GitHub ties the timer to whoever last changed the cron line on main, so change it in a commit made by the owner (squash-merge).
 # To check at once: Actions > Library auto-add > Run workflow.
 name: Library auto-add
 
 on:
   schedule:
-    - cron: "13,43 * * * *"
+    - cron: "7,37 * * * *"
   workflow_dispatch:
 
 permissions:
