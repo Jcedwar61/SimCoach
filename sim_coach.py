@@ -1082,8 +1082,8 @@ class ACReader(Reader):
                 rate = (hist[-1][1] - hist[k][1]) / (hist[-1][0] - hist[k][0])
         r_now, r_next = max(rain, self._CSP_RAIN.get(cur, 0.0)), self._CSP_RAIN.get(nxt, 0.0)
         soon = later = eventually = 0.0
-        if r_now >= 0.05 and abs(r_next - r_now) < 0.05:
-            soon = later = r_now                    # raining, and nothing else on the way
+        if r_now >= 0.05 and (cur == nxt or abs(r_next - r_now) < 0.05):
+            soon = later = min(rain, 1.0) if rain >= 0.05 else r_now          # raining, and nothing else on the way
         elif r_next >= r_now + 0.05:
             onset = max(0.02, (0.05 - r_now) / (r_next - r_now))
             if trans >= onset:
@@ -2610,7 +2610,7 @@ class _EvoGaps:
             if m[0] == ("A" if sign > 0 else "B"):
                 if dist < 0.6 * self.length:
                     g = m[1]
-            elif lap_ref and dist < self.length:
+            elif lap_ref and 0.4 * self.length < dist < self.length:
                 g = lap_ref - m[1]                  # more than half a lap away: a lap less the time the other way
         if g is not None and not 0.0 < g < 600.0:
             g = None
@@ -2944,6 +2944,8 @@ class LMUReader(_RF2Family):
         if self._paused(tel):
             return None
         fr = self._vehicle_frame("LMU", sc, veh, tel, bool(tel[745]))
+        if not fr.car:
+            return None                             # still loading: this car's data isn't there yet
         telems = [t_all[i * 1888:i * 1888 + 184] for i in range(nt)]
         fr = self._race_state(fr, sc, veh, tel, vehicles, telems)
         self._lmu_extras(fr, tel)
@@ -3065,6 +3067,8 @@ class RF2Reader(_RF2Family):
                 if self._paused(tel):
                     return None
                 fr = self._vehicle_frame("rFactor 2", sc, veh, tel, lap_inv)
+                if not fr.car:
+                    return None
                 telems = [t_block[k * 1888:k * 1888 + 184] for k in range(nt)]
                 return self._race_state(fr, sc, veh, tel, vehicles, telems)
         return None
@@ -4765,8 +4769,10 @@ class Voice:
             try:
                 if self.enabled:
                     eng = self._resolve_voice(vname or self.cfg.get("voice"))[0]
-                    while self._sapi is not None and time.monotonic() < self._net_retry.get(eng, 0.0):
-                        time.sleep(0.5)             # the service is away: these lines are still wanted when it's back
+                    if self._sapi is not None and time.monotonic() < self._net_retry.get(eng, 0.0):
+                        time.sleep(0.05)            # the service is away: still wanted when it's back, but not in the way
+                        self.synth_q.put((text, vname))
+                        continue
                     self._synth(text, vname)
             except Exception:
                 pass
@@ -6934,15 +6940,20 @@ class Lap:
     def observed(self, lo: int, hi: int) -> bool:
         return _observed(self.seen, lo, hi)
 
-    def whole(self):
+    def whole(self, lap_time):
         """Seen from the line to the line: a lap joined part way round, or with a long hole in the data, isn't a
-        reference and can't say how quick a corner was."""
-        return self._min_bin <= 0.03 * BINS and self._max_bin >= 0.95 * BINS and self._max_gap <= 0.05 * BINS
+        reference and can't say how quick a corner was. On some point-to-point tracks the timed part starts or ends
+        well inside the sim's 0-100 %: there the lap clock says whether the start and the end were seen."""
+        if self._max_bin <= self._min_bin or self._max_gap > 0.05 * BINS:
+            return False
+        return (self._min_bin <= 0.03 * BINS or self.t[self._min_bin] < 2.0) and \
+            (self._max_bin >= 0.95 * BINS or abs(lap_time - self.t[self._max_bin]) < 2.0)
 
     def gently_driven(self):
-        """Hardly ever flat out: a formation lap, not a racing one."""
+        """Hardly ever flat out: a formation lap, not a racing one. Some pedals never read more than 80-90 %."""
         thr = [x for x in self.thr if x == x]
-        return bool(thr) and sum(1 for x in thr if x > 0.9) < 0.15 * len(thr)
+        flat = 0.9 * max(max(thr, default=0.0), 0.75)
+        return bool(thr) and sum(1 for x in thr if x > flat) < 0.15 * len(thr)
 
     def coverage(self):
         raw = self._valid_t / BINS
@@ -7762,7 +7773,7 @@ def benchmark_lap(game, car, cls, tid):
             continue
         if phrases is not None and not any(f" {ph}" in n for ph in phrases):
             continue
-        if phrases is None and cls == "proto" and _class_tier(cls, car) != CLASS_TIER["proto"]:
+        if phrases is None and cls == "proto" and _class_tier(cls, car, game) != CLASS_TIER["proto"]:
             continue                                 # a Hypercar's time says nothing about an LMP2 or LMP3
         rank = (sim == game, phrases is not None)
         if best is None or rank > best[0]:
@@ -8095,11 +8106,11 @@ CLASS_TIER = {"proto": 1, "gte": 2, "gt3": 2, "cup": 3, "gt4": 4, "road": 5}
 CLASS_SPOKEN = {"proto": "prototype", "gte": "G T E", "gt3": "G T 3", "cup": "cup car", "gt4": "G T 4", "road": "road car"}
 
 
-def _class_tier(cls, car):
+def _class_tier(cls, car, game=None):
     """CLASS_TIER, with the prototypes split: a Hypercar laps an LMP2, and an LMP2 an LMP3."""
     t = CLASS_TIER.get(cls)
     if cls == "proto":
-        n = _plain_name(car)
+        n = _class_name(game, car)
         if any(f" {w}" in n for w in ("js p4", "js2")) or (" radical" in n and " sr9" not in n):
             return None                              # small prototypes: nowhere near a Hypercar, so not ranked
         if any(f" {w}" in n for w in ("lmp3", "p320", "js p3", "d08", "duqueine")):
@@ -8129,7 +8140,7 @@ def class_gap(game, my_car, their_car):
     """How another car's class compares with the driver's: -1 quicker class, +1 slower class, 0 same tier, None
     when either class isn't known. Returns (comparison, their class)."""
     mine, theirs = known_class(game, my_car), known_class(game, their_car)
-    a, b = _class_tier(mine, my_car), _class_tier(theirs, their_car)
+    a, b = _class_tier(mine, my_car, game), _class_tier(theirs, their_car, game)
     if a is None or b is None:
         return None, theirs
     return (-1 if b < a else 1 if b > a else 0), theirs
@@ -8217,7 +8228,7 @@ def real_class(game, car):
         return "f1"
     cls = known_class(game, car)
     if cls == "proto":
-        return {1: "hyper", 1.3: "lmp2", 1.6: "lmp3"}.get(_class_tier(cls, car))
+        return {1: "hyper", 1.3: "lmp2", 1.6: "lmp3"}.get(_class_tier(cls, car, game))
     return cls if cls in ("gt3", "gte", "f1") else None
 
 
@@ -11397,7 +11408,7 @@ class Coach:
         return {"date": self.session_start, "best": best_t, "clean": bool(clean), "laps": len(times), "theoretical": self.theoretical_best(),
                 "consistency": stdev(ref_t), "consistency_pct": round(cons["pct"], 3) if cons else None,
                 "pace_pct": round(pace, 2) if pace else None, "target": t[0] if t else None,
-                "goals": session_goals(self)}
+                "goals": session_goals(self) if len(clean) >= 3 else None}
 
     def _goal_focus(self, focus):
         """Put the carried-over goal corners first in the focus list (two corners at most)."""
@@ -13149,6 +13160,11 @@ class Coach:
         self.lap_no += 1
         since_pit = getattr(self, "_since_pit", 0)
         self._since_pit = 0 if lap.pit else since_pit + 1
+        if lap.pit:                             # fresh tyres: whatever the next lap is, the old set's laps are done with
+            for H in (self._heat, self._bheat):
+                if H:
+                    H["laps"].clear()
+                    H["finding"] = None
         if lap.max_temp is not None or lap.max_press is not None:
             self._last_tyre = (lap.max_temp, lap.min_temp, lap.max_press, lap.min_press)
         f = self.last_frame
@@ -13171,7 +13187,7 @@ class Coach:
         if lap.pit and not in_race:
             return
         cov = lap.coverage()
-        whole = cov > 0.80 and lap.whole()
+        whole = cov > 0.80 and lap.whole(lap_time)
         filled = lap.filled() if cov >= 0.25 else None
         self._balance_note_lap(lap, filled, cov)
         if lap.invalid or (whole and filled is not None):
@@ -16720,10 +16736,18 @@ def session_goals(coach, n=2):
                 except Exception:
                     tip = ""
                 break
-        out.append({"ci": ci, "apex": int(c[1]), "avg": round(avg, 3), "loss": round(loss, 3), "issue": issue,
+        out.append({"ci": ci, "apex": int(c[1]), "win": [int(c[0]), int(c[2])], "avg": round(avg, 3), "loss": round(loss, 3), "issue": issue,
                     "tip": tip, "laps": len(segs)})
     out.sort(key=lambda g: -g["loss"])
     return out[:n]
+
+
+def _same_window(g, c):
+    """The goal's time was measured over the same piece of road as this corner (a few metres either way)."""
+    w = g.get("win")
+    if not (isinstance(w, (list, tuple)) and len(w) == 2 and all(isinstance(x, (int, float)) for x in w)):
+        return True                                 # saved before 6.40
+    return abs(w[0] - int(c[0])) + abs(w[1] - int(c[2])) <= 3
 
 
 def carry_goals(sessions, corners):
@@ -16740,7 +16764,7 @@ def carry_goals(sessions, corners):
                 g["loss"] = float(g["loss"])
             except (KeyError, TypeError, ValueError):
                 continue
-            if 0 <= ci < len(corners) and abs(int(corners[ci][1]) - apex) <= GOAL_APEX_TOL and avg > 0:
+            if 0 <= ci < len(corners) and abs(int(corners[ci][1]) - apex) <= GOAL_APEX_TOL and avg > 0 and _same_window(g, corners[ci]):
                 kept.append(dict(g, ci=ci, apex=apex, avg=avg, date=s.get("date")))
         return kept
     return []
@@ -16754,7 +16778,7 @@ def remap_goals(goals, corners):
         best = None
         for ci, c in enumerate(corners):
             d = abs(int(c[1]) - int(g["apex"]))
-            if d <= GOAL_APEX_TOL and (best is None or d < best[0]):
+            if d <= GOAL_APEX_TOL and _same_window(g, c) and (best is None or d < best[0]):
                 best = (d, ci)
         if best is not None and best[1] not in {x["ci"] for x in out}:
             out.append(dict(g, ci=best[1], _src=id(g)))
@@ -19200,8 +19224,12 @@ class SetupApplier:
         if re.search(r"psi|pressure", what):
             return text
         bias = bool(re.search(r"\bbias\b|\bbrake\s*(?:balance|force|distribution)\b", what))
+        if bias and re.search(r"(?i)\bdiff|\btorque\b|\bcent(?:re|er)\b", f"{setting}"):
+            return None                             # not the brakes'
         if bias:                                    # "56/44 -> 55/45": front / rear
             text = re.sub(r"(?<![\d.])(\d\d(?:\.\d+)?)\s*%?\s*/\s*\d\d(?:\.\d+)?(?![\d.])", r"\1", text)
+        if bias:                                    # "44% rear -> 45% rear"
+            text = re.sub(r"(?i)(\d\s*%?)\s+(?:rear|front)\s*(?=->|to\b)", r"\1 ", text)
         dry, wet = r"(?:slicks?|dry|softs?|mediums?|hards?)", r"(?:wets?|inters?|intermediates?)"
         ty = r"(?:\s+(?:tyres?|tires?|compound))?\s*->\s*"
         if re.match(rf"(?i)\s*(?:{dry}{ty}{wet}|{wet}{ty}{dry})\b", text):
@@ -19248,6 +19276,8 @@ class SetupApplier:
             if bias and not level and not clicks:
                 if not (30 <= old <= 90 and 30 <= new <= 90):
                     return None if sure else text
+                if re.search(r"\brear\b", f"{setting} {text}".lower()) and new < 50:
+                    return f"to {100 - new:g}%"      # the rear's share: the rest is the front's
                 return f"{before}to {m['new']}% {text[m.end():]}".strip()
             if sure and level and not clicks:
                 return f"{before}to {m['new']} {text[m.end():]}".strip()
@@ -21445,12 +21475,12 @@ class Conversation:
     _RE_TOGO = re.compile(_ASK % (
         r"how many (?:more )?laps (?:(?:are|is) )?(?:there )?(?:left|to go|remaining|remain)(?: (?:in|of) the (?:race|session))?(?: do (?:i|we) have)?"
         r"|how many (?:more )?laps (?:do (?:i|we) have|have (?:i|we)(?: got)?)(?: (?:left|to go|remaining))?(?: in the race)?|how many (?:more )?laps (?:until|till|to|before) the (?:end|finish|flag|chequered flag)"
-        r"|(?:laps|(?:race |session )?time) (?:left|to go|remaining)|how much longer(?: (?:is|does) the (?:race|session)(?: last)?)?"
+        r"|(?:laps|(?:(?:what's|what is) the )?(?:race |session )?time) (?:left|to go|remaining)|how much longer(?: (?:is|does) the (?:race|session)(?: last)?)?"
         r"|how (?:long|much time|many minutes)(?: (?:is|are|do (?:i|we) have|have (?:i|we) got|does the (?:race|session) have))?(?: there)?(?: (?:left|to go|remaining)(?: in the (?:race|session))?| (?:until|till|to) the (?:end|finish|flag)(?: of the (?:race|session))?)"))
     _RE_LAP_NO = re.compile(_ASK % r"(?:what|which) lap (?:am i|are we|is this|is it)(?: on| in)?|how many laps have (?:i|we) (?:done|driven|completed)(?: in (?:the|this) race)?")
     _RE_RAIN = re.compile(_ASK % (
         r"(?:is it|will it|is it going to|is it gonna|does it look like it will|when will it|when is it going to|when's it going to|will it (?:start|stop)) (?:(?:still|start|stop|keep) )?rain(?:ing)?(?: (?:soon|later|again|at all|today|later on|in the race|during the race|before the end))?"
-        r"|(?:is there|will there be|any|do we have|do you see|is) (?:any |more )?rain (?:coming|expected|forecast|in the forecast|on the way|soon|later|on the radar|around|about)(?: soon| later)?|(?:any|is there any) rain"
+        r"|(?:is there|will there be|any|do we have|do you see|is) (?:any |more )?rain (?:coming|expected|forecast|in the forecast|on the way|soon|later|on the radar|around|about)(?: soon| later)?|(?:any|is there any|is there a) (?:rain|chance of rain)|is there going to be (?:any )?rain|when(?:'s| is) (?:the )?rain (?:expected|forecast)"
         r"|will the rain (?:stop|ease|ease off|last|continue|get worse|get heavier|keep up|come back)(?: soon)?|is the rain (?:going to |gonna )?(?:stop|stopping|ease|easing|(?:get|getting) (?:heavier|worse|lighter))(?: off)?|when(?:'s| is| will) the rain (?:coming|due|stopping|going to stop|stop|arriving|arrive|start|starting)"
         r"|(?:what's|what is|whats|how's|how is) the (?:weather|forecast)(?: (?:like|doing|looking|looking like|forecast|update|report|going to do|going to be like|for the race))?|(?:weather|forecast)(?: (?:update|report|check|forecast|radar))?|rain (?:update|check|radar|forecast)"))
     _RE_PENALTY = re.compile(_ASK % (

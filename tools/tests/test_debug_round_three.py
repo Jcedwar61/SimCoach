@@ -6,6 +6,7 @@ import io
 import json
 import os
 import random
+import struct
 import tempfile
 import types
 import time as _time
@@ -137,6 +138,25 @@ for lastf in (None, 2147483.647):
     times = [h["time"] for h in r.c.history if not h.get("partial")]
     check(times and max(times) < 90.0 and len(times) == 2, f"only the racing laps are timed (last lap {lastf}): {times}")
 
+# pedals that never read more than 80 %: still racing
+r = Run(session="race", race_laps=10)
+r.thr = 0.8
+r.count = False
+r.until(0, 0.9)
+check(not r.c.lap.gently_driven(), "a throttle that stops at 80 % isn't a formation lap")
+
+# a point-to-point track timed from 3.5 % to 94 % of the sim's own distance: the lap clock says it was seen whole
+for lo, hi in ((0.035, 0.999), (0.02, 0.94)):
+    r = Run()
+    for n in range(2):
+        r.pct, r.cur = lo, 0.0
+        while r.pct < hi:
+            r.step()
+        r.last, r.done = r.cur, r.done + 1
+    r.pct, r.cur = lo, 0.0
+    r.step()
+    check(r.c.ref is not None and len([h for h in r.c.history if not h.get("partial")]) == 2, f"timed from {lo:.1%} to {hi:.1%}: both laps count")
+
 # --- 3. the braking tones over the line, 4. a flashback, 5. leaving a race -----------------------------------------------
 r = Run()
 r.r.CORNERS = [(0.046, 90), (0.30, 140), (0.47, 70), (0.66, 160), (0.85, 110)]
@@ -207,6 +227,8 @@ P = lambda a, s, ch: [(x["key"], x["op"], x["val"]) if x["key"] != "custom" else
 for s, ch, want in (("Brake bias", "Decrease from 56% to 55%", 55.0), ("Brake bias", "Shift forward from 55% to 56%", 56.0), ("Brake bias", "76 -> 74", 74.0),
                     ("Brake bias", "56/44 -> 55/45", 55.0), ("Brake bias", "38 -> 40", 40.0), ("Brake force distribution", "56 -> 55", 55.0)):
     check(P("Brakes", s, ch) == [("brake_bias_pct", "set", want)], f"{s} {ch!r}: {P('Brakes', s, ch)}")
+check(P("Brakes", "Brake bias", "44% rear -> 45% rear") == [("brake_bias_pct", "set", 55.0)] and P("Differential", "Torque bias", "44 -> 45") == ["note"],
+      "the rear's share, and a differential's bias")
 for s, ch, want in (("Rear ARB", "Decrease from 6 to 4 clicks", -2), ("Rear ARB", "-2 clicks (5 -> 3)", -2), ("Rear ARB", "Reduce by 2, 5 -> 3", -2),
                     ("Rear ARB", "Go softer, 5 -> 3", -2), ("Rear dampers", "Low-speed compression: 8 -> 6 clicks", -2), ("Rear dampers", "High-speed rebound 10 -> 8", -2),
                     ("Rear ARB", "Soften a click, tyre temps 95 -> 90", -1)):
@@ -219,6 +241,9 @@ check(P("Fuel", "Fuel (no stop)", "20 laps x 2.9 L = 58 L + 4 L margin = 62 L") 
 
 # --- 8. a car whose name is a team entry: the class the sim gives ---------------------------------------------------------
 car = "AF Corse 2024 #21:LM"
+sc.note_class("LMU", "IDEC Sport 2025 #28:LM", "LMP2")
+check(sc.class_gap("LMU", "IDEC Sport 2025 #28:LM", "Ferrari 499P Hypercar")[0] == -1 and sc.real_class("LMU", "IDEC Sport 2025 #28:LM") == "lmp2",
+      "...an LMP2 isn't a Hypercar")
 for cls, want in (("LMGT3", "gt3"), ("GT3", "gt3"), ("Hyper", "proto"), ("LMP2", "proto"), ("GTE", "gte")):
     sc.note_class("LMU", car, cls)
     check(sc.known_class("LMU", car) is not None and sc.car_class("LMU", car) == want, f"{cls}: {sc.car_class('LMU', car)}")
@@ -226,5 +251,97 @@ S = talk(F(rain=0.9))[1].crew
 S.strat["on_wets"] = True
 S._new_race(F(laps_done=0, rain=0.0))
 check(not S.strat["on_wets"], "the next race doesn't start on the last one's wet tyres")
+
+# original AC's rain, from Custom Shaders Patch: the same weather now and next is no change, however hard it rains
+for kind, rain in ((2, 0.5), (7, 0.8), (1, 0.3), (7, 0.45), (2, 0.4)):
+    rd = sc.ACReader()
+    for seq in (2, 4):
+        raw = bytearray(64)
+        struct.pack_into("<4i4f", raw, 0, 1, seq, kind, kind, 0.0, rain, 0.5, 0.2)
+        rd.cspw = bytes(raw)
+        f = F(rain=0.0)
+        clock[0] += 1.0
+        rd._csp_weather(f)
+    check(abs(f.rain_in_10 - rain) < 0.01 and abs(f.rain_in_30 - rain) < 0.01, f"steady rain, type {kind} at {rain}: {f.rain_in_10}, {f.rain_in_30}")
+    a = talk(f)[0].local("will the rain stop")
+    check(a and "No change" in a, f"...and says so: {a!r}")
+
+# --- 9. goals between sessions, tyres after a stop, prepared lines ----------------------------------------------------------
+def goal_session(store, laps, slow=1.0585):
+    r = Run(store=store)
+    r.r.new_errors = lambda: setattr(r.r, "err", [(0.0, 0, 0.0)] * 5)
+    r.r.new_errors()
+    base = r.r.state
+
+    def state(p):
+        v, b, th, st = base(p)
+        return (v * (2 - slow) if r.done >= 1 and 0.42 < p < 0.50 else v), b, th, st
+    r.r.state = state
+    r.until(laps, 0.05)
+    r.c.end_session()
+    _time.sleep(0.3)
+    return r
+
+
+d = tempfile.mkdtemp()
+first = goal_session(d, 6)
+goals = first.c.past_sessions()[-1]["goals"]
+check(bool(goals) and all(len(g["win"]) == 2 for g in goals), "a session sets goals")
+short = goal_session(d, 2)
+check(short.c.past_sessions()[-1]["goals"] is None, "a session too short to judge records nothing about them")
+kept = sc.carry_goals(short.c.past_sessions(), first.c.corners)
+check([g["ci"] for g in kept] == [g["ci"] for g in goals], "...so the goal still stands in the next one")
+g, corners = goals[0], [list(x) for x in first.c.corners]
+check([x["ci"] for x in sc.remap_goals([g], corners)] == [g["ci"]], "the same corners: the goal stays")
+corners[g["ci"]][0] += 5
+check(sc.carry_goals([{"goals": [g]}], corners) == [] and sc.remap_goals([g], corners) == [],
+      "a corner now timed over a shorter stretch isn't compared with the old time")
+old = {k: v for k, v in g.items() if k != "win"}
+check(len(sc.carry_goals([{"goals": [old]}], corners)) == 1 and len(sc.carry_goals([{"goals": [dict(g, win="x")]}], corners)) == 1,
+      "goals saved by an earlier version still load")
+
+r = Run()
+hot = [False]
+step = r.c.update
+def heated(f, now):
+    lf = 85.0
+    if hot[0] and 0.42 < f.pct < 0.75:
+        lf += min(1, (f.pct - 0.42) / 0.06) * 30 * (1 if f.pct < 0.5 else max(0, 1 - (f.pct - 0.5) / 0.2))
+    f.tyre_temps, f.brake_temps = [lf, 85.0, 85.0, 85.0], [400.0] * 4
+    f.in_pit = pit(f)
+    f.lap_invalid = f.laps_done == 7 and 0.85 < f.pct < 0.86
+    step(f, now)
+pit = lambda f: (f.laps_done == 5 and f.pct > 0.97) or (f.laps_done == 6 and f.pct < 0.03)
+r.c.update = heated
+r.until(3)
+hot[0] = True
+r.until(5)
+before = len(r.c._heat["laps"])
+hot[0] = False
+r.until(8)
+hot[0] = True
+r.until(9)
+check(before >= 1 and len(r.c._heat["laps"]) <= 1 and not any("heating" in x for x in r.said),
+      f"after a stop the old tyres' laps don't count, even if the first lap out was no good: {before}, {len(r.c._heat['laps'])}")
+
+made = []
+sc.Voice._synth_edge = lambda self, text, vid, rate, part: (_ for _ in ()).throw(OSError("cannot connect"))
+def kokoro(self, text, vid, rate, part):
+    made.append(text)
+    open(part, "w").write(text)
+sc.Voice._synth_kokoro = kokoro
+cfg = sc.load_config()
+cfg["voice"] = "kokoro:bm_george"
+with contextlib.redirect_stdout(io.StringIO()):
+    v = sc.Voice(cfg, enabled=True, log=lambda m: None)
+_time.sleep(0.15)
+v._sapi = types.SimpleNamespace(Speak=lambda *a: None, WaitUntilDone=lambda ms: True, Volume=0)
+v._net_retry["edge"] = clock[0] + 60
+v.prefetch("Crew line", "en-US-GuyNeural")
+_time.sleep(0.2)
+for k in range(3):
+    v.prefetch(f"Turn {k + 1}, brake even later than that {random.random()}.")
+_time.sleep(1.5)
+check(len(made) == 3, f"a voice made on this PC doesn't wait behind an online one that's away: {len(made)} of 3 ready")
 
 done()
