@@ -95,6 +95,8 @@ What's new (latest updates)
       against a new set after a stop.
     * Fixed: a spin from too much throttle blamed on lifting off; a tow counted as a quick lap; a damaged
       library download not fetched again.
+    * Fixed: in the rain, SimCoach compared you with your best dry lap and told you to brake later. Now wet laps
+      aren't compared with dry ones, and the braking beeps stop until it dries.
     * Fixed: "I don't want braking tones" turned them on.
     * Fixed: "Install update" did nothing after "Not now" was pressed during the download.
   - Race overlays redrawn, and bugs fixed after going through the whole app again (6.39):

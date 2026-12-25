@@ -6,6 +6,7 @@ import io
 import json
 import os
 import random
+import re
 import struct
 import tempfile
 import threading
@@ -328,6 +329,18 @@ for args, ten, words in (((2, 15, 0.4, 0.0), 0.4, "ease off later on"), ((2, 15,
                          ((2, 8, 0.5, 0.0), 0.5, "heavier later on"), ((2, 8, 0.5, 0.01), 1.0, "heavier in the next ten minutes")):
     f, a = csp(*args)
     check(abs(f.rain_in_10 - ten) < 0.01 and a and words in a, f"{args}: {f.rain_in_10:.2f}, {a!r}")
+# the last stretch of a change for the worse: it isn't easing off
+for target, now_, blend in ((8, 0.9, 0.95), (2, 0.35, 0.9)):
+    rd = sc.ACReader()
+    for n in range(30):
+        raw = bytearray(64)
+        struct.pack_into("<4i4f", raw, 0, 1, 2 * n + 2, 1, target, blend + 0.001 * n, now_, 0.5, 0.2)
+        rd.cspw = bytes(raw)
+        f = F(rain=0.0)
+        clock[0] += 1.0
+        rd._csp_weather(f)
+    a = talk(f)[0].local("will the rain stop")
+    check(a and "ease off" not in a, f"nearly at its worst: {f.rain:.2f} now, {f.rain_later:.2f} later: {a!r}")
 
 # --- 9. goals between sessions, tyres after a stop, prepared lines ----------------------------------------------------------
 def goal_session(store, laps, slow=1.0585):
@@ -466,5 +479,61 @@ r.c.log = logs.append
 with contextlib.redirect_stdout(io.StringIO()):
     sc.coach_loop(r.c, [Broken()], stop)
 check(sum("Read error" in m for m in logs) == 1 and sum("Connected to" in m for m in logs) == 1, f"a lasting read error is logged once: {logs[:6]}")
+
+# --- 11. a wet race after a dry best: nothing is measured against the dry lap ------------------------------------------------
+TIPS = r"tenths? lost|seconds? lost|deeper|brake (?:a little )?later|Carry|sooner|go through here|off your best|isolate"
+for new in (False, True):
+    store = tempfile.mkdtemp()
+    dry = Run(store=store)
+    dry.cfg["new_driver"] = new
+    dry.until(5)
+    dry.c.end_session()
+    r = Run(session="race", store=store, race_laps=30, rain=0.0)
+    r.cfg["new_driver"], r.cfg["brake_callouts"] = new, "all"
+    r.until(4, 0.5)
+    r.kw["rain"], r.scale = 0.4, 0.9
+    r.until(5, 0.5)
+    best, issues = r.c.best_time, json.dumps(r.c.issue_counts)
+    n, beeps = len(r.said), len(r.tones)
+    r.until(8, 0.5)
+    wet = r.said[n:]
+    check(not [m for m in wet if re.search(TIPS, m)] and r.c.best_time == best and json.dumps(r.c.issue_counts) == issues and not r.c.focus,
+          f"new driver {new}: a wet lap isn't told to brake later: {[m for m in wet if re.search(TIPS, m)][:3]}")
+    check(len(r.tones) == beeps and sum("beeps off" in m for m in r.said) == 1, "the braking beeps, timed for the dry, stop, and it says so once")
+    if not new:
+        check(sum("in the wet" in m for m in wet) >= 3, f"the lap time says it was wet: {wet[:3]}")
+    r.until(9)
+    check(all(g["laps"] <= 4 for g in sc.session_goals(r.c)), "wet laps aren't in the goals")
+    rows = [x[1] for x in sc.corner_rows(r.c) if x[1] is not None]
+    check(rows and sum(rows) < 1.4, f"or in the report's time lost by corner: {rows}")
+    r.kw["rain"], r.scale = 0.0, 1.0
+    r.until(10, 0.5)
+    b2 = len(r.tones)
+    r.until(12)
+    check(len(r.tones) > b2, "dry again: the beeps are back")
+# the first laps ever here are wet: they're compared with each other, and a dry lap then takes over
+store = tempfile.mkdtemp()
+r = Run(store=store, rain=0.5)
+r.scale = 0.88
+r.until(4, 0.5)
+check(r.c.ref_wet and any(re.search("off your best|quicker", m) for m in r.said), f"wet laps against a wet lap: {r.said[-3:]}")
+_time.sleep(0.3)
+r2 = Run(store=store, rain=0.5)
+r2.until(0, 0.1)
+check(r2.c.ref_wet, "a saved wet lap is still known to be wet")
+r.kw["rain"], r.scale = 0.0, 1.0
+r.until(7)
+check(not r.c.ref_wet and r.c.best_time < 70 and all(not h["wet"] or r.c.wet_apart(h["wet"]) for h in r.c.history), "the first dry lap is the new best")
+
+# --- 12. bias written about the rear, and steps for other parts that mention the bias -----------------------------------------
+for setting, change, want in (("Rear brake bias", "+1%", ("brake_bias_pct", "delta", -1.0)), ("Rear brake bias", "-0.5%", ("brake_bias_pct", "delta", 0.5)),
+                              ("Rear brake bias", "45%", ("brake_bias_pct", "set", 55.0)), ("Rear brake bias", "44 -> 45", ("brake_bias_pct", "set", 55.0)),
+                              ("Rear brake bias", "+1% to the front", ("brake_bias_pct", "delta", 1.0)), ("Brake bias", "46% rear bias", ("brake_bias_pct", "set", 54.0)),
+                              ("Brake bias", "46 percent rear", ("brake_bias_pct", "set", 54.0)), ("Brake bias", "56:44 -> 54:46", ("brake_bias_pct", "set", 54.0)),
+                              ("Brake bias", "56% front / 44% rear -> 55% front / 45% rear", ("brake_bias_pct", "set", 55.0)),
+                              ("Rear wing", "10 (more rear aero bias)", ("rear_wing", "set", 10)), ("Rear wing", "Set to 11 (rear bias)", ("rear_wing", "set", 11)),
+                              ("Rear dampers", "-1 click to stop the rear bias to oversteer", ("dampers_rear", "delta", -1))):
+    x = sc.SetupApplier.parse_items("Brakes" if "bias" in setting.lower() else "Aero", setting, change)[0]
+    check((x["key"], x["op"], x["val"]) == want, f"{setting} | {change} -> {want} (got {x['key'], x['op'], x['val']})")
 
 done()

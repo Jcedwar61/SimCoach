@@ -38,6 +38,9 @@ Every release, newest first. The README has the latest one.
 - **Laps cut short,** by a tow or a gap in the data, no longer count as a quick lap.
 - **Car balance:** laps from before a setup change no longer count after it.
 - **Library downloads** that arrive damaged are fetched again at the next check.
+- **Rain:** laps on a wet track are no longer measured against your best dry lap, so SimCoach doesn't tell you to brake
+  later or carry more speed in the rain. The braking beeps, which are timed for the dry, stop until it dries. Wet laps
+  are left out of your goals and of the report's time lost by corner.
 - **LMP2 and LMP3 cars** listed by team name aren't treated as Hypercars, and steady rain in Assetto Corsa is no longer
   forecast to ease off.
 - **Cars SimCoach can't place in a class** no longer get a GT3 lap time as their target.

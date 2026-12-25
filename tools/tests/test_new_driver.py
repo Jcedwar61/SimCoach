@@ -571,7 +571,7 @@ def ramp(t, pts):
     return pts[-1][1]
 
 
-def spun(kind, react, wheels):
+def spun(kind, react, wheels, panic=None):
     s = Sim(new=False, lesson=5)
     s.drive(1.2)
     while s.pct < 0.43 or s.want(s.pct)[0] > 91:
@@ -589,6 +589,8 @@ def spun(kind, react, wheels):
         else:
             thr = ramp(x, [(0, 0.6), (t0 - 0.1, 0.6), (t0 - 0.05, 0), (9, 0)])
             brk = ramp(x, [(0, 0), (t0, 0), (t0 + 0.05, 0.8), (9, 0.8)])
+        if panic is not None and x > go + panic:      # a stamp on the brake once the car is already sliding
+            thr, brk = 0, 0.9
         w = [v, v, v * 1.4 + 6, v * 1.4 + 6] if kind == "power" and go < x < back + 0.3 else [v * (0.6 if x > go + 0.1 else 1)] * 4
         if x > go + 0.1:
             v = max(0, v - 40 / 60)
@@ -604,12 +606,15 @@ def spun(kind, react, wheels):
 for kind in ("power", "lift", "brake"):
     got = [spun(kind, x / 10, True) for x in range(1, 7)]
     check(got == [kind] * 6, f"a spin from {kind}, caught after 0.1 to 0.6 s: {got}")
+for kind in ("power", "lift"):
+    got = [spun(kind, hands, True, foot) for hands in (0.35, 0.45, 0.6) for foot in (0.2, 0.3, 0.4)]
+    check(got == [kind] * 9, f"a spin from {kind}, then a foot on the brake: {got}")
 got = [spun("power", x / 10, False) for x in range(1, 7)]
 check(not set(got) & {"lift", "brake"}, f"no wheel speeds: too much throttle is never called a lift: {got}")
 
 
 # lesson 4 with downshift blips in the throttle: they're not the exit
-def exits(on_s, blip):
+def exits(on_s, blip, trail=0.0):
     A, k = [[0.0] * BINS for _ in range(5)], 0
     spd, thr, brk, t, steer = A
     now = 0.0
@@ -626,6 +631,7 @@ def exits(on_s, blip):
                 thr[k], steer[k] = 0.0, 0.3
             else:
                 thr[k] = min(1.0, 0.02 + (d - 40) / 25.0 / on_s)
+                brk[k] = 0.3 * max(0.0, 1 - (d - 40) / 25.0 / trail) if trail else 0.0
                 steer[k] = max(0.0, 0.3 - (d - 40) / 600)
         now += L / BINS / (spd[k] / 3.6)
         t[k] = now
@@ -635,4 +641,7 @@ def exits(on_s, blip):
 for blip in (0.0, 0.5, 0.95):
     a, b = exits(1.2, blip), exits(0.1, blip)
     check(a[0] == a[1] >= 4 and b[0] == 0 and b[1] >= 4, f"lesson 4 with downshift blips of {blip:.0%}: smooth {a}, stamped {b}")
+for trail in (0.3, 0.6, 1.0):
+    a, b = exits(0.6, 0.0, trail), exits(0.1, 0.0, trail)
+    check(a[0] == a[1] >= 4 and b[0] == 0, f"lesson 4, the left foot still coming off the brake for {trail} s: smooth {a}, stamped {b}")
 done()
