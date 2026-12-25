@@ -58,6 +58,8 @@ Needs `numpy`, `openai` and `pyflakes` (and `tkinter` for `--gui`).
    Add a "What's new" section to README.md (rename "What's new in the next release" to "What's new in 6.4"),
    and copy it to the top of CHANGELOG.md. README.md keeps only the newest version's section: with all of them it grew
    very long to read on a phone. Do the same in README.txt's "What's new" (it goes into the installer).
+   Retake the pictures and videos in docs/ if the app looks different. Keep `docs/screenshots/6.10/`: the 6.10 release
+   pages show those two files, which now hold current pictures.
 3. `tools/installer/build_installer.sh` rebuilds the `SimCoach-Setup.exe` wizard with NSIS (`apt install nsis
    p7zip-full`; works from Linux), taking the version from sim_coach.py, and checks every file inside matches
    the repo. `tools/installer/wine_check.sh` runs it under Wine and screenshots every page (`apt install wine
