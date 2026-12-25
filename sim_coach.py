@@ -11472,7 +11472,7 @@ class Coach:
     def _session_entry(self, best_t, times, ref_t, clean):
         """One row of the progress history: best lap, laps, and how the session went against the target."""
         cons = consistency_of(clean)
-        pace = self.pace_pct(best_t) if clean else None
+        pace = self.pace_pct(best_t) if clean and not self.wet_time(best_t) else None
         t = self.target()
         return {"date": self.session_start, "best": best_t, "clean": bool(clean), "laps": len(times), "theoretical": self.theoretical_best(),
                 "consistency": cons["sd"] if cons else stdev(ref_t), "consistency_pct": round(cons["pct"], 3) if cons else None,
@@ -11769,6 +11769,10 @@ class Coach:
         track, so comparing the two says nothing about the driving."""
         wet = self.lap.ctx_wet if wet is None else wet
         return wet >= WET_FROM and (self.ref_wet < WET_FROM or wet > self.ref_wet + WET_MORE)
+
+    def wet_time(self, t):
+        """This lap time from the session was driven in the wet, so it can't be held against a dry target."""
+        return any(h["time"] == t and self.wet_apart(h.get("wet") or 0.0) for h in self.history) if t else False
 
     def lap_apart(self, h, ci=None):
         """The same for a lap in the history; with a corner, also whether it was driven under a yellow flag or behind a safety
@@ -17352,10 +17356,12 @@ def write_report(coach, sessions, existing_path=None):
     cons_note = f" · {cons['label']}" if cons else " (σ)"
     tg = coach.target()
     sess_best = min(clean_times) if clean_times else None
-    pace = coach.pace_pct(sess_best) if sess_best else None
+    # a wet best says nothing next to a dry target
+    wet = coach.wet_time(sess_best)
+    pace = coach.pace_pct(sess_best) if sess_best and not wet else None
     pace_kpi = (f'<div class="k"><span>Pace vs target ({fmt_time(tg[0]).replace(" ", ":")}, {html.escape(coach.target_words())})'
                 f'</span><b>{pace:.1f}%</b></div>' if pace is not None else "")
-    advice = pace_advice(pace, cons)
+    advice = "" if wet else pace_advice(pace, cons)
     verdict = f"<p><strong>Where you are:</strong> {html.escape(advice)}</p>" if advice else ""
 
     def _sgn(x):
@@ -19366,7 +19372,10 @@ class SetupApplier:
             if m and re.search(r"\bper\s+lap\b|a lap|^\s*pit\s*stops?\b|^\s*stops?\b", f"{setting}".lower()):
                 m = None                            # a sum in another row only explains it
             return m.group(1) if m else text                                                # "20 x 2.9 L = 58 L + 4 L = 62 L"
-        if re.search(r"(?i)^\s*brakes?\s*$", f"{setting}") and re.search(r"(?i)\d\s*(?:%|percent)\s*(?:power|pressure)\b", text):
+        if re.search(r"(?i)^\s*brakes?\s*$", f"{setting}") and re.search(r"(?i)\b(?:power|pressure)\b", text):
+            # the parts about how hard they press say nothing about the share: "100% -> 95% pressure", "set pressure to 95%"
+            text = ", ".join(x for x in re.split(r"(?i)\s*(?:[,;/&]|\.\s|\band\b|\b(?:at|with)\b(?=[^,;/&]*\bp(?:ower|ressure)\b))\s*", text) if x and (not re.search(
+                r"(?i)\b(?:power|pressure)\b", x) or re.search(r"(?i)\bbias\b|\bbalance\b|\b(?:for|rear)wards?\b|(?:%|percent|to the)\s*(?:front|rear)\b", x)))
             text = re.sub(r"(?i)(?:\band\s+|[,;/&]\s*)?(?<![\d.])\d+(?:\.\d+)?\s*(?:%|percent)\s*(?:brak(?:e|ing)\s+)?(?:power|pressure)\b", "", text).strip(" ,;/&")
             if not re.search(r"\d", text):          # how hard they press, not the share
                 return None
@@ -21881,8 +21890,7 @@ class Conversation:
         if self._RE_GOAL.search(t):
             prog = goal_progress(c)
             if not prog:
-                return ("No goal carried over: last session here didn't leave a corner costing much time. "
-                        "I'll set one when this session ends.")
+                return "No goal carried over from last time. I'll set one when this session ends."
             lines = []
             for p in prog:
                 if p["done"]:

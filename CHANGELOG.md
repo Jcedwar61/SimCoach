@@ -16,6 +16,12 @@ Every release, newest first. The README has the latest one.
   rain?"* and *"do I have a penalty?"* are answered from the sim. If your sim doesn't give SimCoach the answer, it says so.
 - *"How much fuel for 10 laps?"* and *"what was my lap time two laps ago?"* work too.
 
+**New: three laps in the Mazda MX-5**
+
+- The library now has a driven lap in Assetto Corsa's Mazda MX-5 Miata at Barcelona, the Red Bull Ring and Monza. Until
+  now the MX-5 got a calculated starter lap there, more than 25 seconds quicker than these. The laps are from the
+  same published dataset as the expert laps, but not from its quickest drivers, so expect to beat them.
+
 **Bugs fixed after going through the whole app several times:**
 
 - **Joining part way round a lap:** starting SimCoach just after a lap had begun could save a Turn 1 time that no lap can
@@ -40,7 +46,8 @@ Every release, newest first. The README has the latest one.
 - **Library downloads** that arrive damaged are fetched again at the next check.
 - **Rain:** laps on a wet track are no longer measured against your best dry lap, so SimCoach doesn't tell you to brake
   later or carry more speed in the rain. The braking beeps, which are timed for the dry, stop until it dries. Wet laps
-  are left out of your goals and of the report's time lost by corner, and aren't shared to the library.
+  are left out of your goals and of the report's time lost by corner, and aren't shared to the library. The report no
+  longer holds a wet lap against the dry target.
 - **Safety cars and yellow flags:** corners driven under one are no longer used to tell you what to work on next, or for your
   goals. The tips to go faster and the braking beeps wait until it's green again.
 - **LMP2 and LMP3 cars** listed by team name aren't treated as Hypercars, and steady rain in Assetto Corsa is no longer
@@ -53,6 +60,8 @@ Every release, newest first. The README has the latest one.
 **Known limits:** tested with simulated data and simulated races, not in the games themselves.
 
 Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
+**[Support SimCoach on Patreon](https://www.patreon.com/cw/SimCoachAI)** · **[My mods on OverTake.gg](https://www.overtake.gg/downloads/authors/jcedwar61.4479010/)**
 
 ## What's new in 6.39
 

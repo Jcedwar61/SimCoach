@@ -735,4 +735,31 @@ for setting, change, want in (("Rear brake bias", "down to 44%", ("set", 56.0)),
     check((x["key"], x["op"], x["val"]) == ("brake_bias_pct",) + want, f"{setting} | {change} -> {want} (got {x['key'], x['op'], x['val']})")
 check(all(x["key"] != "brake_bias_pct" for x in sc.SetupApplier.parse_items("Brakes", "Rear brake bias", "increase slightly")), "...no amount: a note")
 
+# --- 16. a wet race in the report, the goal answer with no last session, brake pressure rows -------------------------------------
+r = Run(rain=0.0)
+r.c.target = lambda: (65.5, True, "gt3")
+r.until(4, 0.5)
+dry_t = min(h["time"] for h in r.c.history)
+check(sc.write_report(r.c, []) and "Pace vs target (" in open(sc.write_report(r.c, []), encoding="utf-8").read(), "a dry session is held against the target")
+check(r.c._session_entry(dry_t, [dry_t], [dry_t], [dry_t])["pace_pct"], "...and in the progress table")
+r.c.history.clear()
+r.kw["rain"], r.scale = 0.6, 0.88
+r.until(9, 0.5)
+del r.c.history[0]                               # (the lap it started to rain on)
+wet_t = min(h["time"] for h in r.c.history)
+doc = open(sc.write_report(r.c, []), encoding="utf-8").read()
+check(all(h["wet"] for h in r.c.history) and "Pace vs target (" not in doc and "Where you are" not in doc, "a wet race isn't held against the dry target")
+check(r.c._session_entry(wet_t, [wet_t], [wet_t], [wet_t])["pace_pct"] is None, "...nor in the progress table")
+r = Run()
+r.until(3, 0.5)
+said_ = sc.Conversation(r.c.cfg, r.c, r.c.voice, types.SimpleNamespace(post=lambda **k: None)).local("what's my goal")
+check(said_ and "No goal" in said_ and "last session here" not in said_, f"no reason is made up for having no goal: {said_}")
+for change, want in (("100% -> 95% pressure", None), ("from 100% to 95% pressure", None), ("set pressure to 95%", None), ("pressure 95%", None),
+                     ("Keep power at 100%", None),
+                     ("Pressure 95%, bias 56%", ("set", 56.0)), ("2 clicks forward. Pressure 95%", ("delta", 2.0)), ("56% at 95% pressure", ("set", 56.0)),
+                     ("Move bias 1% forward and drop pressure to 95%", ("delta", 1.0)),
+                     ("1% rearward to relieve the front pressure", ("delta", -1.0)), ("56% front / 44% rear, pressure 95%", ("set", 56.0))):
+    got = [(x["op"], x["val"]) for x in sc.SetupApplier.parse_items("Brakes", "Brakes", change) if x["key"] == "brake_bias_pct"]
+    check(got == ([want] if want else []), f"Brakes | {change} -> {want or 'a note'} (got {got})")
+
 done()

@@ -64,13 +64,18 @@ is fitted inside a 10 m corridor, and its curvature is stored at 2000 points per
 
 ## Expert reference laps
 
-Six laps in the library (`references/AC__ks_barcelona_*`, `AC__ks_red_bull_ring_*`, `AC__monza__bmw_z4_gt3.json` and
-`AC__monza__dallara_f317.json`, as first published) are derived from the **Assetto Corsa Gym dataset**
+Nine laps in the library (`references/AC__ks_barcelona_*`, `AC__ks_red_bull_ring_*`, `AC__monza__bmw_z4_gt3.json`,
+`AC__monza__dallara_f317.json` and `AC__monza__ks_mazda_miata.json`, as first published) are derived from the **Assetto Corsa Gym dataset**
 (https://huggingface.co/datasets/dasgringuen/assettoCorsaGym) by Adrian Remonda, Nicklas Hansen, Ayoub Raji, Nicola
 Musiu, Marko Bertogna, Eduardo Veas and Xiaolong Wang, "A Simulation Benchmark for Autonomous Racing with Large-Scale
 Human Data" (NeurIPS 2024, https://arxiv.org/abs/2407.16680), licensed under **Creative Commons Attribution 4.0**
 (https://creativecommons.org/licenses/by/4.0/). Changes: one lap per car and track was cut out, resampled to 2000 points and
 stored in SimCoach's own format, without the driver's name (`tools/references/make_expert_laps.py`).
+
+The dataset lists these recordings as driven by people. A later study of it (https://arxiv.org/abs/2610.10061) couldn't
+confirm that from the data for three recording sessions with an unusual naming pattern. The Dallara F317 laps and the BMW Z4
+lap at the Red Bull Ring appear to come from them. Their brake pedal readings match those of another driver in the dataset
+and not those of its recordings labelled as computer-driven.
 
 ## Real-life laps
 
