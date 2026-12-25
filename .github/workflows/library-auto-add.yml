@@ -1,4 +1,4 @@
-# Checks reference laps shared from SimCoach: twice an hour, every open pull request that only adds or changes lap
+# Checks reference laps shared from SimCoach: at least twice an hour, every open pull request that only adds or changes lap
 # files in references/ is checked (complete, clean, believable lap, faster than the library's lap). Good laps are
 # committed straight in. To make them wait for the owner's "library-approved" label instead, set the repository
 # variable LIBRARY_AUTO_APPROVE to "false". Laps are committed as SimCoach's canonical JSON, not the submitted bytes.
@@ -6,7 +6,14 @@
 # repository variable LIBRARY_ANONYMOUS to "false" to stop that.
 # Nothing from the pull request runs: the checker is the repository's own and only reads the submitted files as data.
 #
-# It runs on a timer because GitHub has blocked the pull_request_target trigger in public repositories by default
+# What starts it, none of which needs anybody's account or computer to be on:
+#   - the Tests workflow finishing (so a lap shared as a pull request is looked at within minutes), and a push to main
+#   - GitHub's timer (schedule)
+#   - itself: GitHub's timer had not started it once in the hours after it was set up, so the "again" job waits a quarter of an
+#     hour and starts the next check. There is only ever one waiting (a newer run replaces it), and it stops waiting for as
+#     long as GitHub's timer does its job. To stop that, set the repository variable LIBRARY_AGAIN to "false".
+#
+# The timer is there because GitHub has blocked the pull_request_target trigger in public repositories by default
 # since 2 December 2026, and an ordinary pull_request run from a fork may not write to the repository.
 # GitHub ties the timer to whoever last changed the cron line on main, so change it in a commit made by the owner (squash-merge).
 # To check at once: Actions > Library auto-add > Run workflow.
@@ -15,19 +22,32 @@ name: Library auto-add
 on:
   schedule:
     - cron: "7,37 * * * *"
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
   workflow_dispatch:
+    inputs:
+      wait:
+        description: Minutes until the next check
+        default: "13"
+      left:
+        description: On another branch than main (a trial, checks nothing), how many more times to start again
+        default: "0"
 
-permissions:
-  contents: write
-  pull-requests: write
-
-concurrency:
-  group: library-auto-add
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
   review:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: library-auto-add
+      cancel-in-progress: false
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -43,3 +63,34 @@ jobs:
           LIBRARY_AUTO_APPROVE: ${{ vars.LIBRARY_AUTO_APPROVE }}
           LIBRARY_ANONYMOUS: ${{ vars.LIBRARY_ANONYMOUS }}
         run: python tools/references/review_submission.py
+
+  again:
+    if: vars.LIBRARY_AGAIN != 'false' && (github.ref == 'refs/heads/main' || inputs.left > 0)
+    runs-on: ubuntu-slim              # a small shared runner: all it does is wait (15 minutes is its limit)
+    timeout-minutes: 15
+    permissions:
+      actions: write                  # to start this workflow, nothing else
+    concurrency:
+      group: library-again-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WORKFLOW: repos/${{ github.repository }}/actions/workflows/library-auto-add.yml
+      REF: ${{ github.ref_name }}
+      WAIT: ${{ inputs.wait || '13' }}
+      LEFT: ${{ inputs.left || '0' }}
+    steps:
+      - name: Wait, then start the next check
+        run: |
+          case "$WAIT$LEFT" in *[!0-9]*) echo "wait and left are whole numbers"; exit 1;; esac
+          day=$(date -u -d "24 hours ago" +%Y-%m-%dT%H:%M:%SZ)
+          timer=$(gh api "$WORKFLOW/runs?event=schedule&per_page=1&created=%3E$day" --jq .total_count || echo 0)
+          echo "GitHub's timer started $timer checks in the last 24 hours."
+          if [ "$timer" -ge 36 ]; then echo "It does its job: not needed."; exit 0; fi
+          sleep $(( (WAIT > 13 ? 13 : WAIT) * 60 ))
+          for try in 1 2 3; do
+            gh api -X POST "$WORKFLOW/dispatches" -f ref="$REF" -f "inputs[wait]=$WAIT" \
+              -f "inputs[left]=$(( LEFT > 0 ? LEFT - 1 : 0 ))" && exit 0
+            sleep 10
+          done
+          exit 1
