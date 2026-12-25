@@ -19,11 +19,13 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.39)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.40)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
 Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
+**[Support SimCoach on Patreon](https://www.patreon.com/cw/SimCoachAI)** · **[My mods on OverTake.gg](https://www.overtake.gg/downloads/authors/jcedwar61.4479010/)**
 
 ![The five quick-setup steps: your name, how much sim racing you've done, where you hear the coach, the wheel and pedal check, and the talk button](docs/media/quick-setup.png)
 
@@ -139,7 +141,7 @@ These work for everyone, in any mode:
 
 ![Coach Report: the speed trace of the best and last lap, and what each turn cost](docs/media/report.png)
 
-Ask it things over the radio: *"what's my goal?"*, *"what's the target time?"*, *"how consistent am I?"*,
+Ask it things over the radio: *"what position am I in?"*, *"what's the target time?"*, *"how consistent am I?"*,
 *"work on turn 3 for five laps"*, *"be quiet"*. The full list is in [README.txt](README.txt).
 
 ## Simple by default
@@ -155,40 +157,158 @@ CARS 2*), RaceRoom, iRacing, F1 25 (*UDP 20777, format 2025*), EA WRC and DiRT R
 with SimHub. iRacing has no tyre calls, and the rally games have no spotter (see
 [README.txt](README.txt)).
 
-## Everything else it does
+## Everything it does
 
-- **Race crew:** an engineer, strategist and spotter call fuel, energy, temperatures, wear, track limits,
-  penalties, weather, flags, gaps and cars alongside. Urgent calls cut in ahead of everything else.
-- **Multi-class races:** a quicker class catching you is called as traffic to let through, not a fight for
-  position, and a slower class ahead as traffic to clear.
-- **What a pit stop costs:** SimCoach times your race pit stops, pit lane included, remembers the number for
-  each track, and tells you when the gap behind makes the next stop free. Ask "how long is a pit stop?".
-- **Race starts and drills:** a grid reminder and a start review after turn one; focused corner drills on
-  request.
-- **Setup help:** a setup briefing and a click-to-apply setup sheet at the start of each session: click a change to apply it in the sim, and
-  *Apply all* lists every change and asks you to confirm first.
-- **Shared reference library:** laps other drivers share are downloaded for your exact sim, track and car;
-  share your own best laps in one click, no account needed.
-- **Real drivers' laps:** what real racing drivers have done at the same circuit, past and present: lap times by
-  class from WEC, IMSA and Le Mans Series timing, Formula 1 pole laps since 1994, and real Formula 1 corner speeds.
-- **Overlay and phone screen:** a click-through overlay with your delta and live pedals: brake and throttle gauges
-  with target bands, and a scrolling trace of both over your best lap (dashed). The trace marks where ABS and
-  traction control cut in, and under it runs your steering. The proximity radar and the live tyre
-  temperatures and pressures are see-through overlays of their own. You place each one separately, in one of three sizes. SimCoach's
-  built-in overlay solves your live pedal telemetry needs, so you do not need a separate input trace app just to see
-  your braking and throttle curves. There's also a live page for a phone or tablet on the same Wi-Fi.
+### Coaching
+
+- **From lap one:** starter laps, calculated from the shape of the track, at 196 circuits and layouts, for eight classes of car.
+  Your first clean lap replaces them. Anywhere else, that lap maps the corners.
+- **Why you're losing time:** early or late braking, too much or too little brake, coasting, a late throttle, lock-ups,
+  wheelspin and more, named at the corner exit.
+- **Fair about it:** laps in traffic, under a yellow flag, on a wet track or straight after a pit stop aren't held against you.
+- **Theoretical best:** your best run through every corner, put together into one lap.
+- **Practice drills:** *"work on turn 3 for five laps"* scores that corner every lap and sums up what changed.
+- **Race starts:** a reminder on the grid, then a review after turn one: launch, 0-100 km/h and places won or lost.
+- **Why you spun:** the likely cause after a spin or crash, and what to do next time.
+- **Six coach styles:** Apex, Rotation, Composed, Feel, Exit and Data. Switch by voice, and choose Quiet, Normal or Chatty.
+- **Rally stages:** from your second run, split calls against your best run, the section that cost you most, and warnings from
+  your own earlier runs. The games send no pace notes, so SimCoach can't read those out.
+
+### Compare yourself
+
+- **With a friend:** add their exported lap and the Coach Report shows both speed traces and where the gap is, corner by
+  corner. Or say *"compare me with"* and their name.
+- **With other drivers:** the shared library has real laps for some cars and tracks, and downloads one when it matches your
+  exact sim, track and car. Share your own best laps in one click, or automatically. No account is needed.
+- **With real racing drivers:** real lap times at your circuit by class (WEC, IMSA and the Le Mans Series), Formula 1 pole
+  laps since 1994, real Formula 1 corner speeds, and how steady professionals are over a stint. *"Compare my pedals with a
+  real driver"* times your footwork against two expert drivers in a real race car.
+
+### Race crew
+
+- **Engineer, Strategist and Spotter,** each with their own voice, and each can be switched off. They call fuel, energy,
+  temperatures, wear, damage, track limits, flags, gaps, pit windows and cars alongside, as far as your sim shares them.
+  Urgent calls cut in ahead of everything else.
+- **A plan that follows the race:** what to do under a safety car, when fuel use changes, or when rain or damage means a stop.
+  Ask *"what's the plan?"*.
+- **What a pit stop costs:** SimCoach times your race pit stops, pit lane included, remembers the number for each track, and
+  tells you when the gap behind makes the next stop free. Ask *"how long is a pit stop?"*.
+- **Weather:** rain, a drying track and when to change tyres. ACC, F1 25 and Assetto Corsa also give warning of rain to come.
+- **Tyre and brake heat by corner:** which corners overheat them, and what you're doing there.
+- **Multi-class races:** a quicker class catching you is called as traffic to let through, not a fight for position, and a
+  slower class ahead as traffic to clear.
+- **Penalties in F1 25:** time penalties with the running total, drive-throughs, stop-gos and corner-cutting warnings.
+- **Banter on quiet straights:** off, normal or lots, and clean unless you choose otherwise.
+
+### Car setup
+
+- **Setup briefing and sheet:** advice at the start of a session on fuel, stops, tyres, brakes, wing, anti-roll bars and more.
+- **Tick a box to apply it:** in Assetto Corsa (with Custom Shaders Patch) it changes the car, and unticking puts your value
+  back. In iRacing, fuel and tyre pressures are ordered for your next pit stop. *Apply all* lists every change and asks first.
+- **Advice from your own laps:** after four clean laps SimCoach reads understeer, oversteer, wheelspin and lock-ups from your
+  driving and suggests a change, or a driving tip when it's only one corner. Ask *"how's the balance?"*.
+
+### Talk to it
+
+- **Push-to-talk:** a wheel button, the F8 key or SimHub. Speech recognition runs on your PC, and starts just before you press,
+  so the first word isn't lost.
+- **No AI key needed for the basics:** position, laps left, fuel, tyres, damage, gaps, rain, penalties, lap times, your goal,
+  your consistency and what a racing term means.
+- **Optional AI:** with your own OpenAI, Google Gemini, DeepSeek or Anthropic (Claude) key you can ask anything, use commands in
+  your own words, and get a written analysis and practice plan in each report. Choose a provider for each job, with
+  automatic fallback to your other keys.
+- **Voices:** Microsoft and Google voices online, or Kokoro, which runs on your PC. If the internet drops, the Windows voice takes
+  over.
+
+### Screens and reports
+
+- **Three race overlays:** pedals and telemetry, radar, and tyres, each where you want it, with clicks passing through to the
+  game; see [On the race screen](#on-the-race-screen). SimCoach's built-in overlay solves your live pedal telemetry needs, so
+  you do not need a separate input trace app just to see your braking and throttle curves.
+- **Phone or tablet screen:** scan a QR code for a big live delta, lap times, position, gaps, fuel and the last call.
 - **SimHub dashboard:** the coaching on any SimHub screen, installed with one click; see
   [SimHub dashboard](#simhub-dashboard).
-- **Talk to it:** push-to-talk with offline speech recognition; optional AI answers, banter, setup briefings
-  and commands in your own words through OpenAI, Google Gemini, DeepSeek or Anthropic (Claude), with automatic fallback.
-- **Works with [SimCast](https://github.com/Jcedwar61/SimCast):** its commentary booth lowers while the coach and
-  crew talk.
+- **Coach Reports:** after each session, with your progress over time, last session's goals and drills, and an
+  after-race debrief.
+- **Best laps:** your best lap for every sim, track and car in one list, ready to share.
+- **Data capture:** record up to five minutes of telemetry from the app, a wheel button or by voice.
+
+### Your PC and your data
+
+- **Coaching runs on your PC.** What goes out: the words to be spoken, if you pick an online voice; your questions and session
+  data, if you add an AI key; and the laps you choose to share.
+- **Your API keys** are saved encrypted for your Windows account.
+- **Safe files:** your laps, history and settings are written so that a crash or power cut doesn't lose them.
+- **Updates from inside the app:** checked against the checksum GitHub publishes before they're installed.
+- **Works with [SimCast](https://github.com/Jcedwar61/SimCast):** its TV commentary drops while the coach and crew talk. The
+  SimCoach installer can install it too.
 
 The full guide is in [README.txt](README.txt), every release's changes in [CHANGELOG.md](CHANGELOG.md), the
 library's rules in [references/](references/), developer tools and the release checklist in [tools/](tools/),
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in 6.40
+
+**Faster:**
+
+- **Starting:** the window is ready in about a third of the time it took (measured here: 4.2 seconds before, 1.3 now), and
+  it no longer stutters while it loads.
+- **Best laps list:** it reloads almost at once, and the starter lap table no longer holds up the window.
+
+**New: race questions answered straight away, with no AI key**
+
+- *"What position am I in?"*, *"how many laps left?"*, *"what lap am I on?"*, *"how much time is left?"*, *"is it going to
+  rain?"* and *"do I have a penalty?"* are answered from the sim. If your sim doesn't give SimCoach the answer, it says so.
+- *"How much fuel for 10 laps?"* and *"what was my lap time two laps ago?"* work too.
+
+**New: three laps in the Mazda MX-5**
+
+- The library now has a driven lap in Assetto Corsa's Mazda MX-5 Miata at Barcelona, the Red Bull Ring and Monza. Until
+  now the MX-5 got a calculated starter lap there, more than 25 seconds quicker than these. The laps are from the
+  same published dataset as the expert laps, but not from its quickest drivers, so expect to beat them.
+
+**Bugs fixed after going through the whole app several times:**
+
+- **Joining part way round a lap:** starting SimCoach just after a lap had begun could save a Turn 1 time that no lap can
+  beat. That no longer happens, and a lap saved that way is put right when it's next loaded.
+- **Formation laps** in sims that don't count them are no longer timed or criticised. A flashback over the line isn't taken
+  for a restart, and leaving a race for practice starts a new session.
+- **Fuel and pit calls:** no stop is called when the fuel reaches the flag, even with little to spare. On long tracks such as
+  the Nürburgring 24h layout, the first fuel guess allows for the length of the lap, and you're told it's a guess.
+- **Setup sheet:** rows with an old and a new value ("56 % → 55 %", "from 8 to 6 clicks"), sums ("20 x 2.9 L = 58 L") and
+  decimal commas are read correctly. A number in the reason for a change is no longer taken as the change.
+- **Orders understood the wrong way round:** "I don't want braking tones" now switches them off, and "don't turn off the
+  braking tones" leaves them on.
+- **Lap questions:** asking about the leader's lap, or your best time in one corner, no longer gets your own last or best lap.
+- **Flags and rain:** no "green flag" while a yellow is still out. After light rain, "time for slicks" is said for certain only
+  if you were told to fit wets.
+- **Goals from your last session** survive a quick visit too short to judge them, and one isn't ticked off just because you
+  imported a lap with different braking points.
+- **Tyre heat:** after a pit stop, the old set's laps no longer count against the new one.
+- **Why you spun:** someone who catches the slide quickly after too much throttle is no longer told they lifted off.
+- **Laps cut short,** by a tow or a gap in the data, no longer count as a quick lap.
+- **Car balance:** laps from before a setup change no longer count after it.
+- **Library downloads** that arrive damaged are fetched again at the next check.
+- **Rain:** laps on a wet track are no longer measured against your best dry lap, so SimCoach doesn't tell you to brake
+  later or carry more speed in the rain. The braking beeps, which are timed for the dry, stop until it dries. Wet laps
+  are left out of your goals and of the report's time lost by corner, and aren't shared to the library. The report no
+  longer holds a wet lap against the dry target.
+- **Safety cars and yellow flags:** corners driven under one are no longer used to tell you what to work on next, or for your
+  goals. The tips to go faster and the braking beeps wait until it's green again.
+- **LMP2 and LMP3 cars** listed by team name aren't treated as Hypercars, and steady rain in Assetto Corsa is no longer
+  forecast to ease off.
+- **Cars SimCoach can't place in a class** no longer get a GT3 lap time as their target.
+- **Updates:** "Install update" works after "Not now" was pressed during the download.
+- **AI replies:** symbols, links and emoji are taken out before they're read aloud, and a badly copied API key is named as the
+  problem instead of the internet connection.
+
+**Known limits:** tested with simulated data and simulated races, not in the games themselves.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
+**[Support SimCoach on Patreon](https://www.patreon.com/cw/SimCoachAI)** · **[My mods on OverTake.gg](https://www.overtake.gg/downloads/authors/jcedwar61.4479010/)**
 
 ### What's new in 6.39
 

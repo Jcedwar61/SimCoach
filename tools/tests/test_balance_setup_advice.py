@@ -408,4 +408,17 @@ cfg, voice, coach, said, posts = fresh()
 clock = [100.0]
 drive(coach, Car([us3] * 3), clock)
 check(not any("understeer" in m for m in said), "two flying laps: silent")
+# asked on track, then the change is made in the pits: the laps from before it don't count
+cfg, voice, coach, said, posts = fresh()
+clock = [100.0]
+drive(coach, Car([us3] * 7), clock, park=False)
+check("understeer" in sc.Conversation(cfg, coach, voice, sc.NullOverlay()).local("how's the balance"), "asked on track")
+for f in Car([us3]).parked():
+    clock[0] += 1 / 60.0
+    f.laps_done = 7
+    coach.update(f, clock[0])
+n, fixed = len(said), Car([None] * 11)
+fixed.lap = 7
+drive(coach, fixed, clock)
+check(not any("understeer" in m for m in said[n:]) and len(coach._bal_laps) <= 4, f"after the stop only the new laps count: {len(coach._bal_laps)}")
 done()

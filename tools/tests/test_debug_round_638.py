@@ -233,6 +233,7 @@ for setting, change, want in (
         ("Pressures", "Raise fronts by 0.2 psi, rears down 0.1 psi", [("front", "delta", 0.2), ("rear", "delta", -0.1)]),
         ("Pressures", "Front +0.2, rear -0.1 psi", [("front", "delta", 0.2), ("rear", "delta", -0.1)]),
         ("Pressures", "Fronts 26.4 -> 26.7 psi", [("front", "set", 26.7)]),
+        ("Pressures", "Fronts 27.4>27.1 psi", [("front", "set", 27.1)]),
         ("Pressures", "FL +0.3 psi (26.7), FR +0.1 psi (26.5)", [(fl, "delta", 0.3), (fr, "delta", 0.1)]),
         ("Pressures", "FL 26.4 psi (cold), FR 26.2 psi (cold)", [(fl, "set", 26.4), (fr, "set", 26.2)]),
         ("Left front", "182 kPa (26.4 psi)", [(fl, "set", 26.4)]),
@@ -580,4 +581,7 @@ check("rain" in r.cr.pit_advice(r.f), f"in the window with rain coming: hold: {r
 r = Race(fuel=48, dur=3600, rain=lambda r: 0.0, rain_in_10=lambda r: 0.7 if 500 < r.now < 800 else 0.0)
 r.to(11, 0.3)
 check("rain" not in (r.cr.pit_advice(r.f) or ""), "...and not once the rain has gone from the forecast")
+for change in ("Both rears 27.4>27.1 psi and recheck the back tyres after a 5-lap run",
+               "Let 0.3 psi out of the whole set and recheck rear tyres after a 5-lap run"):
+    check(acts("Tyres", "Pressures", change)[0][0] == "custom", f"{change}: a note, not the old value or the rears alone")
 done()

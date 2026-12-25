@@ -561,4 +561,166 @@ r._versions = lambda s_, t_: (1, 1)
 r._read = lambda s_, t_: sc.Frame("rFactor 2", "t", "c", 0, 0.5, 100.0, 0, 0, 0, 1, 1.0, 1.0, 0.0, False, False)
 check(abs(r.read().ffb + 0.62) < 1e-9, "rFactor 2's force value")
 cfg = sc._sane_config({**sc.DEFAULT_CONFIG, "lesson": "x", "races_finished": -3, "hard_warned": [1, "a"], "new_driver": "yes"}) or None
+
+
+# the cause of a spin, however quickly the driver catches it, with and without wheel speeds from the sim
+def ramp(t, pts):
+    for (a, x), (b, y) in zip(pts, pts[1:]):
+        if a <= t <= b:
+            return x + (y - x) * (t - a) / (b - a) if b > a else y
+    return pts[-1][1]
+
+
+def spun(kind, react, wheels, panic=None):
+    s = Sim(new=False, lesson=5)
+    s.drive(1.2)
+    while s.pct < 0.43 or s.want(s.pct)[0] > 91:
+        v, th, br, st = s.want(s.pct)
+        s.frame(v, th, br, st)
+        s.step(v)
+    s.new()
+    v, t0, go, back = 90.0, 2.0, 2.15, 2.15 + react
+    for k in range(9 * 60):
+        x, brk = k / 60, 0
+        if kind == "power":
+            thr = ramp(x, [(0, 0), (t0, 0), (t0 + 0.15, 1), (back + 0.2, 1), (back + 0.3, 0), (9, 0)])
+        elif kind == "lift":
+            thr = ramp(x, [(0, 0.7), (t0, 0.7), (t0 + 0.05, 0), (9, 0)])
+        else:
+            thr = ramp(x, [(0, 0.6), (t0 - 0.1, 0.6), (t0 - 0.05, 0), (9, 0)])
+            brk = ramp(x, [(0, 0), (t0, 0), (t0 + 0.05, 0.8), (9, 0.8)])
+        if panic is not None and x > go + panic:      # a stamp on the brake once the car is already sliding
+            thr, brk = 0, 0.9
+        w = [v, v, v * 1.4 + 6, v * 1.4 + 6] if kind == "power" and go < x < back + 0.3 else [v * (0.6 if x > go + 0.1 else 1)] * 4
+        if x > go + 0.1:
+            v = max(0, v - 40 / 60)
+        elif kind == "brake" and x > t0:
+            v -= 30 / 60
+        s.frame(v, thr, brk, ramp(x, [(0, 0.0), (0.4, 0.35), (back, 0.35), (back + 0.25, -0.5), (back + 0.8, -0.5), (back + 1.1, 0), (9, 0)]),
+                wheel_kmh=w if wheels else None)
+        s.step(v)
+    ls = s.coach.rookie.last_spin
+    return ls and ls["what"]
+
+
+for kind in ("power", "lift", "brake"):
+    got = [spun(kind, x / 10, True) for x in range(1, 7)]
+    check(got == [kind] * 6, f"a spin from {kind}, caught after 0.1 to 0.6 s: {got}")
+for kind in ("power", "lift"):
+    got = [spun(kind, hands, True, foot) for hands in (0.35, 0.45, 0.6) for foot in (0.2, 0.3, 0.4)]
+    check(got == [kind] * 9, f"a spin from {kind}, then a foot on the brake: {got}")
+
+
+def braked_in(lift_to_brake, straight, hands):
+    """Flat out, off the throttle, brake in a straight line, turn in still braking: the rear goes."""
+    s = Sim(new=False, lesson=5)
+    s.drive(1.2)
+    while s.pct < 0.40:
+        v, th, br, st = s.want(s.pct)
+        s.frame(v, th, br, st)
+        s.step(v)
+    s.new()
+    v, t_brk = 200.0, 1.5 + lift_to_brake
+    turn = t_brk + straight
+    go, back = turn + 0.3, turn + 0.3 + hands
+    for k in range(8 * 60):
+        x = k / 60
+        brk = 0.8 if x > t_brk else 0
+        w = [v * (0.6 if x > go + 0.1 else 1)] * 4
+        v = max(0, v - (45 if brk else 0) / 60)
+        s.frame(v, 1.0 if x < 1.5 else 0.0, brk, ramp(x, [(0, 0.0), (turn, 0.0), (turn + 0.2, 0.35), (back, 0.35), (back + 0.25, -0.5), (back + 0.8, -0.5),
+                                                          (back + 1.1, 0), (9, 0)]), wheel_kmh=w)
+        s.step(v)
+    ls = s.coach.rookie.last_spin
+    return ls and ls["what"]
+
+
+def braked_twice(dip, blip):
+    """Off the throttle with the wheel already turned, hard on the brake, the rear steps out; the pedal is eased for a moment
+    and pressed again, with or without a blip of the throttle for a downshift."""
+    s = Sim(new=False, lesson=5)
+    s.drive(1.2)
+    while s.pct < 0.40:
+        v, th, br, st = s.want(s.pct)
+        s.frame(v, th, br, st)
+        s.step(v)
+    s.new()
+    v = 190.0
+    for k in range(7 * 60):
+        x = k / 60
+        brk = 0.0 if x < 1.55 else 0.1 if dip <= x < dip + 0.1 else 0.85
+        gas = 1.0 if x < 1.5 else 0.6 if blip and 1.75 <= x < 1.85 else 0.0
+        w = [v, v, v * 0.6, v * 0.6] if x > 1.95 else [v * 0.97] * 4
+        v = max(0, v - (45 if brk > 0.5 else 0) / 60)
+        s.frame(v, gas, brk, ramp(x, [(0, 0.0), (1.1, 0.0), (1.4, 0.35), (2.15, 0.35), (2.4, -0.5), (3.0, -0.5), (3.4, 0), (9, 0)]), wheel_kmh=w)
+        s.step(v)
+    ls = s.coach.rookie.last_spin
+    return ls and ls["what"]
+
+
+got = [braked_twice(a, b) for a in (2.0, 2.1, 2.2) for b in (False, True)]
+check(got == ["brake"] * 6, f"braking hard in a bend is a braking spin, also when the pedal is eased or the throttle blipped: {got}")
+
+
+def floored_out(trail, press):
+    """Brake, turn in, too much throttle on the way out: the rears spin up, and then a foot goes to the brake."""
+    s = Sim(new=False, lesson=5)
+    s.drive(1.2)
+    while s.pct < 0.40:
+        v, th, br, st = s.want(s.pct)
+        s.frame(v, th, br, st)
+        s.step(v)
+    s.new()
+    v = 170.0
+    for k in range(7 * 60):
+        x = k / 60
+        gas, foot, late = 1.0 if x < 0.5 or 2.1 < x < 2.5 else 0.0, 2.5 + press, x > 2.6
+        brk = 0.8 if 0.6 < x < 1.4 else 0.35 if trail and 1.4 <= x < 1.9 else 0.9 if x > foot else 0.0
+        w = [v, v, v * 1.4, v * 1.4] if 2.2 < x < 2.8 else [v] * 4
+        v = max(0, v - (60 if brk > 0.5 else 15 if brk else 0) / 60)
+        s.frame(v, gas, brk, ramp(x, [(0, 0.0), (1.3, 0.0), (1.6, 0.35), (2.6, 0.35), (2.8, -0.5), (3.4, -0.5), (3.8, 0), (9, 0)]), wheel_kmh=w)
+        s.step(v)
+    ls = s.coach.rookie.last_spin
+    return ls and ls["what"]
+
+
+got = [floored_out(a, b) for a in (False, True) for b in (0.05, 0.2)]
+check(got == ["power"] * 4, f"too much throttle and then a foot on the brake is a throttle spin: {got}")
+got = [braked_in(a, b, c) for a in (0.05, 0.25) for b in (0.0, 0.4, 0.9) for c in (0.2, 0.4)]
+check(got == ["brake"] * 12, f"braking on the straight and on into the corner is a braking spin, not a lift: {got}")
+got = [spun("power", x / 10, False) for x in range(1, 7)]
+check(not set(got) & {"lift", "brake"}, f"no wheel speeds: too much throttle is never called a lift: {got}")
+
+
+# lesson 4 with downshift blips in the throttle: they're not the exit
+def exits(on_s, blip, trail=0.0):
+    A, k = [[0.0] * BINS for _ in range(5)], 0
+    spd, thr, brk, t, steer = A
+    now = 0.0
+    for k in range(BINS):
+        p = k / BINS
+        c = next((c for c, _ in CORNERS if c - 0.03 <= p < c + 0.09), None)
+        spd[k], thr[k], brk[k], steer[k] = 180.0, 1.0, 0.0, 0.0
+        if c is not None:
+            d = (p - c) * L
+            spd[k] = 90.0
+            if d < 0:
+                thr[k], brk[k] = (blip if -80 < d < -72 or -40 < d < -32 else 0.0), 0.8
+            elif d < 40:
+                thr[k], steer[k] = 0.0, 0.3
+            else:
+                thr[k] = min(1.0, 0.02 + (d - 40) / 25.0 / on_s)
+                brk[k] = 0.3 * max(0.0, 1 - (d - 40) / 25.0 / trail) if trail else 0.0
+                steer[k] = max(0.0, 0.3 - (d - 40) / 600)
+        now += L / BINS / (spd[k] / 3.6)
+        t[k] = now
+    return sc.lesson_check(3, dict(speed=spd, thr=thr, brk=brk, t=t, steer=steer, lock=[0] * BINS, spin=[0] * BINS))
+
+
+for blip in (0.0, 0.5, 0.95):
+    a, b = exits(1.2, blip), exits(0.1, blip)
+    check(a[0] == a[1] >= 4 and b[0] == 0 and b[1] >= 4, f"lesson 4 with downshift blips of {blip:.0%}: smooth {a}, stamped {b}")
+for trail in (0.3, 0.6, 1.0):
+    a, b = exits(0.6, 0.0, trail), exits(0.1, 0.0, trail)
+    check(a[0] == a[1] >= 4 and b[0] == 0, f"lesson 4, the left foot still coming off the brake for {trail} s: smooth {a}, stamped {b}")
 done()

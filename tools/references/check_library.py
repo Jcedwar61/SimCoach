@@ -44,7 +44,7 @@ for f in sorted(os.listdir(tfolder)) if os.path.isdir(tfolder) else []:
         prob = sc.track_file_problem(d)
         if prob or d["id"] + ".json" != f:
             raise ValueError(prob or "id doesn't match the file name")
-        sc._STARTER_DATA, sc._STARTER_NAMES = {d["id"]: [float(d["length"]), d["steps"]]}, {}
+        sc._STARTER = {d["id"]: [float(d["length"]), d["steps"]]}, {}, {}
         st = sc.starter_reference(d["id"], "gt3")
         if not st or len(st["corners"]) < 3:
             raise ValueError("no usable starter lap")
@@ -64,7 +64,7 @@ if os.path.exists(bpath):
     bd = json.load(open(bpath, encoding="utf-8"))
     prob = sc.bench_problem(bd)
     if not prob:
-        sc._STARTER_DATA = sc._STARTER_NAMES = None
+        sc.starter_tracks_changed()
         sc.TRACK_DIR = tfolder
         known = set(sc.starter_tracks()) | set(bd["tracks"])
         unknown = sorted({row[2] for row in bd["laps"]} - known)
@@ -78,7 +78,7 @@ for name in sc.REAL_FILES:                       # real-life laps: usable, and o
     rd = json.load(open(rpath, encoding="utf-8"))
     prob = sc.real_problem(name, rd)
     if not prob:
-        sc._STARTER_DATA = sc._STARTER_NAMES = None
+        sc.starter_tracks_changed()
         sc.TRACK_DIR = tfolder
         unknown = sorted((set(rd["laps"]) | set(rd.get("poles", {}))) - set(sc.starter_tracks()) - set(sc.benchmarks()["tracks"]))
         prob = f"laps for unknown tracks: {', '.join(unknown)}" if unknown else None

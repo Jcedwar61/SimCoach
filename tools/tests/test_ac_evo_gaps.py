@@ -180,6 +180,21 @@ f = r.run(5.0)
 check(abs(f.gap_ahead - 0.8) < 0.05 and abs(f.gap_behind - 0.8) < 0.05, "and they come back after the new start")
 f = r.run(1.0, session=0)
 check(f.gap_ahead is None and f.car_behind is None, "no gaps outside a race (the place there is by lap time)")
+# two cars swapping places slowly, the last lap time known: never a whole lap's gap
+r = Race({1: (-40.0, 50.0), 2: (0.0, 50.0), 3: (-120.0, 49.0)}, last_ms=62_832)
+r.run(40.0)
+worst = 0.0
+for k in range(1000):
+    r.t += 0.02
+    r.cars[1][0] += 1.0
+    r.cars[3][0] += 0.98
+    r.cars[2][0] = r.cars[1][0] + 40 - 2.4 * k * 0.02
+    me = r.cars[1][0]
+    r.rd.m = blocks(me, {n: (q[0], 3.0 if n == 2 else 0) for n, q in r.cars.items() if n != 1}, 1 + sum(1 for n, q in r.cars.items() if n != 1 and q[0] > me),
+                    laps=None, last_ms=62_832)
+    f = r.rd.read()
+    worst = max(worst, f.gap_ahead or 0.0, f.gap_behind or 0.0)
+check(0 < worst < 10, f"a slow pass never shows a lap's gap: {worst:.1f} s")
 # the driver's own car missing from the list, or no track length: no gaps, no error
 r = Race({1: (-40.0, 50.0), 2: (0.0, 50.0)})
 r.run(5.0)

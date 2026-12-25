@@ -57,7 +57,7 @@ DriverInfo:
 VARS = [("Speed", 4, 1, 50.0), ("Throttle", 4, 1, 0.85), ("Brake", 4, 1, 0.0), ("SteeringWheelAngle", 4, 1, -0.5),
         ("SteeringWheelAngleMax", 4, 1, 4.0), ("Gear", 2, 1, 4), ("RPM", 4, 1, 6800.0), ("LapDistPct", 4, 1, 0.4321),
         ("LapCompleted", 2, 1, 3), ("LapCurrentLapTime", 4, 1, 61.5), ("LapLastLapTime", 4, 1, 138.25),
-        ("OnPitRoad", 1, 1, False), ("PlayerTrackSurface", 2, 1, 3), ("FuelLevel", 4, 1, 54.5), ("PlayerCarPosition", 2, 1, 2),
+        ("OnPitRoad", 1, 1, False), ("PlayerTrackSurface", 2, 1, 3), ("TrackWetness", 2, 1, 1), ("FuelLevel", 4, 1, 54.5), ("PlayerCarPosition", 2, 1, 2),
         ("PlayerCarIdx", 2, 1, 3), ("SessionNum", 2, 1, 1), ("SessionState", 2, 1, 4), ("SessionFlags", 3, 1, 0x4 | 0x20),
         ("SessionTimeRemain", 5, 1, 1800.0), ("WaterTemp", 4, 1, 91.0), ("OilTemp", 4, 1, 104.0),
         ("CarIdxPosition", 2, 64, None), ("CarIdxF2Time", 4, 64, None), ("Unrelated", 4, 1, 1.0), ("BrakeABSactive", 1, 1, True), ("CarIdxLapDistPct", 4, 64, None),
@@ -123,6 +123,10 @@ r2.m = sc._RawBlock(build(values_override={"SessionNum": 0}))
 fp = r2.read()
 check(fp.session == "practice" and fp.race_laps == 0 and round(fp.time_left) == 1800, "practice session")
 r3 = sc.IRacingReader()
+r3.m = sc._RawBlock(build(values_override={"TrackWetness": 5}))
+check(r3.read().track_wet == 0.5, "a wet track")
+r3.m = sc._RawBlock(build())
+check(r3.read().track_wet == 0.0, "a dry one")
 r3.m = sc._RawBlock(build(values_override={"PlayerTrackSurface": 0}))
 check(r3.read().off_track is True, "off track")
 cfg, voice, coach = headless_coach(sc)

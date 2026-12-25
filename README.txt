@@ -81,6 +81,27 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Faster start, race questions answered without an AI key, and bugs fixed (6.40):
+    * New in the library: a driven lap in Assetto Corsa's Mazda MX-5 Miata at Barcelona, the Red
+      Bull Ring and Monza. The calculated starter laps there were over 25 seconds quicker.
+    * The window is ready in about a third of the time (measured here: 4.2 seconds before, 1.3 now), and the
+      Best laps list reloads almost at once.
+    * "What position am I in", "how many laps left", "is it going to rain" and "do I have a penalty" are
+      answered from the sim straight away. If the sim doesn't give SimCoach the answer, it says so.
+    * Fixed: starting SimCoach just after a lap had begun could save a Turn 1 time that no lap can beat. A lap
+      saved that way is put right when it's next loaded.
+    * Fixed: formation laps timed in sims that don't count them; a flashback over the line taken for a restart.
+    * Fixed: a pit stop called when the fuel reaches the flag.
+    * Fixed: setup rows with an old and a new value ("56 % -> 55 %") and fuel sums read wrongly.
+    * Fixed: a short session wiped the goals carried over from the last one, and the old tyres' heat counted
+      against a new set after a stop.
+    * Fixed: a spin from too much throttle blamed on lifting off; a tow counted as a quick lap; a damaged
+      library download not fetched again.
+    * Fixed: in the rain, SimCoach compared you with your best dry lap and told you to brake later. Now wet laps
+      aren't compared with dry ones, and the braking beeps stop until it dries.
+    * Fixed: after a lap behind a safety car, the slow lap was used to tell you what to work on next.
+    * Fixed: "I don't want braking tones" turned them on.
+    * Fixed: "Install update" did nothing after "Not now" was pressed during the download.
   - Race overlays redrawn, and bugs fixed after going through the whole app again (6.39):
     * Pedals and telemetry: smooth traces, larger numbers, three sizes (right-click it). A new bar under the
       delta grows right in green while you're gaining and left in red while you're losing. The bracket beside
@@ -397,7 +418,7 @@ What's new (latest updates)
       and the "Green flag" call (when a caution ends) works in LMU, rFactor 2, and F1 25.
     * Built-in spotter ("Car left / Car right / Three wide / Clear / Still there") and live gaps to cars
       ahead and behind work natively in ACC, LMU, rFactor 2, AMS2, RaceRoom, F1 25, and AC (with
-      Custom Shaders Patch); AC EVO has the spotter and flags but no gaps. All with automatic tyre-radius calibration for lock-up and wheelspin detection across all
+      Custom Shaders Patch); AC EVO has them too. All with automatic tyre-radius calibration for lock-up and wheelspin detection across all
       wheel-speed sims.
 
 
@@ -458,7 +479,8 @@ On track: live coaching & voice commands
     * Session & pace: "radio check", "repeat", "last lap", "best lap", "theoretical best", "what's my
       pace", "after-race debrief", "write report", "reset reference"
     * Strategy & car status: "how much fuel", "how much fuel do I need", "how much energy", "should I pit",
-      "how long is a pit stop",
+      "how long is a pit stop", "what position am I in", "how many laps left", "what lap am I on",
+      "how much time is left", "is it going to rain", "do I have a penalty",
       "how are my tyres", "damage check", "engine temps", "cars around me", "who's ahead", "who's behind"
     * Setup: "suggest a setup", "apply the setup", "show the setup sheet", "close the setup sheet"
     * Briefing: "full briefing", "skip the briefing"
@@ -479,6 +501,23 @@ On track: live coaching & voice commands
       for a while", "let's practise turn four for three laps") is recognised by the AI and run as the
       matching radio command. Only harmless commands can be picked this way; resetting your reference or
       changing the car's setup still needs the exact words.
+
+
+More coaching features
+----------------------
+  - You against a friend: add a friend's exported lap on the References tab and say whose it is. The Coach
+    Report then shows both lap times, both speed traces and where the gap is, corner by corner. Or say
+    "compare me with" and the name.
+  - Balance from your own laps: after four clean laps SimCoach reads understeer, oversteer, wheelspin and
+    lock-ups from your driving. A problem at several corners becomes an unticked row on the setup sheet; a
+    problem at one corner becomes a driving tip. Ask "how's the balance?".
+  - Tyre and brake heat by corner: when a tyre or the brakes run hot lap after lap, the Engineer says which
+    corners it comes from and what you're doing there. Ask "how are the brakes?".
+  - The race plan follows the race: whether to stop under a safety car, and a new plan when fuel use, rain or
+    damage changes it. Ask "what's the plan?".
+  - Rally stages: from your second run, split calls against your best run, the section that cost you most, and
+    warnings from your own earlier runs. The games send no pace notes, so SimCoach can't read those out.
+  - Why you spun: the likely cause after a spin or crash, and what to do next time.
 
 
 Race crew (Engineer, Strategist & Spotter)
@@ -636,3 +675,9 @@ Tabs & settings
     5-minute) telemetry capture zip into Documents\SimCoach Reports\Captures via the Log tab button, a
     wheel button, or by saying "start capture" / "stop capture". Captures contain only game telemetry and
     session logs, never your settings or API keys.
+
+
+Support and links
+-----------------
+  - Support SimCoach on Patreon: https://www.patreon.com/cw/SimCoachAI
+  - My mods on OverTake.gg: https://www.overtake.gg/downloads/authors/jcedwar61.4479010/

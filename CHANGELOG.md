@@ -2,6 +2,67 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.40
+
+**Faster:**
+
+- **Starting:** the window is ready in about a third of the time it took (measured here: 4.2 seconds before, 1.3 now), and
+  it no longer stutters while it loads.
+- **Best laps list:** it reloads almost at once, and the starter lap table no longer holds up the window.
+
+**New: race questions answered straight away, with no AI key**
+
+- *"What position am I in?"*, *"how many laps left?"*, *"what lap am I on?"*, *"how much time is left?"*, *"is it going to
+  rain?"* and *"do I have a penalty?"* are answered from the sim. If your sim doesn't give SimCoach the answer, it says so.
+- *"How much fuel for 10 laps?"* and *"what was my lap time two laps ago?"* work too.
+
+**New: three laps in the Mazda MX-5**
+
+- The library now has a driven lap in Assetto Corsa's Mazda MX-5 Miata at Barcelona, the Red Bull Ring and Monza. Until
+  now the MX-5 got a calculated starter lap there, more than 25 seconds quicker than these. The laps are from the
+  same published dataset as the expert laps, but not from its quickest drivers, so expect to beat them.
+
+**Bugs fixed after going through the whole app several times:**
+
+- **Joining part way round a lap:** starting SimCoach just after a lap had begun could save a Turn 1 time that no lap can
+  beat. That no longer happens, and a lap saved that way is put right when it's next loaded.
+- **Formation laps** in sims that don't count them are no longer timed or criticised. A flashback over the line isn't taken
+  for a restart, and leaving a race for practice starts a new session.
+- **Fuel and pit calls:** no stop is called when the fuel reaches the flag, even with little to spare. On long tracks such as
+  the Nürburgring 24h layout, the first fuel guess allows for the length of the lap, and you're told it's a guess.
+- **Setup sheet:** rows with an old and a new value ("56 % → 55 %", "from 8 to 6 clicks"), sums ("20 x 2.9 L = 58 L") and
+  decimal commas are read correctly. A number in the reason for a change is no longer taken as the change.
+- **Orders understood the wrong way round:** "I don't want braking tones" now switches them off, and "don't turn off the
+  braking tones" leaves them on.
+- **Lap questions:** asking about the leader's lap, or your best time in one corner, no longer gets your own last or best lap.
+- **Flags and rain:** no "green flag" while a yellow is still out. After light rain, "time for slicks" is said for certain only
+  if you were told to fit wets.
+- **Goals from your last session** survive a quick visit too short to judge them, and one isn't ticked off just because you
+  imported a lap with different braking points.
+- **Tyre heat:** after a pit stop, the old set's laps no longer count against the new one.
+- **Why you spun:** someone who catches the slide quickly after too much throttle is no longer told they lifted off.
+- **Laps cut short,** by a tow or a gap in the data, no longer count as a quick lap.
+- **Car balance:** laps from before a setup change no longer count after it.
+- **Library downloads** that arrive damaged are fetched again at the next check.
+- **Rain:** laps on a wet track are no longer measured against your best dry lap, so SimCoach doesn't tell you to brake
+  later or carry more speed in the rain. The braking beeps, which are timed for the dry, stop until it dries. Wet laps
+  are left out of your goals and of the report's time lost by corner, and aren't shared to the library. The report no
+  longer holds a wet lap against the dry target.
+- **Safety cars and yellow flags:** corners driven under one are no longer used to tell you what to work on next, or for your
+  goals. The tips to go faster and the braking beeps wait until it's green again.
+- **LMP2 and LMP3 cars** listed by team name aren't treated as Hypercars, and steady rain in Assetto Corsa is no longer
+  forecast to ease off.
+- **Cars SimCoach can't place in a class** no longer get a GT3 lap time as their target.
+- **Updates:** "Install update" works after "Not now" was pressed during the download.
+- **AI replies:** symbols, links and emoji are taken out before they're read aloud, and a badly copied API key is named as the
+  problem instead of the internet connection.
+
+**Known limits:** tested with simulated data and simulated races, not in the games themselves.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
+**[Support SimCoach on Patreon](https://www.patreon.com/cw/SimCoachAI)** · **[My mods on OverTake.gg](https://www.overtake.gg/downloads/authors/jcedwar61.4479010/)**
+
 ## What's new in 6.39
 
 **The race overlays, redrawn** (simulated data on a drawn background):

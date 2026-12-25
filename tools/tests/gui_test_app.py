@@ -32,6 +32,8 @@ LAPNAME = sc.library_file_name(LAP["key"])
 json.dump(LAP, open(os.path.join(sc.REF_DIR, LAPNAME), "w"))
 sc.list_library = lambda *a, **k: []
 app = sc.App(cfg, voice_on=False, mic_on=False)
+check(not app.starter_tv.get_children() and not app.ref_tv.get_children() and not app.rep_tv.get_children(),
+      "lists on tabs that haven't been opened aren't filled yet (a quicker start)")
 root = app.root
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -435,6 +437,13 @@ def run():
         check(b"<title>SimCoach live</title>" in opener.open(url, timeout=5).read(), "phone page served at the secret address")
         d = json.loads(opener.open(url + "data.json", timeout=5).read())
         check(d.get("version") == sc.APP_VERSION, "phone page data")
+        check(b"<title>SimCoach live</title>" in opener.open(url.rstrip("/"), timeout=5).read(), "the address typed without its last slash works too")
+        co, was = app.coach, {k: getattr(app.coach, k) for k in ("best_time", "ref_source", "last_frame", "frame_mono")}
+        st = sc.starter_reference("Spa")
+        co.best_time, co.ref_source, co.last_frame, co.frame_mono = st["best_time"], "starter", sc.SimReader(laps=1).read(), time.monotonic()
+        check(app._screen_data()["best"] is None, "a calculated starter lap isn't shown as your best on the phone")
+        for k, v in was.items():
+            setattr(co, k, v)
         try:
             opener.open("http://127.0.0.1:8799/data.json", timeout=3)
             check(False, "plain address refused")
@@ -450,6 +459,50 @@ def run():
         ls = rows.get("Laguna Seca")
         check(ls and ls[2] == "Target times only" and ls[3] == "—" and "ACC GT3 1:21.3" in ls[7], "tracks with target times only are listed too")
         check("circuits where coaching starts on lap one" in app.starter_lbl.cget("text"), "with an explanation above it")
+        # a report or lap written meanwhile: the list on screen gets it, and what was selected stays selected
+        r0 = sc.starter_reference("Spa")
+        lap0 = {"ref": r0["ref"], "best_time": r0["best_time"], "corners": [list(c) for c in r0["corners"]], "source": "own",
+                "best_corner": {str(k): v for k, v in r0["best_corner"].items()}, "saved": "2026-12-01 10:00"}
+        made = []
+        for car in ("one", "two", "three"):
+            made.append(sc.library_file_name(["ACC", "listtest", car]))
+            with open(os.path.join(sc.REF_DIR, made[-1]), "w", encoding="utf-8") as fh:
+                json.dump(dict(lap0, key=["ACC", "listtest", car]), fh)
+            if car == "one":
+                app.load_refs()
+                app.ref_tv.selection_set(made[0])
+        app.post(library_sync="Library: 2 new laps")
+        wait_for(lambda: app.ref_tv.exists(made[2]), 5)
+        check(app.ref_tv.exists(made[1]) and app.ref_tv.exists(made[2]) and app.ref_tv.selection() == (made[0],),
+              "new laps show in the References list and your selection stays")
+        for n in made:
+            os.remove(os.path.join(sc.REF_DIR, n))
+        app.nb.select(app.tab_rep)
+        pump(0.2)
+        reps = ["2026-11-01_1000_Spa_Car.html", "2026-11-02_1000_Spa_Car.html", "2026-11-03_1000_Spa_Car.html"]
+        for n in reps[:2]:
+            open(os.path.join(sc.REPORT_DIR, n), "w").close()
+        app.load_reports(select=reps[0])
+        open(os.path.join(sc.REPORT_DIR, reps[2]), "w").close()
+        app.post(report_ready=True)
+        wait_for(lambda: app.rep_tv.exists(reps[2]), 5)
+        check(app.rep_tv.exists(reps[2]) and app.rep_tv.selection() == (reps[0],), "a new report shows in the Reports list; the one you picked stays picked")
+        import tkinter.messagebox as mbr
+        said, mbr.askyesno = [], lambda title, text, **k: (said.append(text), True)[1]
+        app.rep_tv.selection_set(reps)
+        app.delete_report()
+        check(said == ["Delete 3 reports?"] and not any(os.path.exists(os.path.join(sc.REPORT_DIR, n)) for n in reps),
+              "several reports selected: all of them are deleted")
+        # Quiet in Settings and the Quiet mode box say the same
+        lvl = app.vars["talk_level"].get()
+        app.vars["talk_level"].set(0)
+        app.save_settings(quiet=True)
+        quiet = app.mute_var.get()
+        app.vars["talk_level"].set(lvl)
+        app.save_settings(quiet=True)
+        check(quiet and not app.mute_var.get() and cfg["talk_level"] == lvl, "Quiet chosen in Settings ticks Quiet mode; choosing another level unticks it")
+        app.nb.select(app.tab_ref)
+        pump(0.2)
         # Live tab: pace against the target and consistency
         check("pace" in app.kpi and "cons" in app.kpi and app.kpi["pace"].cget("text") == "—", "Live tab has pace and consistency rows")
         # automatic sharing: off by default, asks once, needs no account
@@ -506,6 +559,15 @@ def run():
         app._lib_index = {LAPNAME: sc.git_blob_sha(open(os.path.join(sc.BEST_DIR, LAPNAME), "rb").read())}
         app.load_best()
         check(app.best_tv.set(LAPNAME, "status") == "In the library ✓", "added: in the library")
+        app.post(lib_index=(dict(app._lib_index), {}))
+        pump(0.3)
+        check(cfg["shared_laps"][LAPNAME]["status"] == "added", "...and remembered as added")
+        app.post(lib_index=({LAPNAME: "someone else's"}, {}))
+        pump(0.3)
+        check(app.best_tv.set(LAPNAME, "status") == "Library has a different lap", "someone beat it: no longer shown as in the library")
+        app.post(lib_index=({}, {}))
+        pump(0.3)
+        check(app.best_tv.set(LAPNAME, "status").startswith("Added, but not"), "taken out of the library: said as it is")
         cfg["auto_share"], cfg["shared_laps"] = True, {}
         sent = []
         sc.upload_library_lap = lambda token, name, data, title, **k: (sent.append(name), ("added", "https://example.invalid/blob"))[1]
