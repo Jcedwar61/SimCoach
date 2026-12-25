@@ -171,7 +171,7 @@ def run():
             if "textvariable" in w.keys() and str(w.cget("textvariable")) == str(app.vars["ai_provider"]):
                 w.event_generate("<<ComboboxSelected>>")
         pump()
-        check(app.model_combo.get() == "deepseek-chat", "switching provider swaps the model list")
+        check(app.model_combo.get() == "deepseek-flash", "switching provider swaps the model list")
         app.vars["deepseek_api_key"].set("dk")
         app.save_settings(quiet=True)
         check(saved.get("ai_provider") == "deepseek" and saved.get("deepseek_api_key") == "dk", "settings saved")
