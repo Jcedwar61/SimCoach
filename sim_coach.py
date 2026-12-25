@@ -1083,8 +1083,18 @@ class ACReader(Reader):
         r_now, r_next = max(rain, self._CSP_RAIN.get(cur, 0.0)), self._CSP_RAIN.get(nxt, 0.0)
         soon = later = eventually = 0.0
         if r_now >= 0.05 and (cur == nxt or abs(r_next - r_now) < 0.05):
-            soon = later = min(rain, 1.0) if rain >= 0.05 else r_now          # raining, and nothing else on the way
+            soon = later = eventually = min(rain, 1.0) if rain >= 0.05 else r_now          # raining, and nothing else on the way
+        elif r_now >= 0.05 and r_next < r_now:       # drying: when depends on how fast the blend moves
+            soon = later = min(rain, 1.0) if rain >= 0.05 else r_now
+            eventually = min(r_next, soon)
+            eta = (0.8 - trans) / rate if rate is not None and rate > 1e-5 else None
+            if trans >= 0.8 or (eta is not None and eta <= 600):
+                soon = later = eventually
+            elif eta is not None and eta <= 1800:
+                later = eventually
         elif r_next >= r_now + 0.05:
+            if rain >= 0.05:
+                soon = later = min(rain, 1.0)       # it goes on as it is until then
             onset = max(0.02, (0.05 - r_now) / (r_next - r_now))
             if trans >= onset:
                 soon = later = r_next
@@ -4764,14 +4774,24 @@ class Voice:
                 my_ev.set()
 
     def _synth_worker(self):
+        parked = []                                 # lines whose service is away: still wanted when it's back
+
+        def away(vname):
+            try:
+                return self._sapi is not None and time.monotonic() < self._net_retry.get(self._resolve_voice(vname or self.cfg.get("voice"))[0], 0.0)
+            except Exception:
+                return False
+
         while True:
-            text, vname = self.synth_q.get()
+            try:
+                k = next((k for k, (_t, v) in enumerate(parked) if not away(v)), None) if parked and self.synth_q.empty() else None
+                text, vname = parked.pop(k) if k is not None else self.synth_q.get(timeout=0.5 if parked else None)
+            except queue.Empty:
+                continue
             try:
                 if self.enabled:
-                    eng = self._resolve_voice(vname or self.cfg.get("voice"))[0]
-                    if self._sapi is not None and time.monotonic() < self._net_retry.get(eng, 0.0):
-                        time.sleep(0.05)            # the service is away: still wanted when it's back, but not in the way
-                        self.synth_q.put((text, vname))
+                    if away(vname):
+                        parked.append((text, vname))
                         continue
                     self._synth(text, vname)
             except Exception:
@@ -6772,6 +6792,7 @@ class Lap:
         self._prev_gear = None
         self._prev_rpm = 0.0
         self._prev_t = None
+        self._t0 = math.inf
         self._t_hi = -1.0
         self._valid_t = 0
         self._t_backwards = False
@@ -6842,6 +6863,8 @@ class Lap:
                 return
         elif t > self._t_hi:
             self._t_hi = t
+        if t < self._t0:
+            self._t0 = t
         self._samples += 1
         if i < self._min_bin:
             self._min_bin = i
@@ -6946,13 +6969,14 @@ class Lap:
         well inside the sim's 0-100 %: there the lap clock says whether the start and the end were seen."""
         if self._max_bin <= self._min_bin or self._max_gap > 0.05 * BINS:
             return False
-        return (self._min_bin <= 0.03 * BINS or self.t[self._min_bin] < 2.0) and \
-            (self._max_bin >= 0.95 * BINS or abs(lap_time - self.t[self._max_bin]) < 2.0)
+        ends = lap_time is not None and abs(lap_time - self.t[self._max_bin]) < 2.0      # the sim's own time, never ours
+        return (self._min_bin <= 0.03 * BINS or (ends and self._t0 < 2.0)) and \
+            (self._max_bin >= 0.95 * BINS or ends)
 
     def gently_driven(self):
         """Hardly ever flat out: a formation lap, not a racing one. Some pedals never read more than 80-90 %."""
         thr = [x for x in self.thr if x == x]
-        flat = 0.9 * max(max(thr, default=0.0), 0.75)
+        flat = 0.9 * max(sorted(thr)[int(0.95 * len(thr))] if thr else 0.0, 0.75)        # (not the odd downshift blip)
         return bool(thr) and sum(1 for x in thr if x > flat) < 0.15 * len(thr)
 
     def coverage(self):
@@ -8110,6 +8134,10 @@ def _class_tier(cls, car, game=None):
     """CLASS_TIER, with the prototypes split: a Hypercar laps an LMP2, and an LMP2 an LMP3."""
     t = CLASS_TIER.get(cls)
     if cls == "proto":
+        said = _plain_name(_SIM_CLASS.get((game, car)) or "")
+        for w, tier in ((" lmp3", 1.6), (" lmp2", 1.3)):
+            if w in said:
+                return tier                          # the sim's own word, before the team's name (Duqueine runs an LMP2)
         n = _class_name(game, car)
         if any(f" {w}" in n for w in ("js p4", "js2")) or (" radical" in n and " sr9" not in n):
             return None                              # small prototypes: nowhere near a Hypercar, so not ranked
@@ -11095,6 +11123,7 @@ class Coach:
             self._goals_said = {moved[ci] for ci in getattr(self, "_goals_said", ()) if ci in moved}
             for g in self.goals:
                 g.pop("_src", None)
+            self.overlay.post(goal=(self.rookie.lesson_text() if self.rookie.on else "") or goal_text(self))
 
     def _move_drill(self):
         """The corners were mapped again: the drill follows its corner, and is measured against the new lap's time there.
@@ -13175,6 +13204,7 @@ class Coach:
         # by seconds.
         mid = getattr(self, "_sim_last_mid", None)
         stale = lap_time > 10 and mid is not None and abs(lap_time - mid) < 1e-4 and abs(lap_time - own) > 0.05
+        sim_time = lap_time if lap_time > 10 and not stale else None
         if own > 10 and (lap_time <= 10 or stale or abs(lap_time - own) > 3.0):
             lap_time = own
         wall_timed = False
@@ -13187,7 +13217,7 @@ class Coach:
         if lap.pit and not in_race:
             return
         cov = lap.coverage()
-        whole = cov > 0.80 and lap.whole(lap_time)
+        whole = cov > 0.80 and lap.whole(sim_time)
         filled = lap.filled() if cov >= 0.25 else None
         self._balance_note_lap(lap, filled, cov)
         if lap.invalid or (whole and filled is not None):
@@ -19223,11 +19253,21 @@ class SetupApplier:
             return m.group(1) if m else text                                                # "20 x 2.9 L = 58 L + 4 L = 62 L"
         if re.search(r"psi|pressure", what):
             return text
-        bias = bool(re.search(r"\bbias\b|\bbrake\s*(?:balance|force|distribution)\b", what))
-        if bias and re.search(r"(?i)\bdiff|\btorque\b|\bcent(?:re|er)\b", f"{setting}"):
+        bias = bool(re.search(r"\bbias\b|\bbrake\s*(?:torque\s*)?(?:balance|force|distribution|split)\b", what))
+        if re.search(r"(?i)\bbias\b", f"{setting}") and "brak" not in f"{setting}".lower() and re.search(
+                r"\bdiff|\btorque\b|\bcent(?:re|er)\b|\bpower\b|\bcoast\b|\bawd\b|\broll\b|\bdownforce\b|\baero|\bdrive(?:train|line)?\b", f"{area} {setting}".lower()):
             return None                             # not the brakes'
+        # the rear's share: only when the setting says so, or the word stands right at the number ("44% rear -> 45% rear")
+        rear = bias and not re.search(r"(?i)\d\s*%?\s*f?\s*/\s*\d", text) and "front" not in f"{setting}".lower() and bool(
+            re.search(r"(?i)\brear\b", f"{setting}") or re.match(r"(?i)\s*rear\s*:?\s*\d", text)
+            or re.search(r"(?i)\b\d\d(?:\.\d+)?\s*%?\s*\(?rear\)?\s*(?:->|to\b|[,;.(]|$)", text))
+        if rear:
+            m = re.fullmatch(r"(?i)\s*(?:(?:set|move|shift|go|change|raise|lower|reduce|increase|drop)\s+)?(?:it\s+)?(?:to\s+)?(?:rear\s*:?\s*)?"
+                             r"(\d\d(?:\.\d+)?)\s*%?\s*\(?(?:rear)?\)?\s*(?:[,;.(].*)?", text)
+            if m:
+                return f"to {100 - float(m[1]):g}%" if 10 <= float(m[1]) < 50 else None
         if bias:                                    # "56/44 -> 55/45": front / rear
-            text = re.sub(r"(?<![\d.])(\d\d(?:\.\d+)?)\s*%?\s*/\s*\d\d(?:\.\d+)?(?![\d.])", r"\1", text)
+            text = re.sub(r"(?i)(?<![\d.])(\d\d(?:\.\d+)?)\s*%?\s*f?\s*/\s*\d\d(?:\.\d+)?(?![\d.])(?:\s*%?\s*r\b)?", r"\1", text)
         if bias:                                    # "44% rear -> 45% rear"
             text = re.sub(r"(?i)(\d\s*%?)\s+(?:rear|front)\s*(?=->|to\b)", r"\1 ", text)
         dry, wet = r"(?:slicks?|dry|softs?|mediums?|hards?)", r"(?:wets?|inters?|intermediates?)"
@@ -19276,8 +19316,8 @@ class SetupApplier:
             if bias and not level and not clicks:
                 if not (30 <= old <= 90 and 30 <= new <= 90):
                     return None if sure else text
-                if re.search(r"\brear\b", f"{setting} {text}".lower()) and new < 50:
-                    return f"to {100 - new:g}%"      # the rear's share: the rest is the front's
+                if rear:                            # the rest is the front's
+                    return f"to {100 - new:g}%" if new < 50 else None
                 return f"{before}to {m['new']}% {text[m.end():]}".strip()
             if sure and level and not clicks:
                 return f"{before}to {m['new']} {text[m.end():]}".strip()
@@ -21538,7 +21578,7 @@ class Conversation:
                         else "It's dry now.") + " This sim doesn't give me a forecast."
             if (now_ or 0.0) >= 0.05:
                 up = next((w for v, w in ahead if v is not None and v >= now_ + 0.15), None)
-                down = next((w for v, w in ahead[:2] if v is not None and (v < 0.05 or v <= now_ - 0.15)), None)
+                down = next((w for v, w in ahead if v is not None and (v < 0.05 or v <= now_ - 0.15)), None)
                 return "It's raining now." + (f" It should get heavier {up}." if up else f" It should ease off {down}." if down else " No change in the forecast.")
             here = "It's dry now, but the track is wet." if (f.rain or 0.0) >= 0.05 else "It's dry now."
             hit = next(((v, w) for v, w in ahead if (v or 0.0) >= 0.05), None)

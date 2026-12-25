@@ -157,6 +157,39 @@ for lo, hi in ((0.035, 0.999), (0.02, 0.94)):
     r.step()
     check(r.c.ref is not None and len([h for h in r.c.history if not h.get("partial")]) == 2, f"timed from {lo:.1%} to {hi:.1%}: both laps count")
 
+# a standing start on a long hill timed from 3.5 %: the clock runs before the car moves
+def hill(reaction, metres):
+    r = Run()
+    r.kw["session"] = "practice"
+    for n in range(2):
+        pct, v, t = 0.035, 0.0, 0.0
+        while pct < 0.999:
+            t += 1 / 60
+            clock[0] += 1 / 60
+            v = min(v + 6.0 / 60, 45.0) if t > reaction else 0.0
+            pct += v / 60 / metres
+            r.c.update(sc.Frame("AC", "Hill", "Car", n, min(pct, 0.9995), v * 3.6, 1.0, 0.0, 0.0, 4, 7000, t, r.last, False, False, fuel=60.0,
+                                track_len=float(metres), max_rpm=8000.0, **r.kw), clock[0])
+        r.last = t
+    clock[0] += 1 / 60
+    r.c.update(sc.Frame("AC", "Hill", "Car", 2, 0.035, 0.0, 1.0, 0.0, 0.0, 1, 7000, 0.0, r.last, False, False, fuel=60.0,
+                        track_len=float(metres), max_rpm=8000.0, **r.kw), clock[0])
+    return [h for h in r.c.history if not h.get("partial")]
+
+
+check(len(hill(1.0, 10000)) == 2, "a standing start on a 10 km hill counts")
+
+# the end of a lap never seen: no lap time from it, whatever the lap counter says
+for cut in (0.83, 0.90, 0.94):
+    r = Run()
+    r.until(2)
+    best = r.c.best_time
+    r.until(2, cut)
+    r.pct, r.cur, r.done = 0.01, 0.0, r.done + 1            # back to the pits, and the sim counts the lap
+    r.until(4)
+    check(r.c.best_time >= best - 0.6 and r.c.best_time > 60 and sum(bool(h.get("partial")) for h in r.c.history) == 1,
+          f"a lap that ends at {cut:.0%} is no best lap: {best} -> {r.c.best_time}")
+
 # --- 3. the braking tones over the line, 4. a flashback, 5. leaving a race -----------------------------------------------
 r = Run()
 r.r.CORNERS = [(0.046, 90), (0.30, 140), (0.47, 70), (0.66, 160), (0.85, 110)]
@@ -217,7 +250,7 @@ for q in ("does tc help in the rain", "is it safe to push in the rain", "when do
     check(conv.local(q) is None, f"{q!r} goes to the engineer: {conv.local(q)!r}")
 check("add about 20" in conv.local("how much fuel should i add for 20 laps"), "fuel to add: what's in the tank counts")
 check(conv.local("never mind turn off the brake tones") == "Copy, braking tones off." and "split deltas on" in conv.local("let me hear the split deltas"), "orders heard")
-for now_, ten, half_, later, words in ((0.4, 0.4, 0.4, 0.0, "No change"), (0.1, 0.1, 0.1, None, "No change"), (0.0, 0.1, 0.1, None, "Light rain is possible"),
+for now_, ten, half_, later, words in ((0.4, 0.4, 0.4, 0.4, "No change"), (0.4, 0.4, 0.4, 0.0, "ease off later on"), (0.5, 0.5, 0.5, 1.0, "heavier later on"), (0.1, 0.1, 0.1, None, "No change"), (0.0, 0.1, 0.1, None, "Light rain is possible"),
                                        (1.0, 0.3, 0.3, None, "ease off"), (0.3, 0.8, 0.8, None, "heavier"), (0.0, 0.0, 0.0, 0.0, "No rain")):
     a = talk(F(rain=now_, precip=now_, rain_in_10=ten, rain_in_30=half_, rain_later=later))[0].local("will the rain stop")
     check(words in a, f"rain {now_}, then {ten} / {half_} / {later}: {a!r}")
@@ -229,6 +262,14 @@ for s, ch, want in (("Brake bias", "Decrease from 56% to 55%", 55.0), ("Brake bi
     check(P("Brakes", s, ch) == [("brake_bias_pct", "set", want)], f"{s} {ch!r}: {P('Brakes', s, ch)}")
 check(P("Brakes", "Brake bias", "44% rear -> 45% rear") == [("brake_bias_pct", "set", 55.0)] and P("Differential", "Torque bias", "44 -> 45") == ["note"],
       "the rear's share, and a differential's bias")
+for ch, want in (("49.5% -> 48.5% for more rear bias and rotation", 48.5), ("48% -> 47%, shifts it to the rear to help turn-in", 47.0),
+                 ("Shift to the rear 49.5 -> 49", 49.0), ("50.5 -> 49.5, rear brakes are cold", 49.5), ("49/51 -> 48/52 (front/rear)", 48.0),
+                 ("49.0 -> 49.8 to stop the rear locking", 49.8), ("56F/44R -> 55F/45R", 55.0), ("Rear 44 -> 45", 55.0), ("44 -> 45 (rear)", 55.0),
+                 ("45% rear", 55.0), ("Set to 45% rear", 55.0), ("56% front -> 55% front", 55.0)):
+    check(P("Brakes", "Brake bias", ch) == [("brake_bias_pct", "set", want)], f"Brake bias {ch!r}: {P('Brakes', 'Brake bias', ch)}")
+check(P("Brakes", "Rear brake bias", "44 -> 45") in (["note"], [("brake_bias_pct", "set", 55.0)])
+      and P("Brakes", "Brake torque distribution", "56 -> 55") == [("brake_bias_pct", "set", 55.0)] and P("Drivetrain", "AWD bias", "44 -> 45") == ["note"],
+      "other names for it")
 for s, ch, want in (("Rear ARB", "Decrease from 6 to 4 clicks", -2), ("Rear ARB", "-2 clicks (5 -> 3)", -2), ("Rear ARB", "Reduce by 2, 5 -> 3", -2),
                     ("Rear ARB", "Go softer, 5 -> 3", -2), ("Rear dampers", "Low-speed compression: 8 -> 6 clicks", -2), ("Rear dampers", "High-speed rebound 10 -> 8", -2),
                     ("Rear ARB", "Soften a click, tyre temps 95 -> 90", -1)):
@@ -244,6 +285,8 @@ car = "AF Corse 2024 #21:LM"
 sc.note_class("LMU", "IDEC Sport 2025 #28:LM", "LMP2")
 check(sc.class_gap("LMU", "IDEC Sport 2025 #28:LM", "Ferrari 499P Hypercar")[0] == -1 and sc.real_class("LMU", "IDEC Sport 2025 #28:LM") == "lmp2",
       "...an LMP2 isn't a Hypercar")
+sc.note_class("LMU", "Duqueine Team 2025 #30:ELMS", "LMP2_ELMS")
+check(sc.real_class("LMU", "Duqueine Team 2025 #30:ELMS") == "lmp2", "...and the sim's class beats a team's name")
 for cls, want in (("LMGT3", "gt3"), ("GT3", "gt3"), ("Hyper", "proto"), ("LMP2", "proto"), ("GTE", "gte")):
     sc.note_class("LMU", car, cls)
     check(sc.known_class("LMU", car) is not None and sc.car_class("LMU", car) == want, f"{cls}: {sc.car_class('LMU', car)}")
@@ -265,6 +308,25 @@ for kind, rain in ((2, 0.5), (7, 0.8), (1, 0.3), (7, 0.45), (2, 0.4)):
     check(abs(f.rain_in_10 - rain) < 0.01 and abs(f.rain_in_30 - rain) < 0.01, f"steady rain, type {kind} at {rain}: {f.rain_in_10}, {f.rain_in_30}")
     a = talk(f)[0].local("will the rain stop")
     check(a and "No change" in a, f"...and says so: {a!r}")
+
+# ...and rain on its way out or getting worse: as it is now until the change is due
+def csp(cur, nxt, rain, blend, seconds=30):
+    rd = sc.ACReader()
+    for n in range(seconds):
+        raw = bytearray(64)
+        struct.pack_into("<4i4f", raw, 0, 1, 2 * n + 2, cur, nxt, blend * n, rain, 0.5, 0.2)
+        rd.cspw = bytes(raw)
+        f = F(rain=0.0)
+        clock[0] += 1.0
+        rd._csp_weather(f)
+    return f, talk(f)[0].local("will the rain stop")
+
+
+for args, ten, words in (((2, 15, 0.4, 0.0), 0.4, "ease off later on"), ((2, 15, 0.4, 0.01), 0.0, "ease off in the next ten minutes"),
+                         ((2, 15, 0.4, 0.0007), 0.4, "ease off within half an hour"), ((2, 1, 0.5, 0.0), 0.5, "ease off later on"),
+                         ((2, 8, 0.5, 0.0), 0.5, "heavier later on"), ((2, 8, 0.5, 0.01), 1.0, "heavier in the next ten minutes")):
+    f, a = csp(*args)
+    check(abs(f.rain_in_10 - ten) < 0.01 and a and words in a, f"{args}: {f.rain_in_10:.2f}, {a!r}")
 
 # --- 9. goals between sessions, tyres after a stop, prepared lines ----------------------------------------------------------
 def goal_session(store, laps, slow=1.0585):
@@ -338,10 +400,18 @@ _time.sleep(0.15)
 v._sapi = types.SimpleNamespace(Speak=lambda *a: None, WaitUntilDone=lambda ms: True, Volume=0)
 v._net_retry["edge"] = clock[0] + 60
 v.prefetch("Crew line", "en-US-GuyNeural")
+for k in range(40):
+    v.prefetch(f"Crew line {k}", "en-US-GuyNeural")
 _time.sleep(0.2)
 for k in range(3):
     v.prefetch(f"Turn {k + 1}, brake even later than that {random.random()}.")
-_time.sleep(1.5)
+_time.sleep(0.6)
 check(len(made) == 3, f"a voice made on this PC doesn't wait behind an online one that's away: {len(made)} of 3 ready")
+
+asked = []
+sc.Voice._synth_edge = lambda self, text, vid, rate, part: (asked.append(text), open(part, "w").write(text))
+v._net_retry["edge"] = 0.0
+_time.sleep(1.5)
+check(len(asked) == 41, f"...and those lines are made once it's back: {len(asked)} of 41")
 
 done()
