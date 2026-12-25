@@ -437,6 +437,13 @@ def run():
         check(b"<title>SimCoach live</title>" in opener.open(url, timeout=5).read(), "phone page served at the secret address")
         d = json.loads(opener.open(url + "data.json", timeout=5).read())
         check(d.get("version") == sc.APP_VERSION, "phone page data")
+        check(b"<title>SimCoach live</title>" in opener.open(url.rstrip("/"), timeout=5).read(), "the address typed without its last slash works too")
+        co, was = app.coach, {k: getattr(app.coach, k) for k in ("best_time", "ref_source", "last_frame", "frame_mono")}
+        st = sc.starter_reference("Spa")
+        co.best_time, co.ref_source, co.last_frame, co.frame_mono = st["best_time"], "starter", sc.SimReader(laps=1).read(), time.monotonic()
+        check(app._screen_data()["best"] is None, "a calculated starter lap isn't shown as your best on the phone")
+        for k, v in was.items():
+            setattr(co, k, v)
         try:
             opener.open("http://127.0.0.1:8799/data.json", timeout=3)
             check(False, "plain address refused")
@@ -480,9 +487,20 @@ def run():
         app.post(report_ready=True)
         wait_for(lambda: app.rep_tv.exists(reps[2]), 5)
         check(app.rep_tv.exists(reps[2]) and app.rep_tv.selection() == (reps[0],), "a new report shows in the Reports list; the one you picked stays picked")
-        for n in reps:
-            os.remove(os.path.join(sc.REPORT_DIR, n))
-        app.load_reports()
+        import tkinter.messagebox as mbr
+        said, mbr.askyesno = [], lambda title, text, **k: (said.append(text), True)[1]
+        app.rep_tv.selection_set(reps)
+        app.delete_report()
+        check(said == ["Delete 3 reports?"] and not any(os.path.exists(os.path.join(sc.REPORT_DIR, n)) for n in reps),
+              "several reports selected: all of them are deleted")
+        # Quiet in Settings and the Quiet mode box say the same
+        lvl = app.vars["talk_level"].get()
+        app.vars["talk_level"].set(0)
+        app.save_settings(quiet=True)
+        quiet = app.mute_var.get()
+        app.vars["talk_level"].set(lvl)
+        app.save_settings(quiet=True)
+        check(quiet and not app.mute_var.get() and cfg["talk_level"] == lvl, "Quiet chosen in Settings ticks Quiet mode; choosing another level unticks it")
         app.nb.select(app.tab_ref)
         pump(0.2)
         # Live tab: pace against the target and consistency
@@ -541,6 +559,15 @@ def run():
         app._lib_index = {LAPNAME: sc.git_blob_sha(open(os.path.join(sc.BEST_DIR, LAPNAME), "rb").read())}
         app.load_best()
         check(app.best_tv.set(LAPNAME, "status") == "In the library ✓", "added: in the library")
+        app.post(lib_index=(dict(app._lib_index), {}))
+        pump(0.3)
+        check(cfg["shared_laps"][LAPNAME]["status"] == "added", "...and remembered as added")
+        app.post(lib_index=({LAPNAME: "someone else's"}, {}))
+        pump(0.3)
+        check(app.best_tv.set(LAPNAME, "status") == "Library has a different lap", "someone beat it: no longer shown as in the library")
+        app.post(lib_index=({}, {}))
+        pump(0.3)
+        check(app.best_tv.set(LAPNAME, "status").startswith("Added, but not"), "taken out of the library: said as it is")
         cfg["auto_share"], cfg["shared_laps"] = True, {}
         sent = []
         sc.upload_library_lap = lambda token, name, data, title, **k: (sent.append(name), ("added", "https://example.invalid/blob"))[1]
