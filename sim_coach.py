@@ -11507,7 +11507,7 @@ class Coach:
         return True
 
     def _say_analysis(self, a):
-        line = " ".join(x for x in (a.get("headline"), (a.get("plan") or [None])[0]) if x)
+        line = spoken_text(" ".join(x for x in (a.get("headline"), (a.get("plan") or [None])[0]) if x))
         if line:
             self.say(f"Coach's verdict: {line}", time.monotonic(), kind="answer", force=True)
 
@@ -14538,7 +14538,7 @@ class Crew:
                 msg = f"Moment: {CHATTER_EVENTS.get(event, event)}. Facts: {json.dumps(facts)}"
                 text = ai_chat(self.cfg, [{"role": "system", "content": sys_msg}, {"role": "user", "content": msg}],
                                max_tokens=40, task="banter")
-                text = text.strip().strip('"').replace("*", "")
+                text = spoken_text(text).strip('" ')
                 if len(text.split()) > 22:
                     text = None
             except Exception as e:
@@ -26795,7 +26795,12 @@ class App:
 
     def _install_update(self):
         info = self.update_info
-        if not info or getattr(self, "_updating", False):
+        if not info:
+            return
+        if getattr(self, "_updating", False):
+            if self._update_cancel:              # "Not now" while it downloaded, then changed their mind: carry on with it
+                self._update_cancel = False
+                self.update_btn.configure(state="disabled")
             return
         if not (info.get("installer_url") and info.get("installer_sha256")):
             try:

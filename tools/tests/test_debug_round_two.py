@@ -3,6 +3,7 @@ round, amounts read from the reason in a setup row, and AI text that can't be sp
 import json
 import os
 import tempfile
+import types
 
 from _common import check, done, headless_coach, load
 
@@ -165,6 +166,16 @@ check(sp("<think>hm</think>**Brake** later \U0001F3CE\uFE0F at [turn 1](https://
 check(sp("- One\n- Two 1:42.315") == "One Two 1 42.315" and sp("Set 3.5 kg, -1 click") == "Set 3.5 kg, -1 click", "...lists and lap times, and amounts stay as they are")
 s_, c_ = sc.parse_setup_dialogue('{"strategist": "**Fuel** 60", "coach": "Go \U0001F600"}', "a", "b")
 check((s_, c_) == ("Fuel 60", "Go"), "the setup talk too")
+c = talk(F())[1]
+heard = []
+c.say = lambda text, *a, **k: heard.append(text)
+c._say_analysis({"headline": "**Quick**: 1:42.315", "plan": ["Turn 3 \U0001F600"]})
+check(heard == ["Coach's verdict: Quick: 1 42.315 Turn 3"], f"the verdict read out after a race: {heard}")
+
+# "Not now" while an update downloads, then "Install" after all
+app = types.SimpleNamespace(update_info={"tag": "v9"}, _updating=True, _update_cancel=True, update_btn=types.SimpleNamespace(configure=lambda **k: None))
+sc.App._install_update(app)
+check(app._update_cancel is False, "the download already running goes on to install")
 conv, c, conf = talk(F())
 got = []
 c.start_drill = lambda ci, n: got.append((ci, n)) or "Drill on."
