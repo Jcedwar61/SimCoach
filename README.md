@@ -2,6 +2,8 @@
 
 **Drive. Hear where the time is. Fix one corner at a time. Come back quicker next session.**
 
+**Free to use, and it works with free AI:** Google Gemini, Groq or OpenRouter. [How to turn it on](#free-ai)
+
 [![SimCoach live tab: live delta to best, lap times and the coach's focus for the next lap, with the preview video](docs/screenshots/preview-live.png)](simcoach_preview.mp4)
 
 **[▶️ Watch the preview (simulated session)](simcoach_preview.mp4)**
@@ -16,6 +18,24 @@ fixed it.
 - **Keep your hands on the wheel:** the coach speaks its calls over the radio, and you talk back by holding a wheel button (F8 works too). Tyre temperatures, fuel and gap callouts arrive while you drive. The crew can play through a VR headset: pick it under Settings → Voice & audio.
 - **Free to use, no subscription:** SimCoach is a free, noncommercial project (see [LICENSE](LICENSE)). Its coaching runs on your PC. Its AI answers and written analysis work with a free Google Gemini, Groq or OpenRouter key. OpenAI, DeepSeek and Anthropic (Claude) keys work too, and you pay the provider for what you use.
 - **Works offline where it can:** speech recognition runs on your PC. AI answers and the online voice engine need internet access.
+
+## Free AI
+
+Ask your crew anything, and get a written analysis and practice plan after each session, without paying for AI.
+
+1. In SimCoach, open **Settings** and find **Conversation (AI)**.
+2. Next to **Gemini**, **Groq** or **OpenRouter**, click **Get a key**. Make the key on their website. One is enough.
+3. Paste it into the box, click **Test my keys**, then **Save settings**.
+
+![The Conversation (AI) settings: three free services, Gemini, Groq and OpenRouter, above the optional paid ones](docs/media/free-ai.png)
+
+- **Free first:** SimCoach asks free services before any paid key. With more than one, it moves on when one is busy or has used
+  up its free requests for the day.
+- **Paid keys are optional:** OpenAI, DeepSeek and Anthropic (Claude) keys work too, and you pay the provider for what you use.
+- **Good to know:** free plans limit how much you can ask, and may keep and learn from your questions and session data. A Gemini
+  or Groq key is only free while billing is off on that account.
+- **No key at all?** Coaching, the spotter and the basic engineer questions still work.
+- **Not tested yet with real keys:** it was checked with a stand-in for these services. If a key doesn't work, please open an issue.
 
 ## Built for Drivers
 
