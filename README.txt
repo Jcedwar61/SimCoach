@@ -81,6 +81,10 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Fixed: AI features with a DeepSeek key (6.41):
+    * DeepSeek set 24 July 2026 as the last day for the model SimCoach used by default (deepseek-chat).
+      SimCoach now uses its replacement, deepseek-flash, and moves saved settings over by itself. OpenAI,
+      Google Gemini and Claude keys aren't affected. Not tested with a real DeepSeek key.
   - Faster start, race questions answered without an AI key, and bugs fixed (6.40):
     * New in the library: a driven lap in Assetto Corsa's Mazda MX-5 Miata at Barcelona, the Red
       Bull Ring and Monza. The calculated starter laps there were over 25 seconds quicker.

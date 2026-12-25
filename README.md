@@ -27,7 +27,7 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.40)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.41)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -256,6 +256,22 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in 6.41
+
+**Fixed: AI features with a DeepSeek key**
+
+- DeepSeek set 24 July 2026 as the last day for the model SimCoach used by default, `deepseek-chat`. SimCoach now uses its
+  replacement, `deepseek-flash`.
+- **You don't need to do anything:** if your settings still have `deepseek-chat` or `deepseek-reasoner`, SimCoach switches
+  you to the new model when it starts. OpenAI, Google Gemini and Claude keys aren't affected.
+- DeepSeek's new model thinks before it answers unless told not to. SimCoach turns that off, so radio answers stay quick.
+
+**Not tested:** checked with a stand-in for DeepSeek's service, not with a real DeepSeek key.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
+**[Support SimCoach on Patreon](https://www.patreon.com/cw/SimCoachAI)** · **[My mods on OverTake.gg](https://www.overtake.gg/downloads/authors/jcedwar61.4479010/)**
 
 ### What's new in 6.40
 
