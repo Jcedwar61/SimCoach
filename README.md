@@ -257,6 +257,31 @@ and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 ## What's new
 
+### What's new in the next release
+
+**Fixed:**
+
+- **Lap times:** when the sim's data drops out just before the line, a lap could count as seconds faster than it was. It's now
+  timed to the line.
+- **First lap of a race:** after a long wait on the grid, a first lap that was cut short could become your reference.
+- **DiRT Rally 2.0 and EA SPORTS WRC:** a run now counts when the last metres before the finish don't arrive.
+- **iRacing spins:** a stab of throttle that spins the car is called a power spin, not lift-off.
+- **Rain:** one very slow dry lap no longer makes a wet track look dry, and a damp lap isn't compared with a soaked one.
+- **Brakes:** the throttle lesson works with a brake pedal that never reads zero.
+- **Voice:** an online voice that hangs no longer keeps the coach quiet on a PC without a Windows voice.
+- **SimHub:** when SimHub starts after SimCoach, the two share the sim's data sooner.
+- When a sim sends no lap clock, SimCoach says so instead of building a reference it can't use.
+
+**Faster:**
+
+- The race overlays use about a seventh less of the processor.
+
+**Not tested:** checked with simulated drives, not in the games or on a real Windows PC.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
+**[Support SimCoach on Patreon](https://www.patreon.com/cw/SimCoachAI)** · **[My mods on OverTake.gg](https://www.overtake.gg/downloads/authors/jcedwar61.4479010/)**
+
 ### What's new in 6.42
 
 **New: free AI first**
