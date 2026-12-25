@@ -186,6 +186,8 @@ Support the project (for free!): If you find this update useful, please leave a 
 
 **Known limits:** the overlays and fixes were tested with simulated data and simulated races, not in the games themselves.
 
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
 ## What's new in 6.38
 
 - **Share best laps without a GitHub account:** *Share selected*, *Share all new* and automatic sharing now work
@@ -200,6 +202,20 @@ Support the project (for free!): If you find this update useful, please leave a 
   shows, and [Beginner mode](https://github.com/Jcedwar61/SimCoach#beginner-mode-new-to-sim-racing) in one place.
 - **Known limits:** tested against stand-ins for GitHub and the drop-off, not yet with a real driver's lap. ntfy.sh takes 250
   messages a day from one internet address, and a lap needs about five.
+
+**The race overlays** (simulated data on a drawn background):
+
+| ![Pedals and telemetry overlay](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-pedals.png) | ![Radar overlay, a car alongside on the left and then on the right](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-radar.png) | ![Tyre overlay](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/docs/media/overlay-tyres.png) |
+|---|---|---|
+| **Pedals and telemetry** | **Radar**: the red arc means a car is alongside on that side | **Tyres** |
+
+**The SimHub dashboard** (demo data):
+
+| ![Coach screen](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/simhub/screenshots/coach.jpg) | ![Corners and laps screen](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/simhub/screenshots/corners.jpg) | ![Controls screen](https://raw.githubusercontent.com/Jcedwar61/SimCoach/main/simhub/screenshots/controls.jpg) |
+|---|---|---|
+| **Coach** | **Corners & laps** | **Controls** |
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
 ## What's new in 6.37
 
@@ -270,216 +286,245 @@ wheel's range. The overlays have been tested with simulated data, not yet in the
 - **Fixed:** the line under the buttons on the Reports tab is no longer cut off when the folder's path is long.
 
 ## What's new in 6.36
-* **Expert reference laps:** six laps recorded in Assetto Corsa by quick human drivers are now in the library:
+
+- **Expert reference laps:** six laps recorded in Assetto Corsa by quick human drivers are now in the library:
   the BMW Z4 GT3 and the Dallara F317 at Barcelona, the Red Bull Ring and Monza. They come from a published
   research dataset whose drivers include a professional esports driver and four experts who race online. It
   doesn't say who drove which lap, so SimCoach doesn't either. Drive one of those combinations and you're
   coached against that lap until you beat it.
-* **What real drivers do here:** ask "what's the real life lap time here?" and SimCoach gives the quickest real
+- **What real drivers do here:** ask "what's the real life lap time here?" and SimCoach gives the quickest real
   lap it knows for your class at that circuit, with the driver, car and date, the quickest race lap, and how
   your best compares. It has 31 circuits from the World Endurance Championship, IMSA, the European and the Asian
   Le Mans Series (2021 to 2026), and Formula 1 pole laps at 45 circuit layouts from 1994 to 2026. It never
   compares your car with another class.
-* **Drivers past and present:** "How fast was Michael Schumacher here?" gives a Formula 1 driver's best pole lap
+- **Drivers past and present:** "How fast was Michael Schumacher here?" gives a Formula 1 driver's best pole lap
   at the circuit.
-* **Real corner speeds:** "How does a real driver take turn 4?" gives the slowest speed and braking distance of
+- **Real corner speeds:** "How does a real driver take turn 4?" gives the slowest speed and braking distance of
   a real Formula 1 qualifying lap, for 25 circuits, and at Laguna Seca an expert's lap in a 1963 Corvette Grand
   Sport. In a different kind of car it tells you not to copy them.
-* **Your pedals against real drivers:** "Compare my pedals with a real driver" times three moves on your clean
+- **Your pedals against real drivers:** "Compare my pedals with a real driver" times three moves on your clean
   laps and sets them against expert drivers in a real race car: throttle to brake, building brake pressure, and
   brake back to throttle. The figures are measured the same way for both, from recordings of two expert
   drivers in a 1963 race car published by Stanford University.
-* **How steady the professionals are:** "How consistent am I?" now also tells you how much real professionals'
+- **How steady the professionals are:** "How consistent am I?" now also tells you how much real professionals'
   laps vary over a stint: about half a percent in GT3. There are figures for GT3, GTE, LMP2 and the top
   prototype class. They come from thousands of real race stints, measured the way SimCoach measures yours.
-* **In the report too:** the Coach Report has a "Real life at this track" table, the Starter laps table lists
+- **In the report too:** the Coach Report has a "Real life at this track" table, the Starter laps table lists
   the real times, and the AI engineer is given them so it doesn't have to guess.
-* **Your best is your best:** with somebody else's library lap loaded, SimCoach used to call its time "your
+- **Your best is your best:** with somebody else's library lap loaded, SimCoach used to call its time "your
   best". It now says "the reference lap", and your best is only ever a clean lap you drove. Importing a lap file
   asks whether it's yours.
-* **Know what it is:** real times are from real cars, tyres and weather, so they are a guide and never your
+- **Know what it is:** real times are from real cars, tyres and weather, so they are a guide and never your
   target or reference lap. There are no real corner speeds for GT cars or prototypes. The Formula 1 telemetry is
   measured about four times a second, so its speeds and braking distances are approximate.
-* **I'm new to this:** one question in Quick setup (or a tick in Settings > Coaching, or say "I'm new to this")
+- **I'm new to this:** one question in Quick setup (or a tick in Settings > Coaching, or say "I'm new to this")
   switches the coach to everyday words, one tip at a time and praise for clean laps. No tenths, lap times or
   setup talk.
-* **First-hour lessons:** in that mode, five short steps, each unlocked by doing the last: a clean lap, braking
+- **First-hour lessons:** in that mode, five short steps, each unlocked by doing the last: a clean lap, braking
   in a straight line, finishing your braking before you turn, squeezing the throttle on, and three laps within a
   second of each other. Say "what's my lesson", "skip the lesson" or "start the lessons again".
-* **Wheel and pedal check:** a one-minute guided test in Quick setup and Settings, or say "check my pedals". It
+- **Wheel and pedal check:** a one-minute guided test in Quick setup and Settings, or say "check my pedals". It
   finds a pedal that never reaches 100 %, doesn't return to zero, jumps about or shares its signal with the
   other one, and a wheel that is off centre or reads the wrong way round, and says how to fix each.
-* **"What does that mean?":** ask after any call and SimCoach explains the racing term in it in one sentence.
+- **"What does that mean?":** ask after any call and SimCoach explains the racing term in it in one sentence.
   "What does understeer mean?" works at any time. No internet or AI key needed.
-* **Why you spun:** after a spin or crash the coach tells you the likely cause and what to do next time, for
+- **Why you spun:** after a spin or crash the coach tells you the likely cause and what to do next time, for
   example "You lost the rear because you lifted off mid-corner." This is on for everyone; untick it in Settings,
   or ask "why did I spin?".
-* **Where to start:** ask "where should I start?" for an easy car and track in your sim. In new-driver mode it
+- **Where to start:** ask "where should I start?" for an easy car and track in your sim. In new-driver mode it
   also warns you, once, about a very hard first choice such as a Formula 1 car at the Nordschleife.
-* **When to turn the aids down:** ask "can I turn the traction control down?". It says yes after five clean laps
+- **When to turn the aids down:** ask "can I turn the traction control down?". It says yes after five clean laps
   that are close together, one step at a time, and tells you to go back up if you then spin.
-* **Force feedback check:** ask "is my force feedback OK?" after a minute of driving, and it tells you whether
+- **Force feedback check:** ask "is my force feedback OK?" after a minute of driving, and it tells you whether
   the wheel is set too strong and losing detail, too weak, or about right.
-* **First race helper:** for your first three races in new-driver mode: what to aim for, how to get through turn
+- **First race helper:** for your first three races in new-driver mode: what to aim for, how to get through turn
   one, and what each flag means the first time you see it. Ask for "first race tips" at any time.
-* **Known limits:** all of this was tested on simulated driving and a simulated wheel, not on real hardware or
+- **Known limits:** all of this was tested on simulated driving and a simulated wheel, not on real hardware or
   in a game, so if the wheel check says something that doesn't fit, trust the wheel maker's own software. The
   force feedback check works only in Assetto Corsa, ACC, rFactor 2 and iRacing. SimCoach can read the traction
   control and ABS levels only in ACC; in other sims it goes by your laps alone. The lessons are for circuits,
   not rally stages, and the cause of a spin is a best guess from your inputs.
 
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
 ## What's new in 6.35
-* **Starter laps at more circuits:** the library now has track shapes for 172 circuits and layouts, on top of
+
+- **Starter laps at more circuits:** the library now has track shapes for 172 circuits and layouts, on top of
   the 24 built in, so SimCoach can call braking points from your first lap at far more places. They download by
   themselves, in earlier versions too.
-* **Every starter lap audited:** the start lines of Monaco, Sonoma, the Daytona road course and the Charlotte
+- **Every starter lap audited:** the start lines of Monaco, Sonoma, the Daytona road course and the Charlotte
   Roval were wrong and are fixed. Paul Ricard without the Mistral chicane, Watkins Glen with the Inner Loop and
   the present Yas Marina were missing and are added; F1 25 gets the present Albert Park and Barcelona.
-* **The right version of a circuit:** where a circuit has several layouts of nearly the same length, SimCoach
+- **The right version of a circuit:** where a circuit has several layouts of nearly the same length, SimCoach
   now uses the one made for your sim, or else the nearest in length. Tracks named as ovals no longer get a road
   course's starter lap.
-* **Finds the start line anywhere:** if a sim starts its lap somewhere other than expected, SimCoach now looks
+- **Finds the start line anywhere:** if a sim starts its lap somewhere other than expected, SimCoach now looks
   round the whole lap for the place that fits, and drops the starter lap if none clearly does.
-* **Known limits:** starter laps are calculated, not driven. Against 70 real lap times they are 1.9 % out on
+- **Known limits:** starter laps are calculated, not driven. Against 70 real lap times they are 1.9 % out on
   average, but most of the smaller circuits have no real time to check against, so treat their braking points as
   approximate until your first clean lap replaces them. The line-up was tested on simulated drivers, not in a
   game. Outside F1 25, the old and new Barcelona and Albert Park are too close in length to tell apart, so the
   older layout is used.
 
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
 ## What's new in 6.34
-* **iRacing spotter and pit requests:** "Car left", "Car right" and "Clear" now work in iRacing. Ticking a fuel or
+
+- **iRacing spotter and pit requests:** "Car left", "Car right" and "Clear" now work in iRacing. Ticking a fuel or
   tyre pressure row on the setup sheet asks iRacing's pit crew for it at your next stop; nothing changes on the car
   until you pit. A pressure row also orders new tyres, and unticking clears that whole request, including anything
   you set in iRacing's own pit menu.
-* **AC EVO gaps:** gaps to the cars ahead and behind in a race, so the crew's gap calls work there. Tyre wear and
+- **AC EVO gaps:** gaps to the cars ahead and behind in a race, so the crew's gap calls work there. Tyre wear and
   damage are still not available.
-* **Tyre and brake heat by corner:** when a tyre or the brakes run hot lap after lap, the engineer says which
+- **Tyre and brake heat by corner:** when a tyre or the brakes run hot lap after lap, the engineer says which
   corners it comes from and what you are doing there: "Front left is overheating. Most of it comes from turn 3:
   you're carrying a lot of steering on the throttle there." Brake temperatures are now read in Assetto Corsa, ACC,
   AC Rally, AC EVO, LMU, rFactor 2, AMS2, RaceRoom, F1 25 and DiRT Rally 2.0. Ask "how are the brakes?".
-* **The race plan follows the race:** under a safety car or full-course yellow the Strategist tells you whether to
+- **The race plan follows the race:** under a safety car or full-course yellow the Strategist tells you whether to
   stop, with what the stop costs when it is known ("a stop now costs about 12 seconds instead of 31"), and waits for
   the pit lane to open in iRacing, rFactor 2 and LMU. It says the new plan once when fuel use changes it, ties the
   stop you still owe to rain or damage, and plans on virtual energy when that runs out before fuel. Ask "what's the
   plan?".
-* **Setup advice from your own laps:** after four clean laps SimCoach reads understeer, oversteer, wheelspin and
+- **Setup advice from your own laps:** after four clean laps SimCoach reads understeer, oversteer, wheelspin and
   lock-ups from your driving. A problem at several corners becomes one or two unticked rows on the setup sheet under
   "From your laps"; a problem at one corner becomes a driving tip instead. It speaks when you stop in the pits in
   practice or qualifying. Ask "how's the balance?".
-* **You against a friend:** add a friend's exported lap on the References tab, say whose it is, and the Coach Report
+- **You against a friend:** add a friend's exported lap on the References tab, say whose it is, and the Coach Report
   gets a "You vs" section: both times, both speed traces, and corner by corner where the gap is. Or say "compare me
   with" and the name. The name stays on your PC.
-* **Rally stages:** from your second run of a stage, split calls against your best run ("Split 3, 4 tenths up"), the
+- **Rally stages:** from your second run of a stage, split calls against your best run ("Split 3, 4 tenths up"), the
   section that cost you most at the finish, and warnings learned from your own earlier runs ("Heavy braking in 150",
   "Care here, you came to a stop last time"). The games send no pace notes, so SimCoach cannot read those out.
-* **Known limits:** none of this release has been run in a real game; it was tested on simulated data. The marks for
+- **Known limits:** none of this release has been run in a real game; it was tested on simulated data. The marks for
   hot tyres and brakes and for car balance are first settings and may speak too often or too rarely. Rally coaching
   in AC Rally is unconfirmed. Balance reading is weaker in iRacing and AC EVO, which send no wheel speeds.
 
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
 ## What's new in 6.33
-* **TC, ABS and rear wing levels:** "Set TC to 4", "Put the ABS on 3" and "Rear wing | 6" now set that level instead
+
+- **TC, ABS and rear wing levels:** "Set TC to 4", "Put the ABS on 3" and "Rear wing | 6" now set that level instead
   of being kept as a note; in Assetto Corsa the level goes onto the car. Changes in clicks ("TC up two", "Wing +2")
   work as before, and the tick's badge tells the two apart ("Wing set to 3", "Wing +3").
-* **A bare number is your call:** a row that is only a number under a wing, TC or ABS heading ("Rear wing | 3") is
+- **A bare number is your call:** a row that is only a number under a wing, TC or ABS heading ("Rear wing | 3") is
   read as a level; a line under the row says so, and one click on it switches the row to that many clicks.
-* **More than one change in a row:** a setup sheet row can carry two changes: both ends ("Fronts +0.3 psi, rears
+- **More than one change in a row:** a setup sheet row can carry two changes: both ends ("Fronts +0.3 psi, rears
   -0.2 psi", "Front +1, rear -1"), both aids ("TC 4, ABS 3"), a second part named with its own amount ("Bias +0.5 %
   and ducts open one"), and the stops, start fuel and start tyre of a plan ("One stop, 62 litres, start on
   mediums"). A reason is still not a change.
-* **Spoken setup calls:** a spoken medium or hard choice is applied; a plan corrected as it is said keeps the
+- **Spoken setup calls:** a spoken medium or hard choice is applied; a plan corrected as it is said keeps the
   correction ("We planned two stops but I've changed my mind, we're doing one"); a rival's fuel, stops and tyres,
   tyres for a later stint, and TC or ABS advice for later in the race are no longer applied; "Lose two litres" takes
   fuel off instead of setting a two-litre tank. Many more ways of saying pressure, fuel, anti-roll bar and stop
   changes are understood, including "sway bar" and pounds.
-* **Stops and tyres:** "Single stop on lap 18" and "that's our only stop" are one stop; rows that name two tyres
+- **Stops and tyres:** "Single stop on lap 18" and "that's our only stop" are one stop; rows that name two tyres
   ("Soft / Medium", "Softs. Mediums are the backup") pick the one you start on in far more cases.
-* **Changes from the current value:** "Current - 1" and "Baseline - 1 click" take one off; several of these used to
+- **Changes from the current value:** "Current - 1" and "Baseline - 1 click" take one off; several of these used to
   go the wrong way, and "Current - 3 litres" set the tank to 3 litres.
-* **Known limits:** setup advice is free text, and wordings SimCoach has not met can still be misread, so check each
+- **Known limits:** setup advice is free text, and wordings SimCoach has not met can still be misread, so check each
   tick's badge. A row marked "Unclear: level or clicks?" is not applied. A second change given as a condition ("then
   soften the rear bar if needed") is not applied. Setting a TC, ABS or wing level in Assetto Corsa is new and has
   not been tried on a real car yet.
 
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
 ## What's new in 6.32
-* **AC EVO race end:** a timed race now ends on the chequered flag and gets its finish call; a lap count the game
+
+- **AC EVO race end:** a timed race now ends on the chequered flag and gets its finish call; a lap count the game
   fills in for a timed race can no longer end it early, and a race you left on lap one no longer decides the next one.
-* **Setup sheet rows are read the way they are written:** a row changes the setting it names; the reason after an
+- **Setup sheet rows are read the way they are written:** a row changes the setting it names; the reason after an
   instruction ("... to reduce oversteer") never changes the direction, the amount, the setting or which end of the
   car; "No change" rows change nothing. Fuel rows cope with ranges, margins and fuel for a stop; pressure rows with
   hot targets, windows and readings; plus more ways of writing brake duct, pit-stop, differential, anti-roll bar and
   rake changes.
-* **Tyre choice:** a row that describes the weather, keeps a second tyre ready, rules one out ("Softs won't last,
+- **Tyre choice:** a row that describes the weather, keeps a second tyre ready, rules one out ("Softs won't last,
   mediums") or lists stints picks the tyre you start on; "Slicks (medium)" picks the medium.
-* **Spoken setup calls:** a radio line with two instructions becomes two steps; reasons, predictions and remarks
+- **Spoken setup calls:** a radio line with two instructions becomes two steps; reasons, predictions and remarks
   ("good traction out of the chicane") are no longer applied as changes.
-* **Unticking a setup item:** puts back exactly what was there before, keeps what the other ticked items ask for, and
+- **Unticking a setup item:** puts back exactly what was there before, keeps what the other ticked items ask for, and
   in Assetto Corsa takes off only that item's change.
-* **Smaller fixes:** the Assetto Corsa cars link no longer resets the spotter on a half-written read; no microphone
+- **Smaller fixes:** the Assetto Corsa cars link no longer resets the spotter on a half-written read; no microphone
   logs one line instead of one a second; quiet mode survives saving settings; lap numbers in the analysis after 60
   laps.
-* **Known limits:** the tyre row is free text, and rare wordings that name two tyres without a clear choice ("Soft /
+- **Known limits:** the tyre row is free text, and rare wordings that name two tyres without a clear choice ("Soft /
   Medium", "Softs. Mediums are the backup") can pick the wrong one; check the tick's badge. Spoken soft/medium/hard
   choices are not applied. "Single stop on lap 18" without a stop count reads as no stop.
 
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
 ## What's new in 6.31
-* **Multi-class races:** when a quicker class closes in behind (a prototype behind your GT3, say), the Strategist says
+
+- **Multi-class races:** when a quicker class closes in behind (a prototype behind your GT3, say), the Strategist says
   so once and tells you it isn't your race; a slower class ahead is called as traffic. Works in LMU, rFactor 2, AMS2,
   RaceRoom, iRacing and Assetto Corsa (with Custom Shaders Patch).
-* **What a pit stop costs:** SimCoach times each race pit stop, pit lane included, tells you the result at the pit exit
+- **What a pit stop costs:** SimCoach times each race pit stop, pit lane included, tells you the result at the pit exit
   and remembers it for the track. When your pit window opens it tells you whether the gap behind makes the stop free.
   Ask "how long is a pit stop?" at any time.
-* **AC EVO:** now has the spotter, race position, race length, flags, fuel tank size and engine temperatures. If "Car left"
+- **AC EVO:** now has the spotter, race position, race length, flags, fuel tank size and engine temperatures. If "Car left"
   and "Car right" come out reversed, tick AC EVO under the spotter's swap setting. Gaps, tyre wear and damage are not
   available there yet.
-* **Penalties in F1 25:** the Engineer calls each new time penalty with the running total, drive-through and stop-go
+- **Penalties in F1 25:** the Engineer calls each new time penalty with the running total, drive-through and stop-go
   penalties, and corner-cutting warnings.
 
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
 ## What's new in 6.30
-* **Assetto Corsa spotter and gaps without CrewChiefEx:** with Custom Shaders Patch, the app SimCoach already installs into
+
+- **Assetto Corsa spotter and gaps without CrewChiefEx:** with Custom Shaders Patch, the app SimCoach already installs into
   Assetto Corsa now shares every car's position, so "Car left / Car right" and the gaps to the cars ahead and behind
   work with nothing else to set up. Restart Assetto Corsa once after updating so it loads the new version.
-* **CrewChiefEx is still a fallback:** without Custom Shaders Patch, or if SimCoach's own app isn't running or can't be
+- **CrewChiefEx is still a fallback:** without Custom Shaders Patch, or if SimCoach's own app isn't running or can't be
   read, SimCoach uses CrewChiefEx when it is switched on, exactly as before.
 
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
 ## What's new in 6.29
+
 A bug-fix release: a review of the whole app found and fixed about 70 problems.
 
-* **Setup sheet reads rows correctly:** brake-bias direction, pressure ranges such as "26.5-27.5 psi", hot-pressure targets, one-stop and
+- **Setup sheet reads rows correctly:** brake-bias direction, pressure ranges such as "26.5-27.5 psi", hot-pressure targets, one-stop and
   no-refuel plans, "1-2 clicks" and "fuel for 22 laps" were being applied wrongly. In Assetto Corsa, a revert the game
   refuses now stays ticked.
-* **Voice commands only fire when meant:** ordinary sentences and questions ("am I back on pace", "I keep missing the brake
+- **Voice commands only fire when meant:** ordinary sentences and questions ("am I back on pace", "I keep missing the brake
   markers", "don't apply the setup yet") no longer unmute the coach, change the tones, switch coach or apply a setup.
-* **Lap times and sessions:** a sim that updates its last-lap time late no longer has laps recorded one behind. A practice
+- **Lap times and sessions:** a sim that updates its last-lap time late no longer has laps recorded one behind. A practice
   drill ends when the race starts. The AI session analysis reaches the report when you press Stop before it arrives.
-* **Crew calls:** no "Box this lap" from an out-of-date fuel plan, no practice-style fuel warnings in a race the fuel finishes,
+- **Crew calls:** no "Box this lap" from an out-of-date fuel plan, no practice-style fuel warnings in a race the fuel finishes,
   tyre wear no longer reads fully worn on fresh tyres (LMU, rFactor 2, RaceRoom), RaceRoom rivals are named by car, and
   the 27 psi pressure advice is given for ACC only.
-* **Sims:** iRacing counts the field correctly and ends the race when you take the flag, not the leader. AMS2 time left
+- **Sims:** iRacing counts the field correctly and ends the race when you take the flag, not the leader. AMS2 time left
   survives a pause and its tyre pressures are read in psi. LMU and rFactor 2 call a local yellow in your sector.
-* **Your files are kept:** a settings, reference-lap or history file that is locked for a moment is no longer overwritten.
+- **Your files are kept:** a settings, reference-lap or history file that is locked for a moment is no longer overwritten.
   Two tracks or cars whose names come out as the same file name each keep their own lap. A damaged history file no
   longer stops a session from starting, and failed library downloads are tried again.
-* **App window:** "Not now" during an update download no longer starts the installer. The tones button keeps "every corner".
+- **App window:** "Not now" during an update download no longer starts the installer. The tones button keeps "every corner".
   Unmuting restores your talk level. Export and report-delete problems show a message.
 
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
 ## What's new in 6.28
-* **One-click SimHub dashboard:** Settings has an **Install SimHub dashboard** button. It finds SimHub, copies the
+
+- **One-click SimHub dashboard:** Settings has an **Install SimHub dashboard** button. It finds SimHub, copies the
   plugin and dashboard in and offers to restart SimHub, so there's no PowerShell to run. It also offers newer versions
   after a SimCoach update, and keeps a backup of a dashboard you edited.
-* **Scrolling Settings is safe:** the mouse wheel over a dropdown no longer changes its value.
-* **Small windows:** the Show everything / Simple view button stays in view, and long help texts wrap instead of
+- **Scrolling Settings is safe:** the mouse wheel over a dropdown no longer changes its value.
+- **Small windows:** the Show everything / Simple view button stays in view, and long help texts wrap instead of
   being cut off.
 
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
 ## What's new in 6.27
-* **Readable dropdown menus:** every dropdown in Settings is now wide enough for its longest option, including long
+
+- **Readable dropdown menus:** every dropdown in Settings is now wide enough for its longest option, including long
   headset and microphone names, and an open list is never narrower than its text.
-* **Settings fits small windows:** the two columns stack when they don't fit side by side, instead of cutting off the
+- **Settings fits small windows:** the two columns stack when they don't fit side by side, instead of cutting off the
   left one. Hints sit under their fields, and each crew dropdown has its own row.
 
 ## What's new in 6.26
-* **ElevenLabs voices removed:** the ElevenLabs voice option and its two Settings fields, added in 6.25, are gone. If
-  the coach or a crew member was set to an ElevenLabs voice, that role goes back to its default voice, and the saved
-  ElevenLabs key is dropped the next time settings are saved.
+
+- **ElevenLabs voices removed:** the ElevenLabs voice option added in 6.25 is gone. If the coach or a crew member was
+  set to an ElevenLabs voice, that role goes back to its default voice, and the saved ElevenLabs key is dropped the
+  next time settings are saved.
 
 ## What's new in 6.25
 * **ElevenLabs cloud voices:** pick *ElevenLabs (your voice ID below)* as the coach voice in Settings, paste your
@@ -488,22 +533,26 @@ A bug-fix release: a review of the whole app found and fixed about 70 problems.
   the log says why.
 
 ## What's new in 6.24
-* **Anthropic (Claude) as an AI provider:** pick *Anthropic (Claude)* in Settings and paste an Anthropic API key. It uses the official `anthropic` SDK, defaults to `claude-opus-5-5` (Sonnet and Haiku 5.5 are in the list too; Haiku is the cheapest for frequent banter) and works with the same jobs, fallback and key encryption as the others.
+
+- **Claude as an AI provider:** Settings now lists Anthropic (Claude) next to OpenAI, Google Gemini and DeepSeek.
+  Paste an Anthropic API key and pick a model (Opus 5.5 by default; Sonnet and Haiku 5.5 are cheaper). It works with
+  the same jobs, fallback and key encryption as the others.
 
 ## What's new in 6.23
-* **Safer updates and downloads:** Install update now checks the new SimCoach-Setup.exe against the checksum
+
+- **Safer updates and downloads:** Install update now checks the new SimCoach-Setup.exe against the checksum
   GitHub publishes for the release before running it. The setup wizard installs a fixed, checksum-checked uv
   and SimCoach's Python packages from a lock file with checksums (`sim_coach.py.lock`), and the Kokoro voice
   model is checked against its published checksum too.
-* **Your keys are encrypted:** AI keys and the GitHub sign-in are saved encrypted with Windows' own per-user
+- **Your keys are encrypted:** AI keys and the GitHub sign-in are saved encrypted with Windows' own per-user
   encryption, so a copy of `config.json` is no use on another PC or account. Existing keys are encrypted the
   next time settings are saved.
-* **Nothing lost to a crash or power cut:** settings, session history and reference laps are flushed to disk
+- **Nothing lost to a crash or power cut:** settings, session history and reference laps are flushed to disk
   before they replace the old file. A file that can't be read is kept as `.corrupt-<time>` instead of being
   overwritten, so your keys, button bindings, history and best laps can always be recovered.
-* **Shared library:** laps from drivers the repository doesn't know wait for the owner's approval before every
+- **Shared library:** laps from drivers the repository doesn't know wait for the owner's approval before every
   SimCoach downloads them, and only lap data is ever written into the library.
-* **Fixes:** push-to-talk no longer repeats the end of what you said at the start of the clip; one bad update can
+- **Fixes:** push-to-talk no longer repeats the end of what you said at the start of the clip; one bad update can
   no longer freeze the window or the overlay; Stop and Start in quick succession can no longer run two telemetry
   readers at once (a possible crash); settings saved while a session starts no longer risk an error; today's
   goal stays on the right corner when the corners are re-mapped; a read error clears the delta and finishes a
@@ -511,7 +560,8 @@ A bug-fix release: a review of the whole app found and fixed about 70 problems.
   wheel speeds are now read) and no longer starts a stray "F1 circuit" session before the track is known.
 
 ## What's new in 6.22
-* **SimCoach on your SimHub screens:** a SimHub plugin and a four-screen **SimCoach dashboard** put the coaching
+
+- **SimCoach on your SimHub screens:** a SimHub plugin and a four-screen **SimCoach dashboard** put the coaching
   on a wheel display, tablet, phone or overlay: delta with a gain/loss bar, the coach's last call, focus corners,
   today's goal, pace against the target, consistency, where the time went last lap, recent laps, goal progress
   and ON AIR / MUTED / TONES OFF lights. Touch buttons, or any button SimHub reads, repeat the last call, mute,
@@ -520,22 +570,25 @@ A bug-fix release: a review of the whole app found and fixed about 70 problems.
   [simhub/](simhub/). Nothing leaves your PC.
 
 ## What's new in 6.21
-* **Closes cleanly:** quitting SimCoach no longer trips a wheel-button error ("video system not initialized")
+
+- **Closes cleanly:** quitting SimCoach no longer trips a wheel-button error ("video system not initialized")
   and briefly restarts the controller scan while it shuts down; the button reader now stops first.
-* **One radio check at a time:** clicking *Test voice* repeatedly no longer queues the same radio check (and
+- **One radio check at a time:** clicking *Test voice* repeatedly no longer queues the same radio check (and
   its tones) several times over.
 
 ## What's new in 6.20
-* **Fixes the slow window in 6.19:** switching tabs, scrolling and resizing had become very slow (seconds per
+
+- **Fixes the slow window in 6.19:** switching tabs, scrolling and resizing had become very slow (seconds per
   tab on some PCs) because of how 6.19 drew its new rounded controls. They're prepared once at start-up now, so
   the window responds at normal speed again, with the same new look.
 
 ## What's new in 6.19
-* **A refined look:** the SimCoach window has been redesigned. Buttons, text boxes, drop-downs, cards,
+
+- **A refined look:** the SimCoach window has been redesigned. Buttons, text boxes, drop-downs, cards,
   check boxes, sliders and scroll bars are now smooth and rounded; the tabs are clean labels with an
   underline on the one you're in; the top bar is calmer, with *Start coaching* standing out as the one main
   action; tables are roomier; and the Live tab lists your lap stats in a tidy column.
-* **Welcome box:** the first-run quick setup opens in the middle of the window and takes the keyboard, so you
+- **Welcome box:** the first-run quick setup opens in the middle of the window and takes the keyboard, so you
   can type your name straight away.
 
 ## What's new in 6.18

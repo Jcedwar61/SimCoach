@@ -56,7 +56,8 @@ Needs `numpy`, `openai` and `pyflakes` (and `tkinter` for `--gui`).
 1. Make the changes and run `tools/run_tests.sh --gui --network`.
 2. `python tools/installer/set_version.py 6.4` sets the version in sim_coach.py and the README download link.
    Add a "What's new" section to README.md (rename "What's new in the next release" to "What's new in 6.4"),
-   and copy it to the top of CHANGELOG.md.
+   and copy it to the top of CHANGELOG.md. README.md keeps only the newest version's section: with all of them it grew
+   very long to read on a phone.
 3. `tools/installer/build_installer.sh` rebuilds the `SimCoach-Setup.exe` wizard with NSIS (`apt install nsis
    p7zip-full`; works from Linux), taking the version from sim_coach.py, and checks every file inside matches
    the repo. `tools/installer/wine_check.sh` runs it under Wine and screenshots every page (`apt install wine
