@@ -108,7 +108,10 @@ with open(coach._path(), "w", encoding="utf-8") as fh:
     json.dump(friend, fh)
 coach4, said4 = session()
 check(coach4.own_best() is None and any("reference lap you imported" in m for m in said4), "an imported lap isn't theirs either")
-sc.sync_library(None, {}, STORE, log=lambda m: None)
+name = sc.library_file_name(KEY)
+with open(os.path.join(lib, "list"), "w") as fh:
+    json.dump([{"name": name, "sha": "1", "size": 1, "type": "file", "download_url": base + name}], fh)
+sc.sync_library(None, {}, STORE, api=base + "list", log=lambda m: None)
 check(json.load(open(coach._path(), encoding="utf-8")).get("imported"), "and the library doesn't replace it")
 os.remove(coach._path())
 coach3, said3 = session({"shared_refs": False})
