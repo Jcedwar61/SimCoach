@@ -27,7 +27,7 @@ fixed it.
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.42)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.43)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
 
@@ -257,10 +257,11 @@ and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 ## What's new
 
-### What's new in the next release
+### What's new in 6.43
 
 **Fixed:**
 
+- **Shared laps:** the automatic check that adds them to the library stopped when 6.42 came out. It works again.
 - **Lap times:** when the sim's data drops out just before the line, a lap could count as seconds faster than it was. It's now
   timed to the line.
 - **First lap of a race:** after a long wait on the grid, a first lap that was cut short could become your reference.
