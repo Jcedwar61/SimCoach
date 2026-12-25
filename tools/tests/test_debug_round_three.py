@@ -611,4 +611,70 @@ for setting, change, want in (("Rear brake bias", "44.5% -> 45.5%", ("set", 54.5
     x = sc.SetupApplier.parse_items("Brakes", setting, change)[0]
     check((x["key"], x["op"], x["val"]) == ("brake_bias_pct",) + want, f"{setting} | {change} -> {want} (got {x['key'], x['op'], x['val']})")
 
+# --- 14. busy races, flags at one corner, a restart after rain -----------------------------------------------------------------
+r = Run(session="race", race_laps=30)
+r.until(4, 0.5)
+step, seen = r.c.update, []
+
+
+def held_up(f, now):
+    f.gap_ahead = 0.5
+    step(f, now)
+    seen.append((r.c.lap_no, tuple(r.c.focus)))
+
+
+r.c.update = held_up
+r.scale = 0.985
+r.until(9, 0.5)
+sc_say = [m for m in r.said if "held up in traffic" in m]
+tips = [f for _, f in dict(seen).items()]
+check(len(sc_say) >= 3 and len(set(tips)) >= 3, f"in a busy race the tip still follows the driving: {len(sc_say)}, {tips}")
+
+r = Run(session="race", race_laps=30)
+r.until(4, 0.5)
+k = len(r.c.history)
+r.kw["flag"] = "sc"
+n, beeps = len(r.said), len(r.tones)
+r.until(6, 0.9)
+check(not [m for m in r.said[n:] if re.search("deeper|arry|lost", m)] and len(r.tones) == beeps, f"no \"faster here\" and no beeps behind the safety car: {r.said[n:]}")
+lo, hi = sc._corner_window(r.c.corners[1])
+r = Run()
+r.until(4, 0.5)
+step2 = r.c.update
+
+
+def flagged(f, now):
+    f.flag = "yellow" if lo <= f.pct * sc.BINS <= hi else None
+    step2(f, now)
+
+
+r.c.update = flagged
+k = len(r.c.history)
+r.until(8, 0.5)
+laps = r.c.history[k + 1:]
+check(laps and all(sc.under_yellow(h, r.c.corners[1]) and not sc.under_yellow(h, r.c.corners[3]) for h in laps), "a flag at one corner leaves out that corner alone")
+check(len(sc._clean_segs(laps, 3, r.c.corners[3])) == len(laps) and not sc._clean_segs(laps, 1, r.c.corners[1]), "...in the goals too")
+check(r.c.start_drill(1, 3).startswith("Drill on"), "a drill")
+r.until(9, 0.5)
+check(r.c.drill["done"] == 0 and r.c.focus[0][0] == 1 and any("doesn't count for the drill" in m for m in r.said), "a flag at the drill's corner: the lap doesn't count, and it says so")
+
+r = Run(session="race", race_laps=30, rain=0.0)
+step3 = r.c.update
+r.c.update = lambda f, now: (setattr(f, "game", "AMS2"), step3(f, now))
+r.until(4, 0.5)
+r.kw["rain"], r.scale = 0.6, 0.88
+r.until(5, 0.5)
+r.kw["rain"] = 0.0
+r.until(5, 0.6)
+check(r.c._wet_left > 0.5, "still wet")
+r.c._start_new_session(r.c.last_frame)
+check(r.c._wet_left == 0, "a restart starts dry")
+
+for setting, change, want in (("Rear brake bias", "increase to 45.5% from 44.5%", ("set", 54.5)), ("Rear brake bias", "down 1%", ("delta", 1.0)),
+                              ("Rear brake bias", "decrease by 10%", ("delta", 10.0)), ("Rear brake bias", "1 click more", ("delta", -1.0))):
+    x = sc.SetupApplier.parse_items("Brakes", setting, change)[0]
+    check((x["key"], x["op"], x["val"]) == ("brake_bias_pct",) + want, f"{setting} | {change} -> {want} (got {x['key'], x['op'], x['val']})")
+for change in ("100% power", "95% pressure"):
+    check(all(x["key"] != "brake_bias_pct" for x in sc.SetupApplier.parse_items("Brakes", "Brakes", change)), f"Brakes | {change} isn't the bias")
+
 done()
