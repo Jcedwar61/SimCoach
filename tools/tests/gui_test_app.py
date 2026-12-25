@@ -175,11 +175,15 @@ def run():
         app.vars["deepseek_api_key"].set("dk")
         app.save_settings(quiet=True)
         check(saved.get("ai_provider") == "deepseek" and saved.get("deepseek_api_key") == "dk", "settings saved")
-        check(app.vars["ai_task_banter"].get() == "Main provider" and app.vars["ai_reports"].get()
+        check(app.vars["ai_task_banter"].get() == "Automatic" and app.vars["ai_reports"].get()
               and app.vars["ai_commands"].get(), "AI job settings shown with their defaults")
+        check(app.vars["ai_free_first"].get() and {"groq", "openrouter", "gemini"} <= set(app.key_entries), "free AI first, with a box for each free key")
+        app.vars["groq_api_key"].set(" gq ")
+        app.vars["ai_free_first"].set(False)
         app.vars["ai_task_banter"].set("DeepSeek")
         app.vars["ai_reports"].set(False)
         app.save_settings(quiet=True)
+        check(saved.get("groq_api_key") == "gq" and saved.get("ai_free_first") is False, "free key and the free-first switch saved")
         check(saved.get("ai_tasks") == {"banter": "deepseek"} and saved.get("ai_reports") is False,
               "a provider per job and the report analysis switch are saved")
         check(app.vars["briefing_mode"].get() == "Full once a day, then short" and app.vars["sheet_autopop"].get(),

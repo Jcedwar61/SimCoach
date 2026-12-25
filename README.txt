@@ -81,6 +81,9 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
+  - Free AI first (next release):
+    * SimCoach uses AI services with a free plan (Google Gemini, Groq, OpenRouter) before any paid key. Paid
+      keys still work. If a provider stops offering a model, SimCoach switches to another of theirs.
   - Fixed: AI features with a DeepSeek key (6.41):
     * DeepSeek set 24 July 2026 as the last day for the model SimCoach used by default (deepseek-chat).
       SimCoach now uses its replacement, deepseek-flash, and moves saved settings over by itself. OpenAI,
@@ -500,7 +503,7 @@ On track: live coaching & voice commands
     * Audio & display controls: "be quiet", "normal coaching", "talk more", "braking tones on / off / every
       corner", "split deltas on / off", "start capture", "stop capture"
     * Open questions ("where am I losing time?", "how do I fix understeer in Turn 3?"): answered using your
-      live session telemetry when an AI key (OpenAI, Google Gemini, DeepSeek or Anthropic) is configured in Settings.
+      live session telemetry when an AI key is in Settings (Google Gemini, Groq and OpenRouter have free ones).
     * Say it your way: with an AI key, a command worded loosely ("mate, give me a bit more chat", "pipe down
       for a while", "let's practise turn four for three laps") is recognised by the AI and run as the
       matching radio command. Only harmless commands can be picked this way; resetting your reference or
@@ -657,16 +660,21 @@ Tabs & settings
       it closes SimCoach and saves your session), What's new, or Not now (skips that
       version). If you run SimCoach from the zip folder instead of the installer, it offers Download.
       "Check now" checks straight away.
-    * Conversation (AI): pick the AI provider (OpenAI, Google Gemini, DeepSeek or Anthropic), paste its API key and
-      click "Test key". Keys are stored in %APPDATA%\SimCoach\config.json, encrypted so that only your
+    * Conversation (AI): free AI is used first. Click "Get a key" next to Gemini, Groq or OpenRouter, make a key on
+      their website, paste it in and click "Test my keys". One is enough; with more, SimCoach moves on when one
+      is busy or out of free requests for the day. OpenAI, DeepSeek and Anthropic (Claude) keys are optional and
+      paid, and are asked when no free one can answer ("Main provider" says which goes first). Untick "Use free
+      AI first" to ask your main provider first. A Gemini or Groq key is only free while billing is off on that
+      account. Free plans may keep and learn from what's sent: your questions and session data. On a free plan
+      with few requests a day, most crew banter uses the built-in lines. Keys are stored in %APPDATA%\SimCoach\config.json, encrypted so that only your
       Windows account on this PC can read them (or set the
-      OPENAI_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY or ANTHROPIC_API_KEY environment variable). With "try my other keys"
+      OPENAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY or ANTHROPIC_API_KEY environment variable). With "try my other keys"
       ticked, if the chosen provider is down or busy SimCoach asks the next one you have a key for.
       Online speech recognition always uses the OpenAI key.
       "Who does what" sends each job to the provider you choose: radio answers, crew banter, setup
       briefings, the session analysis and understanding commands (for example DeepSeek for the frequent,
-      cheap banter and OpenAI for answers). "Main provider" uses the one picked above; a job whose provider
-      has no key uses the main one. "Write a coach's analysis and practice plan into each report" adds an
+      cheap banter and OpenAI for answers). "Automatic" asks free AI first, then the main provider; so does
+      a job whose provider has no key. "Write a coach's analysis and practice plan into each report" adds an
       AI-written verdict, what went well, where the time goes and a practice plan to each Coach Report and
       after-race text (written in the background a few seconds after the report; after a race the coach
       also reads out the verdict and the first thing to practise). "Understand commands however I word

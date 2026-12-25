@@ -14,7 +14,7 @@ fixed it.
 ## Why SimCoach
 
 - **Keep your hands on the wheel:** the coach speaks its calls over the radio, and you talk back by holding a wheel button (F8 works too). Tyre temperatures, fuel and gap callouts arrive while you drive. The crew can play through a VR headset: pick it under Settings → Voice & audio.
-- **Free to use, no subscription:** SimCoach is a free, noncommercial project (see [LICENSE](LICENSE)). Its coaching runs on your PC. Its AI answers and written analysis use your own OpenAI, Google Gemini, DeepSeek or Anthropic (Claude) key, so you pay only the provider's usage costs, if any.
+- **Free to use, no subscription:** SimCoach is a free, noncommercial project (see [LICENSE](LICENSE)). Its coaching runs on your PC. Its AI answers and written analysis work with a free Google Gemini, Groq or OpenRouter key. OpenAI, DeepSeek and Anthropic (Claude) keys work too, and you pay the provider for what you use.
 - **Works offline where it can:** speech recognition runs on your PC. AI answers and the online voice engine need internet access.
 
 ## Built for Drivers
@@ -22,7 +22,7 @@ fixed it.
 * **Coaching from Lap One:** Includes a 1-minute pedal and wheel check, a plain-English Beginner Mode with 5 progressive first-hour lessons, and starter laps across 196 circuits and layouts—so you get real-time feedback right out of the box.
 * **Smart Race Etiquette:** Knows the difference between a flying lap and a wet track, safety car, or formation lap. It never holds ruined laps against your goals, ignores cars in the pit lane on the spotter, and cuts banter instantly when a flag or pit call matters.
 * **Local & Crash-Safe:** Coaching runs on your PC, and your telemetry stays there unless you add an AI key or share a lap. Your API keys are encrypted with Windows per-user security, updates are SHA-256 verified, and your lap history and button bindings are protected with atomic, crash-safe file writes.
-* **No Account or AI Key Required:** Ask core race engineer questions (fuel, laps left, position, weather, penalties) completely offline with zero AI setup—or mix and match OpenAI, Claude, Gemini, and DeepSeek to keep optional voice banter costs low.
+* **No Account or AI Key Required:** Ask core race engineer questions (fuel, laps left, position, weather, penalties) completely offline with zero AI setup—or add a free Gemini, Groq, or OpenRouter key for open questions. Paid OpenAI, Claude, and DeepSeek keys work too.
 * **Transparent Development:** The documentation says what each sim does and doesn't share, and releases come with honest "Known limits" notes so you always know what has and hasn't been tested.
 
 ## Download
@@ -47,7 +47,7 @@ show the same tabs in an earlier version (6.24).
 | ![Race setup sheet open over the Live tab, with a box to tick for each change](docs/media/setup-sheet.png) | ![Radio check: typed questions and the coach's answers](docs/media/radio-check.png) |
 | **Race setup sheet**: the pre-race plan, each change ready to apply in the sim. [Clip](docs/media/setup-sheet.mp4) | **Radio check**: ask the coach anything, typed or spoken, and hear the answer. [Clip](docs/media/radio-check.mp4) |
 | ![Laps and corners for the session](docs/media/laps.png) | ![Settings: voice, wheel buttons, AI provider and coaching](docs/media/settings.png) |
-| **Laps & corners**: every lap, with the time lost and the speed for each corner. | **Settings**: choose your AI provider (OpenAI, Gemini, DeepSeek or Claude), voice, wheel buttons and more. |
+| **Laps & corners**: every lap, with the time lost and the speed for each corner. | **Settings**: add a free or paid AI key, choose the voice, wheel buttons and more. |
 | ![Reference laps](docs/media/references.png) | ![Best laps](docs/media/best-laps.png) |
 | **References**: the reference laps the coach measures you against. | **Best laps**: your fastest laps, by track and car. |
 | ![Phone screen with live delta, lap, fuel and focus](docs/media/phone-screen.png) | ![The top of a Coach Report: best lap, pace against the target, consistency and the setup sheet](docs/media/reports.png) |
@@ -222,9 +222,9 @@ with SimHub. iRacing has no tyre calls, and the rally games have no spotter (see
   so the first word isn't lost.
 - **No AI key needed for the basics:** position, laps left, fuel, tyres, damage, gaps, rain, penalties, lap times, your goal,
   your consistency and what a racing term means.
-- **Optional AI:** with your own OpenAI, Google Gemini, DeepSeek or Anthropic (Claude) key you can ask anything, use commands in
-  your own words, and get a written analysis and practice plan in each report. Choose a provider for each job, with
-  automatic fallback to your other keys.
+- **Optional AI, free first:** ask anything, use commands in your own words, and get a written analysis and practice plan in
+  each report. A free Google Gemini, Groq or OpenRouter key is enough, and SimCoach uses free services before paid ones. You can
+  also add your own OpenAI, DeepSeek or Anthropic (Claude) key and choose who does each job.
 - **Voices:** Microsoft and Google voices online, or Kokoro, which runs on your PC. If the internet drops, the Windows voice takes
   over.
 
@@ -256,6 +256,28 @@ library's rules in [references/](references/), developer tools and the release c
 and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## What's new
+
+### What's new in the next release
+
+**New: free AI first**
+
+- SimCoach now uses AI services with a free plan before any paid key: **Google Gemini**, **Groq** and **OpenRouter**. One
+  free key is enough. Make it with the *Get a key* button in *Settings → Conversation (AI)*.
+- Add more than one, and SimCoach moves on when one is busy or has used up its free requests for the day.
+- **Paid keys still work:** OpenAI, DeepSeek and Claude answer when no free service can. To ask your paid provider first,
+  untick *Use free AI first*, or pick a provider for each job under *Who does what*.
+- **If you already have a Gemini key next to a paid one,** Gemini is now asked first. A Gemini or Groq key is only free while
+  billing is off on that account.
+- **Privacy:** free plans may keep and learn from what's sent, which is your questions and session data.
+- On a free plan with few requests a day, most crew banter uses SimCoach's built-in lines, so your questions don't run out.
+
+**Better:**
+
+- If a provider stops offering a model, SimCoach switches to another of theirs by itself.
+- When a provider hangs or is busy, the next one is asked sooner.
+- *Test my keys* checks every key you've entered at once.
+
+**Not tested:** checked with a stand-in for these services, not with real keys.
 
 ### What's new in 6.41
 

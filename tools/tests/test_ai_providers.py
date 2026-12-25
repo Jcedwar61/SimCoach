@@ -56,42 +56,50 @@ srv = HTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{srv.server_port}"
 P = sc.AI_PROVIDERS
+
+
+def ask(*a, **k):
+    sc._AI_REST.clear()             # each check starts with nobody resting after a failure
+    return sc.ai_chat_ex(*a, **k)
+
+
 msgs = [{"role": "user", "content": "hi"}]
-cfg = dict(sc.DEFAULT_CONFIG, ai_provider="openai", openai_api_key="k1", gemini_api_key="k2", deepseek_api_key="")
+# "Use free AI first" off: the main provider, then the others (test_free_ai covers it switched on)
+cfg = dict(sc.DEFAULT_CONFIG, ai_provider="openai", ai_free_first=False, openai_api_key="k1", gemini_api_key="k2", deepseek_api_key="")
 
 P["openai"]["base_url"], P["gemini"]["base_url"], P["deepseek"]["base_url"] = base + "/down/v1", base + "/noeffort/v1", base + "/ok/v1"
-r, who = sc.ai_chat_ex(cfg, msgs)
+r, who = ask(cfg, msgs)
 gem = [b for p, b in LOG if p.startswith("/noeffort")]
 check(who.startswith("Gemini") and "noeffort" in r, "OpenAI down -> falls back to Gemini")
 check(len(gem) == 2 and "reasoning_effort" in gem[0] and "reasoning_effort" not in gem[1], "unsupported option dropped and retried")
 
 try:
-    sc.ai_chat_ex(dict(cfg, ai_fallback=False), msgs)
+    ask(dict(cfg, ai_fallback=False), msgs)
     check(False, "fallback off -> error")
 except Exception as e:
     check("OpenAI" in sc.openai_problem(e, "openai"), "fallback off -> spoken error names OpenAI")
 
 P["openai"]["base_url"] = base + "/badkey/v1"
 try:
-    sc.ai_chat_ex(cfg, msgs)
+    ask(cfg, msgs)
     check(False, "bad key -> error")
 except Exception as e:
     check("API key" in sc.openai_problem(e, "openai"), "bad key -> no fallback, says check the key")
 
-r, who = sc.ai_chat_ex(dict(cfg, ai_provider="deepseek", deepseek_api_key="k3"), msgs)
+r, who = ask(dict(cfg, ai_provider="deepseek", deepseek_api_key="k3"), msgs)
 check(who == "DeepSeek deepseek-flash" and "max_tokens" in LOG[-1][1], "DeepSeek selected, uses max_tokens")
 check(LOG[-1][1].get("thinking") == {"type": "disabled"}, "DeepSeek answers straight away, without its thinking mode")
 P["deepseek"]["base_url"] = base + "/nothink/v1"
-r, who = sc.ai_chat_ex(dict(cfg, ai_provider="deepseek", deepseek_api_key="k3"), msgs)
+r, who = ask(dict(cfg, ai_provider="deepseek", deepseek_api_key="k3"), msgs)
 check("nothink" in r and "thinking" not in LOG[-1][1], "a DeepSeek model that doesn't take the thinking switch is asked again without it")
 P["deepseek"]["base_url"] = base + "/ok/v1"
 P["openai"]["base_url"] = base + "/ok/v1"
-sc.ai_chat_ex(cfg, msgs)
+ask(cfg, msgs)
 check("max_completion_tokens" in LOG[-1][1], "OpenAI uses max_completion_tokens")
 
 P["openai"]["base_url"], P["gemini"]["base_url"] = base + "/down/v1", base + "/badkey/v1"
 try:
-    sc.ai_chat_ex(cfg, msgs)
+    ask(cfg, msgs)
     check(False, "fallback with a bad key -> error")
 except Exception as e:
     check(sc.openai_problem(e, "openai").startswith("Gemini"), "error names the provider that failed last (Gemini)")
@@ -111,7 +119,7 @@ acfg = dict(sc.DEFAULT_CONFIG, ai_provider="anthropic", anthropic_api_key="ak", 
             gemini_api_key="", deepseek_api_key="")
 turns = [{"role": "system", "content": "SYS"}, {"role": "assistant", "content": "earlier"},
          {"role": "user", "content": "hi"}, {"role": "user", "content": "again"}]
-r, who = sc.ai_chat_ex(acfg, turns)
+r, who = ask(acfg, turns)
 body = LOG[-1][1]
 check(who.startswith("Claude claude-opus-5-5") and r.startswith("OK from /anth"), "Anthropic selected and answers")
 check(body.get("system") == "SYS" and len(body["messages"]) == 1 and body["messages"][0]["role"] == "user"
@@ -120,12 +128,12 @@ check(body.get("system") == "SYS" and len(body["messages"]) == 1 and body["messa
 check(body.get("output_config") == {"effort": "low"} and "thinking" not in body, "light thinking effort, no thinking override")
 
 P["anthropic"]["base_url"], P["openai"]["base_url"] = base + "/anthdown", base + "/ok/v1"
-r, who = sc.ai_chat_ex(dict(acfg, openai_api_key="k1"), msgs)
+r, who = ask(dict(acfg, openai_api_key="k1"), msgs)
 check(who.startswith("OpenAI"), "Anthropic overloaded -> falls back to OpenAI")
 
 P["anthropic"]["base_url"] = base + "/anthbad"
 try:
-    sc.ai_chat_ex(dict(acfg, openai_api_key="k1"), msgs)
+    ask(dict(acfg, openai_api_key="k1"), msgs)
     check(False, "Anthropic bad key -> error")
 except Exception as e:
     check(sc.openai_problem(e, "anthropic").startswith("Claude didn't accept the API key"),
@@ -133,7 +141,7 @@ except Exception as e:
 
 P["anthropic"]["base_url"] = base + "/anthcut"
 n0 = len(LOG)
-r, who = sc.ai_chat_ex(acfg, msgs, max_tokens=50)
+r, who = ask(acfg, msgs, max_tokens=50)
 check(r.startswith("OK from") and [b["max_tokens"] for _, b in LOG[n0:]] == [50, 1024],
       "reply cut off by thinking -> retried with a bigger budget")
 done()

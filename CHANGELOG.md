@@ -2,6 +2,28 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in the next release
+
+**New: free AI first**
+
+- SimCoach now uses AI services with a free plan before any paid key: **Google Gemini**, **Groq** and **OpenRouter**. One
+  free key is enough. Make it with the *Get a key* button in *Settings → Conversation (AI)*.
+- Add more than one, and SimCoach moves on when one is busy or has used up its free requests for the day.
+- **Paid keys still work:** OpenAI, DeepSeek and Claude answer when no free service can. To ask your paid provider first,
+  untick *Use free AI first*, or pick a provider for each job under *Who does what*.
+- **If you already have a Gemini key next to a paid one,** Gemini is now asked first. A Gemini or Groq key is only free while
+  billing is off on that account.
+- **Privacy:** free plans may keep and learn from what's sent, which is your questions and session data.
+- On a free plan with few requests a day, most crew banter uses SimCoach's built-in lines, so your questions don't run out.
+
+**Better:**
+
+- If a provider stops offering a model, SimCoach switches to another of theirs by itself.
+- When a provider hangs or is busy, the next one is asked sooner.
+- *Test my keys* checks every key you've entered at once.
+
+**Not tested:** checked with a stand-in for these services, not with real keys.
+
 ## What's new in 6.41
 
 **Fixed: AI features with a DeepSeek key**
