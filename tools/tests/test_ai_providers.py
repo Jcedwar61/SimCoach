@@ -1,6 +1,7 @@
 """AI providers: routing, fallback to other keys, dropping an unsupported option, errors naming the right provider.
 Runs against a local stand-in for the OpenAI-style and Anthropic Messages APIs (no real keys or network)."""
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -44,6 +45,8 @@ class H(BaseHTTPRequestHandler):
             return send(401, {"error": {"message": "bad key"}})
         if "reasoning_effort" in body and self.path.startswith("/noeffort"):
             return send(400, {"error": {"message": 'Unknown name "reasoning_effort": Cannot find field.'}})
+        if "thinking" in body and self.path.startswith("/nothink"):
+            return send(400, {"error": {"message": "Unknown parameter: thinking"}})
         send(200, {"id": "x", "object": "chat.completion", "created": 0, "model": body["model"],
                    "choices": [{"index": 0, "finish_reason": "stop",
                                 "message": {"role": "assistant", "content": f"OK from {self.path}"}}]})
@@ -76,7 +79,12 @@ except Exception as e:
     check("API key" in sc.openai_problem(e, "openai"), "bad key -> no fallback, says check the key")
 
 r, who = sc.ai_chat_ex(dict(cfg, ai_provider="deepseek", deepseek_api_key="k3"), msgs)
-check(who == "DeepSeek deepseek-chat" and "max_tokens" in LOG[-1][1], "DeepSeek selected, uses max_tokens")
+check(who == "DeepSeek deepseek-flash" and "max_tokens" in LOG[-1][1], "DeepSeek selected, uses max_tokens")
+check(LOG[-1][1].get("thinking") == {"type": "disabled"}, "DeepSeek answers straight away, without its thinking mode")
+P["deepseek"]["base_url"] = base + "/nothink/v1"
+r, who = sc.ai_chat_ex(dict(cfg, ai_provider="deepseek", deepseek_api_key="k3"), msgs)
+check("nothink" in r and "thinking" not in LOG[-1][1], "a DeepSeek model that doesn't take the thinking switch is asked again without it")
+P["deepseek"]["base_url"] = base + "/ok/v1"
 P["openai"]["base_url"] = base + "/ok/v1"
 sc.ai_chat_ex(cfg, msgs)
 check("max_completion_tokens" in LOG[-1][1], "OpenAI uses max_completion_tokens")
@@ -88,6 +96,14 @@ try:
 except Exception as e:
     check(sc.openai_problem(e, "openai").startswith("Gemini"), "error names the provider that failed last (Gemini)")
 check(sc.ai_key(dict(sc.DEFAULT_CONFIG, ai_provider="gemini")) == "", "no Gemini key by default")
+
+# settings saved with a model name DeepSeek has switched off move to the current one; a working choice stays
+os.makedirs(os.path.dirname(sc.CONFIG_PATH), exist_ok=True)
+for old, want in (("deepseek-chat", "deepseek-flash"), ("deepseek-reasoner", "deepseek-flash"), ("deepseek-v4-pro", "deepseek-v4-pro")):
+    with open(sc.CONFIG_PATH, "w", encoding="utf-8") as fh:
+        json.dump({"ai_provider": "deepseek", "deepseek_model": old}, fh)
+    got = sc.load_config()["deepseek_model"]
+    check(got == want, f"saved DeepSeek model {old} -> {got}")
 
 # --- Anthropic (Claude) through its own SDK --------------------------------------------------------------------
 P["anthropic"]["base_url"] = base + "/anth"

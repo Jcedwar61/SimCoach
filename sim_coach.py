@@ -98,7 +98,7 @@ DEFAULT_CONFIG = {
     "gemini_api_key": "",
     "gemini_model": "gemini-3.5-flash",
     "deepseek_api_key": "",
-    "deepseek_model": "deepseek-chat",
+    "deepseek_model": "deepseek-flash",
     "anthropic_api_key": "",
     "anthropic_model": "claude-opus-5-5",
     "ai_tasks": {},
@@ -176,9 +176,10 @@ def fuel_unit(game, n=None):
 
 OPENAI_MODELS = ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.6-luna"]
 GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview", "gemini-flash-latest"]
-DEEPSEEK_MODELS = ["deepseek-chat", "deepseek-flash", "deepseek-v4-pro", "deepseek-reasoner"]
+DEEPSEEK_MODELS = ["deepseek-flash", "deepseek-v4-pro"]
 ANTHROPIC_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
 RETIRED_OPENAI_MODELS = ("gpt-4o", "gpt-4.1", "gpt-4-", "gpt-3.5")
+RETIRED_DEEPSEEK_MODELS = ("deepseek-chat", "deepseek-reasoner")     # DeepSeek switched both names off on 24 July 2026
 WHISPER_MODELS = [("Balanced (small.en)", "small.en"), ("Fastest (base.en)", "base.en"),
                   ("Most accurate (medium.en)", "medium.en"), ("OpenAI online (uses key)", "openai")]
 
@@ -600,6 +601,8 @@ def load_config():
             continue
         cfg[f"{p}_api_key"] = (cfg.get(f"{p}_api_key") or "").strip()
         cfg[f"{p}_model"] = (cfg.get(f"{p}_model") or "").strip() or DEFAULT_CONFIG[f"{p}_model"]
+    if cfg["deepseek_model"].lower() in RETIRED_DEEPSEEK_MODELS:
+        cfg["deepseek_model"] = DEFAULT_CONFIG["deepseek_model"]
     tasks = cfg.get("ai_tasks") if isinstance(cfg.get("ai_tasks"), dict) else {}
     cfg["ai_tasks"] = {t: p for t, p in tasks.items() if t in AI_TASKS and isinstance(p, str) and p in AI_PROVIDERS}
     sl = cfg.get("shared_laps")
@@ -17594,7 +17597,8 @@ AI_PROVIDERS = OrderedDict((
                 "tokens": "max_tokens", "extra": {"reasoning_effort": "low"}}),
     ("deepseek", {"name": "DeepSeek", "label": "DeepSeek", "base_url": "https://api.deepseek.com",
                   "env": "DEEPSEEK_API_KEY", "models": DEEPSEEK_MODELS,
-                  "key_url": "https://platform.deepseek.com/api_keys", "tokens": "max_tokens", "extra": {}}),
+                  "key_url": "https://platform.deepseek.com/api_keys", "tokens": "max_tokens",
+                  "extra": {"thinking": {"type": "disabled"}}}),     # on by default there: slow, and it eats the short budgets
     ("anthropic", {"name": "Claude", "label": "Anthropic (Claude)", "base_url": None, "sdk": "anthropic",
                    "env": "ANTHROPIC_API_KEY", "models": ANTHROPIC_MODELS,
                    "key_url": "https://console.anthropic.com/settings/keys", "tokens": "max_tokens", "extra": {}}),
