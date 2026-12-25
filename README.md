@@ -17,6 +17,14 @@ fixed it.
 - **Free to use, no subscription:** SimCoach is a free, noncommercial project (see [LICENSE](LICENSE)). Its coaching runs on your PC. Its AI answers and written analysis use your own OpenAI, Google Gemini, DeepSeek or Anthropic (Claude) key, so you pay only the provider's usage costs, if any.
 - **Works offline where it can:** speech recognition runs on your PC. AI answers and the online voice engine need internet access.
 
+## Built for Drivers
+
+* **Coaching from Lap One:** Includes a 1-minute pedal and wheel check, a plain-English Beginner Mode with 5 progressive first-hour lessons, and starter laps across 196 circuits and layouts—so you get real-time feedback right out of the box.
+* **Smart Race Etiquette:** Knows the difference between a flying lap and a wet track, safety car, or formation lap. It never holds ruined laps against your goals, ignores cars in the pit lane on the spotter, and cuts banter instantly when a flag or pit call matters.
+* **Local & Crash-Safe:** Coaching runs on your PC, and your telemetry stays there unless you add an AI key or share a lap. Your API keys are encrypted with Windows per-user security, updates are SHA-256 verified, and your lap history and button bindings are protected with atomic, crash-safe file writes.
+* **No Account or AI Key Required:** Ask core race engineer questions (fuel, laps left, position, weather, penalties) completely offline with zero AI setup—or mix and match OpenAI, Claude, Gemini, and DeepSeek to keep optional voice banter costs low.
+* **Transparent Development:** The documentation says what each sim does and doesn't share, and releases come with honest "Known limits" notes so you always know what has and hasn't been tested.
+
 ## Download
 
 - **[Download SimCoach-Setup.exe (Windows Installer, v6.40)](SimCoach-Setup.exe)**: free, no admin rights needed
