@@ -2,7 +2,7 @@
 
 Every release, newest first. The README has the latest one.
 
-## What's new in the next release
+## What's new in 6.42
 
 **New: free AI first**
 
@@ -14,15 +14,26 @@ Every release, newest first. The README has the latest one.
 - **If you already have a Gemini key next to a paid one,** Gemini is now asked first. A Gemini or Groq key is only free while
   billing is off on that account.
 - **Privacy:** free plans may keep and learn from what's sent, which is your questions and session data.
-- On a free plan with few requests a day, most crew banter uses SimCoach's built-in lines, so your questions don't run out.
+- With a Gemini or OpenRouter key, most crew banter uses SimCoach's built-in lines, so your questions don't run out. For more
+  AI banter, pick a provider for *Crew banter* under *Who does what*.
 
 **Better:**
 
 - If a provider stops offering a model, SimCoach switches to another of theirs by itself.
-- When a provider hangs or is busy, the next one is asked sooner.
+- When a provider hangs, is busy, or sends a report or setup SimCoach can't use, the next one is asked. When the only one
+  you have is busy, SimCoach says so at once instead of going quiet.
 - *Test my keys* checks every key you've entered at once.
 
+**Fixed:**
+
+- Setup sheet: "Both fronts: -0.1" and "Both rears: +0.2", written without *psi*, changed all four tyres. Now they change
+  only the two named.
+
 **Not tested:** checked with a stand-in for these services, not with real keys.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
+**[Support SimCoach on Patreon](https://www.patreon.com/cw/SimCoachAI)** · **[My mods on OverTake.gg](https://www.overtake.gg/downloads/authors/jcedwar61.4479010/)**
 
 ## What's new in 6.41
 

@@ -115,7 +115,7 @@ for old, want in (("deepseek-chat", "deepseek-flash"), ("deepseek-reasoner", "de
 
 # --- Anthropic (Claude) through its own SDK --------------------------------------------------------------------
 P["anthropic"]["base_url"] = base + "/anth"
-acfg = dict(sc.DEFAULT_CONFIG, ai_provider="anthropic", anthropic_api_key="ak", openai_api_key="",
+acfg = dict(sc.DEFAULT_CONFIG, ai_provider="anthropic", ai_free_first=False, anthropic_api_key="ak", openai_api_key="",
             gemini_api_key="", deepseek_api_key="")
 turns = [{"role": "system", "content": "SYS"}, {"role": "assistant", "content": "earlier"},
          {"role": "user", "content": "hi"}, {"role": "user", "content": "again"}]

@@ -71,7 +71,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.41"
+APP_VERSION = "6.42"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -573,7 +573,8 @@ def load_config():
             if d and "simple_view" not in d:
                 cfg["simple_view"] = False      # an existing install keeps every tab it had (switch with the button)
             if d.get("ai_fallback") is False and "ai_free_first" not in d:
-                cfg["ai_free_first"] = False    # they chose to use one provider only
+                main = d.get("ai_provider") if d.get("ai_provider") in tuple(AI_PROVIDERS) else "openai"      # they chose to use one provider only (if it can be used)
+                cfg["ai_free_first"] = not (d.get(f"{main}_api_key") or os.environ.get(f"{main.upper()}_API_KEY"))
             if d.get("overlay_pedals") is False:
                 for k in ("overlay_steer", "overlay_radar", "overlay_tyres"):     # a small overlay stays small
                     cfg[k] = d.get(k, False)
@@ -11629,6 +11630,9 @@ class Coach:
             except Exception as e:
                 self.log(f"AI session analysis unavailable ({openai_problem(e, ai_provider(self.cfg, 'report'))})")
                 a = None
+            else:
+                if a is None:
+                    self.log(f"AI session analysis left out: {who}'s reply couldn't be used.")
             finally:
                 with self.lock:
                     self._ai_analysis_busy = False
@@ -13135,6 +13139,7 @@ class Coach:
                 self.cfg,
                 [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
                 max_tokens=700, task="setup",
+                usable=lambda t: None not in parse_setup_dialogue(t, None, None),
             )
             s_out, c_out = parse_setup_dialogue(raw, fallback_strat, fallback_coach)
             if s_out == fallback_strat or c_out == fallback_coach:
@@ -17751,13 +17756,13 @@ def _anthropic_turns(messages):
     return system, turns
 
 
-def anthropic_chat(key, model, messages, max_tokens=300, timeout=20.0, retries=1):
+def anthropic_chat(key, model, messages, max_tokens=300, timeout=20.0):
     """Claude's reply text. Claude thinks before it answers (always on for claude-opus-5-5), and that thinking
     counts toward max_tokens, so a small budget can come back cut off: retried once with a bigger budget, then
     raised as OpenAIReplyError (same rules as openai_chat)."""
     spec = AI_PROVIDERS["anthropic"]
     name = spec["name"]
-    client = anthropic_client(key, spec["base_url"]).with_options(timeout=timeout, max_retries=retries)
+    client = anthropic_client(key, spec["base_url"]).with_options(timeout=timeout, max_retries=0)
     system, turns = _anthropic_turns(messages)
     if not turns:
         raise OpenAIReplyError(f"{name} got nothing to answer. Try again.")
@@ -17781,16 +17786,16 @@ def anthropic_chat(key, model, messages, max_tokens=300, timeout=20.0, retries=1
                                if cut else f"{name} sent an empty answer. Try again.")
 
 
-def openai_chat(key, model, messages, max_tokens=300, timeout=20.0, provider="openai", retries=1):
+def openai_chat(key, model, messages, max_tokens=300, timeout=20.0, provider="openai"):
     """Chat completion text from any provider in AI_PROVIDERS (Anthropic goes through its own SDK). max_completion_tokens
     counts a reasoning model's thinking too, so a small budget can come back empty or cut off: that is retried once
     with a bigger budget, then raised as OpenAIReplyError (never returned as '' or as half a sentence to be spoken)."""
     import openai
     spec = AI_PROVIDERS.get(provider) or AI_PROVIDERS["openai"]
     if spec.get("sdk") == "anthropic":
-        return anthropic_chat(key, model, messages, max_tokens=max_tokens, timeout=timeout, retries=retries)
+        return anthropic_chat(key, model, messages, max_tokens=max_tokens, timeout=timeout)
     name = spec["name"]
-    client = openai_client(key, spec["base_url"]).with_options(timeout=timeout, max_retries=retries)
+    client = openai_client(key, spec["base_url"]).with_options(timeout=timeout, max_retries=0)
     kw = {"model": model, "messages": messages}
     extra = dict(spec["extra"])
     param = [spec["tokens"]]
@@ -17811,6 +17816,8 @@ def openai_chat(key, model, messages, max_tokens=300, timeout=20.0, provider="op
                 extra.pop(bad)
 
     budgets = (max_tokens, max(1024, max_tokens * 4))
+    if spec.get("free"):            # their models think first: room for that at once, as a second try costs a request of the day's few
+        budgets = (max(1024, max_tokens * 2), max(4096, max_tokens * 4))
     for attempt, budget in enumerate(budgets):
         r = request(budget)
         if not r.choices:
@@ -17861,22 +17868,29 @@ def _per_day(e):
     return re.search(r"per.?day|\((?:rpd|tpd)\)", f"{e} {getattr(e, 'body', None) or ''}".lower()) is not None
 
 
-def _ai_rest_for(e):
-    """Seconds to leave a provider alone after this failure."""
-    code = getattr(e, "status_code", None)
-    if code in (401, 403) or (code == 429 and _per_day(e)):
-        return 3600.0
+def _retry_after(e):
+    """Seconds the provider asked us to wait (0 when it didn't say)."""
     try:
         wait = float(e.response.headers.get("retry-after") or 0)
     except Exception:
-        wait = 0.0
-    return min(3600.0, max(60.0, wait)) if math.isfinite(wait) else 60.0
+        return 0.0
+    return wait if math.isfinite(wait) and wait > 0 else 0.0
+
+
+def _ai_rest_for(e):
+    """Seconds to leave a provider alone after this failure."""
+    code, wait = getattr(e, "status_code", None), _retry_after(e)
+    if _out_of_credit(e):
+        return 600.0                    # they may top it up while driving
+    if code in (401, 403) or (code == 429 and _per_day(e) and wait < 60):
+        return 3600.0
+    return min(3600.0, max(60.0, wait))
 
 
 def ai_order(cfg, task=None):
     """Providers to try, in order: the one chosen for this job, then (with 'ai_free_first' on) those with a free plan,
-    then the main one, then (with fallback on) any other with a key. One without a key is left out, and so is one that
-    was just busy or out of free requests, unless nothing else is left."""
+    then the main one, then (with fallback on) any other with a key. One without a key is left out; one that just failed
+    (busy, out of free requests) goes to the back for a while."""
     cfg = cfg or {}
     chosen = (cfg.get("ai_tasks") or {}).get(task) if task else None
     main = ai_provider(cfg)
@@ -17891,7 +17905,7 @@ def ai_order(cfg, task=None):
         order += list(AI_PROVIDERS)
     order = [p for p in OrderedDict.fromkeys(order) if ai_key(cfg, p)] or [main]
     now = time.monotonic()
-    return [p for p in order if _AI_REST.get((p, ai_key(cfg, p)), 0.0) <= now] or order
+    return sorted(order, key=lambda p: _AI_REST.get((p, ai_key(cfg, p)), 0.0) > now)      # (keeps the order otherwise)
 
 
 def ai_first(cfg, task=None):
@@ -17901,16 +17915,31 @@ def ai_first(cfg, task=None):
 
 def ai_spare_banter(cfg):
     """True when crew banter would use up a small free allowance that radio answers need."""
-    return bool(cfg.get("ai_free_first", True) and not (cfg.get("ai_tasks") or {}).get("banter")
-                and AI_PROVIDERS[ai_first(cfg, "banter")].get("few"))
+    p = ai_first(cfg, "banter")
+    return bool(AI_PROVIDERS[p].get("few") and p != (cfg.get("ai_tasks") or {}).get("banter")
+                and (cfg.get("ai_free_first", True) or p != ai_provider(cfg)))
 
 
-def _ai_ask(cfg, p, messages, max_tokens, timeout, retries):
+def _ai_try(key, p, model, messages, max_tokens, timeout, again):
+    """One request; 'again': a dropped line, a server error or a very short wait is tried a second time. (The packages' own
+    retry would sleep for as long as the provider asks, up to minutes of silence.)"""
+    try:
+        return openai_chat(key, model, messages, max_tokens=max_tokens, timeout=timeout, provider=p)
+    except Exception as e:
+        wait = max(0.5, _retry_after(e))
+        if (not again or wait > 3 or not _ai_transient(e) or _model_gone(e) or _out_of_credit(e) or _per_day(e)
+                or getattr(e, "status_code", None) == 413 or type(e).__name__ == "APITimeoutError"):
+            raise
+    time.sleep(wait)
+    return openai_chat(key, model, messages, max_tokens=max_tokens, timeout=timeout, provider=p)
+
+
+def _ai_ask(cfg, p, messages, max_tokens, timeout, again):
     """One provider's reply. If it no longer has the model in Settings, its other models are tried, and the one that
     answers is used from then on."""
     key, model = ai_key(cfg, p), ai_model(cfg, p)
     try:
-        return openai_chat(key, model, messages, max_tokens=max_tokens, timeout=timeout, provider=p, retries=retries)
+        return _ai_try(key, p, model, messages, max_tokens, timeout, again)
     except Exception as e:
         if not _model_gone(e):
             raise
@@ -17918,7 +17947,7 @@ def _ai_ask(cfg, p, messages, max_tokens, timeout, retries):
             if other == model:
                 continue
             try:
-                text = openai_chat(key, other, messages, max_tokens=max_tokens, timeout=timeout, provider=p, retries=retries)
+                text = _ai_try(key, p, other, messages, max_tokens, timeout, again)
             except Exception as e2:
                 if _model_gone(e2):
                     continue
@@ -17929,30 +17958,37 @@ def _ai_ask(cfg, p, messages, max_tokens, timeout, retries):
         raise
 
 
-def ai_chat_ex(cfg, messages, max_tokens=300, timeout=20.0, task=None):
+# With someone else to ask, a driver waiting for an answer isn't kept waiting by one that hangs (seconds).
+_AI_PATIENCE = {"chat": 12.0, "banter": 12.0, "setup": 15.0}
+
+
+def ai_chat_ex(cfg, messages, max_tokens=300, timeout=20.0, task=None, usable=None):
     """(reply, 'Provider model') from the first provider in ai_order that answers. A network, rate-limit or server
-    failure moves on to the next one, so the radio keeps working. A free service that was only asked because it's free
-    is passed over whatever is wrong with it. A failure carries .ai_provider (the provider that failed last) so the
-    spoken explanation names the right one."""
+    failure moves on to the next one, so the radio keeps working; with free AI first, so does anything else that's wrong
+    with one. usable(text): False for a reply that can't be used, and the next is asked for a better one. A failure
+    carries .ai_provider (the provider that failed last) so the spoken explanation names the right one."""
     order = ai_order(cfg, task)
-    picked = {ai_provider(cfg, task), ai_provider(cfg)}
     for i, p in enumerate(order):
         last = i == len(order) - 1
+        name = AI_PROVIDERS[p]["name"]
         try:
-            # With someone else to ask, a driver waiting for an answer isn't kept waiting by one that hangs.
-            wait = timeout if last or task not in ("chat", "banter") else min(timeout, 12.0)
-            return _ai_ask(cfg, p, messages, max_tokens, wait, 1 if last else 0), ai_label(cfg, p)
+            text = _ai_ask(cfg, p, messages, max_tokens, timeout if last else min(timeout, _AI_PATIENCE.get(task, timeout)), last)
+            if last or usable is None or usable(text):
+                _AI_REST.pop((p, ai_key(cfg, p)), None)
+                return text, ai_label(cfg, p)
+            why = "its reply couldn't be used"
         except Exception as e:
             try:
                 e.ai_provider = p
             except Exception:
                 pass
-            bonus = p not in picked and bool(AI_PROVIDERS[p].get("free")) and bool(cfg.get("ai_free_first", True))
-            if not isinstance(e, OpenAIReplyError) and (bonus or _ai_transient(e)) and not _model_gone(e):
+            on = _ai_transient(e) or bool(cfg.get("ai_free_first", True))
+            if on and not isinstance(e, OpenAIReplyError) and not _model_gone(e):
                 _AI_REST[(p, ai_key(cfg, p))] = time.monotonic() + _ai_rest_for(e)
-            if last or not (bonus or _ai_transient(e)):
+            if last or not on:
                 raise
-            file_log(f"{AI_PROVIDERS[p]['name']} couldn't answer ({type(e).__name__}); asking {AI_PROVIDERS[order[i + 1]]['name']}.")
+            why = openai_problem(e, p)
+        file_log(f"{name}: {why} Asking {AI_PROVIDERS[order[i + 1]]['name']} instead.")
 
 
 def ai_chat(cfg, messages, max_tokens=300, timeout=20.0, task=None):
@@ -18002,7 +18038,7 @@ def ai_session_analysis(cfg, data):
     raw, who = ai_chat_ex(cfg, [{"role": "system", "content": ANALYSIS_PROMPT.format(persona=persona, name=name)},
                                 {"role": "user", "content": "SESSION DATA: " + json.dumps(data, separators=(",", ":"),
                                                                                            default=str)}],
-                          max_tokens=900, timeout=45.0, task="report")
+                          max_tokens=900, timeout=45.0, task="report", usable=lambda t: parse_analysis(t) is not None)
     return parse_analysis(raw), who
 
 
@@ -18083,12 +18119,16 @@ def openai_problem(e, provider="openai"):
         return f"{name} couldn't find that model. Check it in Settings."
     if isinstance(e, openai.RateLimitError):
         if (AI_PROVIDERS.get(provider) or {}).get("free") and _per_day(e):
+            if re.search(r"(?:retry|try again) in \d+[hm]", msg):         # minutes or hours: a rolling day. Seconds say nothing.
+                return f"The free {name} requests are used up for now. Try again a bit later."
             return f"Today's free {name} requests are used up. They come back tomorrow."
         if ("quota" in msg or "billing" in msg or "balance" in msg) and not re.search(r"free.?tier|per.?min|(?:retry|try again) in|rate_limit_exceeded", msg):
             return f"The {name} account is out of credit. Top it up, then try again."
         return f"{name} is rate limiting us. Give it a few seconds."
     if isinstance(e, openai.APIStatusError) and _out_of_credit(e):
         return f"The {name} account is out of credit. Top it up, then try again."
+    if getattr(e, "status_code", None) == 413:
+        return f"That was too much for {name} in one go. Try a shorter question."
     if isinstance(e, openai.APIConnectionError):
         return f"Can't reach {name} right now. Check the internet connection."
     if isinstance(e, openai.BadRequestError):
@@ -18926,7 +18966,7 @@ class SetupApplier:
         m_end = re.search(r"(?:\b(?:for|on|at|to)\s+(?:the\s+)?|\(\s*)((?:front|rear)s?)(?:\s+(?:only|axle|bars?|tyres?|end|dampers?|arb))?\s*(?:$|[,;:.)])", c_low)
         m_first = re.search(r"\b(?:front|rear)s?\s+\d", c_low)         # "Front 26.5, rear 25.5 psi": the first one named
         m_head = re.match(r"\s*((?:\S+\s+){0,3}?(?:front|rear)\b[^:,;]{0,24}?)(?::|\s[-\u2013\u2014]\s)", c_low)     # "Rear anti-roll bar: soften 1 click"
-        end_w = r"(?:just\s+|only\s+)?(?:the\s+)?((?:front|rear)s?)(?:\s+(?:only|axle|bars?|tyres?|end|dampers?|arb))?"
+        end_w = r"(?:just\s+|only\s+)?(?:both\s+)?(?:the\s+)?((?:front|rear)s?)(?:\s+(?:only|axle|bars?|tyres?|end|dampers?|arb))?"
         m_tail = re.search(r"(?:[,;]|\s[-\u2013\u2014]\s)\s*" + end_w + r"\s*$", c_low)          # "+1 click, rear only"
         m_open = re.match(r"\s*" + end_w + r"\s*(?:\([^)]*\)\s*)?(?:[:,;]|\s[-\u2013\u2014]\s)", c_low)     # "Rears: -0.3 psi", "Front (turn-in): soften 1 click"
         if m_first and ("front" in lead_s or "rear" in lead_s):
@@ -22273,8 +22313,7 @@ class Conversation:
             self.voice.say(msg, now(), "answer")
             self.overlay.post(rc_t=now(), rc_reply=msg, rc_ai_fail="No AI key yet")
             return
-        model = ai_model(self.cfg, prov)
-        self.overlay.post(rc_t=now(), rc_thinking=model)
+        self.overlay.post(rc_t=now(), rc_thinking=ai_label(self.cfg, prov))
         t0 = now()
         with self._lock:
             recent = list(self.history[-6:])
@@ -22309,8 +22348,7 @@ class Conversation:
     def _ask_openai_setup(self, text):
         """Collaborative Strategist + Coach race setup recommendation powered by the chosen AI."""
         now = time.monotonic
-        model = ai_model(self.cfg, ai_first(self.cfg, "setup"))
-        self.overlay.post(rc_t=now(), rc_thinking=f"{model} (Strategist + Coach setup)")
+        self.overlay.post(rc_t=now(), rc_thinking=f"{ai_label(self.cfg, ai_first(self.cfg, 'setup'))} (Strategist + Coach setup)")
         t0 = now()
         s_line, c_line = self.coach.collaborate_race_setup(
             self.coach.last_frame, t0, speak=False, use_openai=True, user_query=text
@@ -25878,7 +25916,7 @@ class App:
             self._rc_line("You", kw["rc_heard"], "you", kw.get("rc_stt", ""))
             self._rc_set("ai", "busy", "Thinking…")
         if "rc_thinking" in kw:
-            self._rc_set("ai", "busy", f"Asking {AI_PROVIDERS[ai_first(self.cfg, 'chat')]['name']} {kw['rc_thinking']}…")
+            self._rc_set("ai", "busy", f"Asking {kw['rc_thinking']}…")
         if "rc_reply" in kw:
             fail = kw.get("rc_ai_fail")
             self._rc_set("ai", "bad" if fail else "ok", (fail or kw.get("rc_ai", "")) + ("" if fail else " ✓"))
@@ -27633,17 +27671,21 @@ class App:
             return
         self.key_lbl.configure(text="Testing…")
         out = {}
+        self._key_test = out            # an older test still waiting for an answer doesn't write over this one
 
         def work(pid, key, model):
             name = AI_PROVIDERS[pid]["name"]
+            one = {f"{pid}_api_key": key, f"{pid}_model": model}
             try:
-                openai_chat(key, model, [{"role": "user", "content": "Reply with the word OK."}], max_tokens=16, provider=pid)
+                _ai_ask(one, pid, [{"role": "user", "content": "Reply with the word OK."}], 16, 20.0, True)
                 _AI_REST.pop((pid, key), None)
-                line = f"{name}: works with {model} ✓"
+                line = f"{name}: works with {ai_model(one, pid)} ✓"
             except Exception as e:
                 self.log(f"{name} key test failed: {type(e).__name__}: {e}")
                 line = f"{name}: {openai_problem(e, pid).replace(' Check it in Settings.', '')}"
             out[pid] = line
+            if self._key_test is not out:
+                return
             self.post(keytest="\n".join(out.get(p, f"{AI_PROVIDERS[p]['name']}: testing…") for p, _k, _m in jobs))
         for j in jobs:
             threading.Thread(target=work, args=j, daemon=True, name=f"test-ai-key-{j[0]}").start()

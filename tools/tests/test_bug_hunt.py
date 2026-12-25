@@ -2584,6 +2584,9 @@ for a_, s_, ch in (("Tyres", "Second stint tyre", "Hard"), ("Tyres", "Stint 2 co
                    ("Tyres", "Rivals", "Most starting on softs"), ("Tyres", "Rival tyres", "Softs"), ("Tyres", "Warm-up", "Hards need two laps"), ("Tyres", "Wear", "Softs drop off after 12 laps"),
                    ("Brakes", "Braking", "Brake early into T1 on cold tyres"), ("Brakes", "Braking points", "Brake at the 100 board for T1")):
     check(item(a_, s_, ch)[0] == "custom", f"{a_} | {s_} | {ch!r} is a note (got {item(a_, s_, ch)})")
+for ch, want in (("Both fronts: -0.1", ("press_front", "delta", -0.1)), ("Both rears: +0.2", ("press_rear", "delta", 0.2)),
+                 ("Both the fronts: -0.1", ("press_front", "delta", -0.1)), ("Both: -0.1", ("press_all", "delta", -0.1))):
+    check(item("Tyres", "Starting pressures", ch) == want, f"Starting pressures | {ch} -> {want} (got {item('Tyres', 'Starting pressures', ch)})")
 check(item("Aero", "Rear wing", "Down 2") == ("rear_wing", "delta", -2), "Rear wing | Down 2")
 check(item("Strategy", "Pit strategy", "Not stopping") == ("pit_stops", "set", 0), "Pit strategy | Not stopping")
 check(item("Strategy", "Stint 1", "Softs, 18 laps") == ("tyre_compound", "set", "slick"), "Stint 1 | Softs, 18 laps")

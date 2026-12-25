@@ -81,7 +81,7 @@ One-time game settings
 
 What's new (latest updates)
 ---------------------------
-  - Free AI first (next release):
+  - Free AI first (6.42):
     * SimCoach uses AI services with a free plan (Google Gemini, Groq, OpenRouter) before any paid key. Paid
       keys still work. If a provider stops offering a model, SimCoach switches to another of theirs.
   - Fixed: AI features with a DeepSeek key (6.41):
@@ -665,8 +665,8 @@ Tabs & settings
       is busy or out of free requests for the day. OpenAI, DeepSeek and Anthropic (Claude) keys are optional and
       paid, and are asked when no free one can answer ("Main provider" says which goes first). Untick "Use free
       AI first" to ask your main provider first. A Gemini or Groq key is only free while billing is off on that
-      account. Free plans may keep and learn from what's sent: your questions and session data. On a free plan
-      with few requests a day, most crew banter uses the built-in lines. Keys are stored in %APPDATA%\SimCoach\config.json, encrypted so that only your
+      account. Free plans may keep and learn from what's sent: your questions and session data. With a
+      Gemini or OpenRouter key, most crew banter uses the built-in lines unless you pick a provider for it. Keys are stored in %APPDATA%\SimCoach\config.json, encrypted so that only your
       Windows account on this PC can read them (or set the
       OPENAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY or ANTHROPIC_API_KEY environment variable). With "try my other keys"
       ticked, if the chosen provider is down or busy SimCoach asks the next one you have a key for.

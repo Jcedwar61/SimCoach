@@ -173,6 +173,26 @@ def run():
         pump()
         check(app.model_combo.get() == "deepseek-flash", "switching provider swaps the model list")
         app.vars["deepseek_api_key"].set("dk")
+        # key test: a model that's gone is swapped, and an older test that answers late doesn't overwrite a newer one
+        real_ask, hold = sc.openai_chat, threading.Event()
+
+        def fake_ask(key, model, messages, max_tokens=300, timeout=20.0, provider="openai"):
+            if key == "slow":
+                hold.wait(5)
+                raise ValueError("no API key")
+            return "OK"
+        sc.openai_chat = fake_ask
+        app.vars["gemini_api_key"].set("slow")
+        app.test_key()
+        pump(0.3)
+        app.vars["gemini_api_key"].set("gk")
+        app.test_key()
+        wait_for(lambda: "testing" not in app.key_lbl.cget("text").lower(), 5)
+        good = app.key_lbl.cget("text")
+        hold.set()
+        pump(0.6)
+        check("Gemini: works" in good and "DeepSeek: works" in good and app.key_lbl.cget("text") == good, f"each key tested, a late old answer ignored: {good!r}")
+        sc.openai_chat = real_ask
         app.save_settings(quiet=True)
         check(saved.get("ai_provider") == "deepseek" and saved.get("deepseek_api_key") == "dk", "settings saved")
         check(app.vars["ai_task_banter"].get() == "Automatic" and app.vars["ai_reports"].get()
