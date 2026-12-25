@@ -88,7 +88,9 @@ check(not any("stop" in c.lower() for a, _s, c in r.c.last_setup_sheet["items"] 
 r = Run(race_laps=2).step()
 r.c.applied_setup = {"pit_stops": 1, "fuel_load": 50}
 r.until(2)
-check(r.c.race_finished and r.c.applied_setup == {"pit_stops": 0, "fuel_load": 50}, "after the race its planned stops are done with")
+check(r.c.race_finished and r.c.applied_setup["pit_stops"] == 1, "a race that's over can be restarted with its planned stop")
+r.step(session="practice")
+check(r.c.applied_setup == {"pit_stops": 0, "fuel_load": 50}, "...but its stops are done with in the next session")
 
 # the race ends while the car is part way round: that isn't a lap time
 r = Run(session="race").until(3, 0.9)
