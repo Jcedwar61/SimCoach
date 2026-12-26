@@ -1,6 +1,6 @@
 // Places the cars and the camera for one moment of the drive and draws it. Car space: +z ahead, +x to the left.
 const { at, makeCar, camera, scene, sun, SUN, renderer, THREE } = window.api;
-const me = makeCar(0xd8dde2, true), rivals = [0xf2a516, 0x1f63c9, 0xc22a22].map((c) => makeCar(c, false)), all = [me, ...rivals];
+const me = makeCar(0x1553c4, true), rivals = [0xf2a516, 0xd8dde2, 0xc22a22].map((c) => makeCar(c, false)), all = [me, ...rivals];
 all.forEach((c) => scene.add(c.car));
 const up = new THREE.Vector3(0, 1, 0), M = new THREE.Matrix4(), Q = new THREE.Quaternion(), Y = new THREE.Vector3(0, 1, 0);
 function put(car, D, lat, latAhead) {
@@ -29,9 +29,11 @@ const CAMS = {
   nose: () => ({ eye: [2.3, 1.05, 6.2], look: [0.2, 0.62, 0], fov: 44 }),
   side: () => ({ eye: [-4.6, 1.2, 2.2], look: [1.2, 0.6, 0.6], fov: 52 }),
 };
+let shown;
 window.frame = (o) => {
   drawDash(o);
-  wheel.quaternion.copy(wheel0).multiply(Q.setFromAxisAngle(Y, (o.wheelSign || 1) * o.steer * Math.PI / 180));
+  wheel.quaternion.copy(wheel0).multiply(Q.setFromAxisAngle(Y, (17 - o.steer) * Math.PI / 180));
+  if (o.cam !== shown) { me.car.traverse((n) => { if (n.isMesh && n.material.name !== 'Glass') n.castShadow = o.cam !== 'cockpit'; }); shown = o.cam; }   // its own shadow would black out the cockpit
   const g = put(me.car, o.D, o.lat, o.lat2);
   me.car.rotateZ(-o.g * 0.014); me.car.rotateX(-o.long * 0.012);
   rivals.forEach((r, i) => { const v = o.rivals[i]; r.car.visible = !!v && Math.abs(v[0]) < 420; if (r.car.visible) put(r.car, o.D + v[0], v[1], v[2]); });

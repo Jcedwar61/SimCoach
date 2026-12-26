@@ -63,6 +63,8 @@ class Take:
             b = np.frombuffer(raw, np.uint8).reshape(-1, 4, 96)[:, 1, 2::4] > 127
             n = (b * (1 << np.arange(24))).sum(1)
             self._shown = self.a["t"][np.clip(n - 1, 0, len(self.a["t"]) - 1)]
+            k = int(np.argmax(n == n[-1]))                          # once coaching stops, the dots stand still
+            self._shown = np.r_[self._shown[:k], self._shown[k] + np.arange(len(n) - k) / 30]
         return self._shown
 
 
@@ -121,7 +123,7 @@ def states(take, seg):
     return out
 
 
-def plates(jobs, workers=2):
+def plates(jobs, workers=3):
     """Draw every segment that isn't drawn yet. jobs: [(frames, path)]"""
     todo = []
     for fr, path in jobs:
@@ -368,12 +370,12 @@ def build(film, out, draft=False):
                 voice[i:i + len(c)] += c
                 who = next((w for w in ("engineer", "strategist", "spotter") if e["voice"] == record.VOICES[w + "_voice"]), "driver" if e["voice"] == "driver" else "coach")
                 text = pretty(e["text"])
-                caps.append((at / FPS + o, at / FPS + o + len(c) / SR + 0.35, who, text + ("?" if who == "driver" else "")))
+                caps.append((at / FPS + o, at / FPS + o + len(c) / SR + 0.35, who, text + ("?" if who == "driver" else ""), s.get("capw", 1060)))
         for o, text in s.get("say", ()):
             c = clip(narrator_line(text))
             i = a0 + int(o * SR)
             voice[i:i + len(c)] += c[:len(voice) - i]
-            caps.append((at / FPS + o, at / FPS + o + len(c) / SR + 0.3, "narrator", text))
+            caps.append((at / FPS + o, at / FPS + o + len(c) / SR + 0.3, "narrator", text, s.get("capw", 1060)))
         at += s["n"]
     env = np.convolve(np.abs(voice), np.ones(2400) / 2400, "same")
     duck = 1 - 0.62 * np.clip(np.convolve(env > 0.004, np.hanning(9600) / np.hanning(9600).sum(), "same"), 0, 1)
@@ -383,7 +385,7 @@ def build(film, out, draft=False):
     sf.write(wav, mix[:int(total / FPS * SR)], SR)
     # long lines are shown a sentence or two at a time, in step with the speech
     shown = []
-    for a, b, who, text in caps:
+    for a, b, who, text, most in caps:
         parts, cur = [], ""
         for q in re.split(r"(?<=[.!?]) ", text):
             if cur and len(cur) + len(q) > 92:
@@ -395,15 +397,15 @@ def build(film, out, draft=False):
         tot, t = sum(len(p) + 6 for p in parts), a
         for p in parts:
             e = t + (b - a) * (len(p) + 6) / tot
-            shown.append((t, e, caption(who, p)))
+            shown.append((t, e, caption(who, p, most)))
             t = e
     enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-i", wav,
                             "-c:v", "libx264", "-preset", "slow", "-crf", os.environ.get("CRF", "24"), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
                             "-shortest", out], stdin=subprocess.PIPE)
-    note, arrow, last = None, cursor_art(), None
+    arrow, last, hold = cursor_art(), None, None
     f = font(22, "Medium")
-    im = Image.new("RGBA", (560, 34), (0, 0, 0, 0))
-    ImageDraw.Draw(im).text((560 - ImageDraw.Draw(im).textlength("SimCoach on a simulated drive", font=f), 4), "SimCoach on a simulated drive", font=f, fill=(255, 255, 255, 150))
+    im = Image.new("RGBA", (300, 34), (0, 0, 0, 0))
+    ImageDraw.Draw(im).text(((300 - ImageDraw.Draw(im).textlength("SimCoach on a simulated drive", font=f)) / 2, 4), "SimCoach on a simulated drive", font=f, fill=(255, 255, 255, 150))
     note = np.array(im)
     for s in film:
         n, tk = s["n"], takes.get(s.get("take"))
@@ -435,15 +437,15 @@ def build(film, out, draft=False):
                 blend(img, art, 0, 0, min(ease(t / 0.4), ease((n / FPS - t) / 0.4)))
             for a0, a1, lab in labs:
                 a = min(ease((t - a0) / 0.35), ease((min(a1, n / FPS) - t) / 0.3))
-                blend(img, lab, W - lab.shape[1] - 40, 40 + int(14 * (1 - a)), a)
+                blend(img, lab, W - lab.shape[1] - 40, (H - 170 if s["kind"] == "page" else 40) + int(14 * (1 - a)), a)
             g = (s["start"] + i) / FPS
             for a0, a1, pic in shown:
                 if a0 <= g < a1:
                     a = min(ease((g - a0) / 0.12), ease((a1 - g) / 0.12))
-                    blend(img, pic, (W - pic.shape[1]) // 2 + s.get("capx", 0), H - 54 - pic.shape[0], a)
+                    blend(img, pic, (W - pic.shape[1]) // 2 + s.get("capx", 0), H - 54 - pic.shape[0] - s.get("capy", 0), a)
             if s["kind"] in ("drive",):
-                blend(img, note, W - 580, H - 40)
-            if last is not None and i < s.get("mix", 6):             # a short dissolve between scenes
+                blend(img, note, (W - note.shape[1]) // 2, H - 42)
+            if hold is not None and i < s.get("mix", 6):             # a short dissolve between scenes
                 m = (i + 1) / (s.get("mix", 6) + 1)
                 img = cv2.addWeighted(img, m, hold, 1 - m, 0)
             enc.stdin.write(img.tobytes())

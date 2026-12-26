@@ -27,13 +27,13 @@ scene.fog = new THREE.FogExp2(HAZE, 0.00085);
 const camera = new THREE.PerspectiveCamera(58, 16 / 9, 0.05, 6000);
 const SUN = new THREE.Vector3(-0.55, 0.62, 0.45).normalize();
 const sun = new THREE.DirectionalLight(0xfff0d8, 3.6);
-sun.castShadow = true; sun.shadow.mapSize.set(3072, 3072); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.05;
-Object.assign(sun.shadow.camera, { left: -70, right: 70, top: 70, bottom: -70, near: 1, far: 400 });
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.05;
+Object.assign(sun.shadow.camera, { left: -48, right: 48, top: 48, bottom: -48, near: 1, far: 400 });
 scene.add(sun, sun.target, new THREE.HemisphereLight(0xc6dcf0, 0x5d6a45, 0.75));
 
 const tex = (w, h, draw, rep = true) => {
   const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16;
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
   if (rep) t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
 };
 const noiseTex = (base, amp, w = 512) => tex(w, w, (g) => {
@@ -224,7 +224,7 @@ for (const [apex, d0] of [[395, 75], [2419, 70], [3049, 60], [4913, 55], [6746, 
 // ---- cars
 const gltf = (await new GLTFLoader().loadAsync('/data/car.glb'));
 function makeCar(color, inside) { const car = gltf.scene.clone(true), parts = {}; const paint = new THREE.MeshPhysicalMaterial({ color, roughness: 0.32, metalness: 0.25, clearcoat: 1, clearcoatRoughness: 0.06 });
-  car.traverse((o) => { parts[o.name] = o; if (/^License|SteeringEmblem/.test(o.name)) o.visible = false; if (!o.isMesh) return; o.castShadow = !inside; o.receiveShadow = true; const n = o.material.name;
+  car.traverse((o) => { parts[o.name] = o; if (/^License|SteeringEmblem/.test(o.name) || (!inside && /^Interior|^Engine|HoodInterior|HoodUnder/.test(o.name))) o.visible = false; if (!o.isMesh) return; o.castShadow = !inside; o.receiveShadow = true; const n = o.material.name;
     if (/^Paint 1/.test(n)) o.material = paint; else if (/^Paint 2/.test(n)) o.material = new THREE.MeshPhysicalMaterial({ color: 0x14171b, roughness: 0.4, clearcoat: 0.6 });
     else if (n === 'Glass') { o.material = new THREE.MeshPhysicalMaterial({ color: 0x0b1116, transparent: true, opacity: inside ? 0.05 : 0.72, roughness: 0.04, metalness: 0.1, depthWrite: false }); o.castShadow = false; }
     else if (inside && /^Interior|Floormat|Dashboard/.test(n)) { const red = /^Interior 3/.test(n); o.material = o.material.clone(); o.material.color.set(red ? 0x30353b : 0x1b1e22); if (red) o.material.map = null; if (o.material.clearcoat) o.material.clearcoat = 0; if (/Dashboard/.test(n)) { o.material.emissive = new THREE.Color(0); o.material.emissiveMap = null; } }
