@@ -448,7 +448,7 @@ def build(film, out, draft=False):
                 blend(img, art, 0, 0, min(ease(t / 0.4), ease((n / FPS - t) / 0.4)))
             for a0, a1, lab in labs:
                 a = min(ease((t - a0) / 0.35), ease((min(a1, n / FPS) - t) / 0.3))
-                blend(img, lab, W - lab.shape[1] - 40, (H - 170 if s["kind"] == "page" else 40) + int(14 * (1 - a)), a)
+                blend(img, lab, W - lab.shape[1] - 40, 40 + int(14 * (1 - a)), a)
             g = (s["start"] + i) / FPS
             for a0, a1, pic in shown:
                 if a0 <= g < a1:
