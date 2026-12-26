@@ -98,3 +98,12 @@ pedal move takes was measured. The drivers are only numbered there, and SimCoach
 
 The three files are built by `tools/references/make_real_laps.py`. SimCoach isn't connected with or endorsed by Formula 1, the FIA,
 the ACO, IMSA, or any driver, team or timing company named in them.
+
+## Preview videos
+
+The cars in `simcoach_preview.mp4` and `docs/media/tour.mp4` are **Car Concept** by Eric Chadwick and DGG
+(https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept), licensed under **Creative Commons
+Attribution 4.0** (https://creativecommons.org/licenses/by/4.0/). Changes: repainted, and the number plate and steering
+wheel badge are hidden. The circuit is drawn with **three.js** and its example textures, and the trees with
+**ez-tree** by Daniel Greenheck (both MIT License), along Spa's lines from the TUMFTM racetrack-database (see above). The
+narrator and crew voices are **Kokoro** (Apache License 2.0). None of this is part of the program.

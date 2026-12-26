@@ -58,7 +58,7 @@ Needs `numpy`, `openai` and `pyflakes` (and `tkinter` for `--gui`).
    Add a "What's new" section to README.md (rename "What's new in the next release" to "What's new in 6.4"),
    and copy it to the top of CHANGELOG.md. README.md keeps only the newest version's section: with all of them it grew
    very long to read on a phone. Do the same in README.txt's "What's new" (it goes into the installer).
-   Retake the pictures and videos in docs/ if the app looks different. Keep `docs/screenshots/6.10/`: the 6.10 release
+   Retake the pictures and videos in docs/ if the app looks different (videos: see below). Keep `docs/screenshots/6.10/`: the 6.10 release
    pages show those two files, which now hold current pictures.
 3. `tools/installer/build_installer.sh` rebuilds the `SimCoach-Setup.exe` wizard with NSIS (`apt install nsis
    p7zip-full`; works from Linux), taking the version from sim_coach.py, and checks every file inside matches
@@ -72,6 +72,24 @@ Needs `numpy`, `openai` and `pyflakes` (and `tkinter` for `--gui`).
    `v6.4` on main and attach **SimCoach-Setup.exe** (exactly this name: installed copies' update check and SimCast's
    setup wizard look for it) and the zip.
    Pre-filled: `https://github.com/Jcedwar61/SimCoach/releases/new?tag=v6.4&target=main&title=SimCoach%20v6.4`
+
+## Videos
+
+`tools/media/` makes `simcoach_preview.mp4` and the clips in `docs/media/`. The app in them is the real one: it coaches a
+simulated drive in real time, and its window, overlays, voices and tones are recorded as they happen. The road and cars
+behind the overlays are drawn afterwards from the same drive. It isn't footage of a game.
+
+| File | Does |
+|---|---|
+| drive.py, story.py | the drive: a lap of Spa for the app to coach, the mistakes in it, the car that gets passed |
+| record.py, tabs.py | runs the app on that drive and records it (Linux, needs Xvfb): `record.py OUT overlay 28300`, `record.py OUT app` |
+| scene.js, film.js, render.js | draw the drive with three.js in headless Chromium |
+| cut.py, films.py | put it together: `cut.py preview simcoach_preview.mp4`, also `tour`, `setup-sheet` and `radio-check` (`--draft` skips the drawing) |
+
+They need `MEDIA_CACHE`, a folder with `node_modules` (`three`, `@dgreenheck/ez-tree`), Kokoro's model and voices, `car.glb`
+(Car Concept from Khronos's glTF-Sample-Assets), `grasslight-big.jpg` and `quarry_01_1k.hdr` (three.js examples),
+and takes in `takes/race` and `takes/tour`. drive.py fetches Spa's centre and racing line (TUMFTM racetrack-database) itself.
+Python packages: `numpy scipy pillow soundfile opencv-python-headless kokoro-onnx pygame`, and ffmpeg.
 
 ## Installer helpers
 

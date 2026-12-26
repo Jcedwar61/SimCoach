@@ -4,9 +4,9 @@
 
 **Free to use, and it works with free AI:** Google Gemini, Groq or OpenRouter. [How to turn it on](#free-ai)
 
-[![SimCoach live tab: live delta to best, lap times and the coach's focus for the next lap, with the preview video](docs/screenshots/preview-live.png)](simcoach_preview.mp4)
+[![SimCoach coaching a lap of Spa: its pedals, radar and tyre overlays on the race, and the coach saying what Turn 1 cost](docs/media/preview.webp)](simcoach_preview.mp4)
 
-**[▶️ Watch the preview (simulated session)](simcoach_preview.mp4)**
+**[▶️ Watch the preview with sound (90 seconds)](simcoach_preview.mp4)**: it's a voice coach, so turn it up.
 
 SimCoach listens to your sim's telemetry and coaches you over the radio as you drive: braking tones before the
 corners that matter, a diagnosis as you exit them, one thing to work on after each lap, and a written report
@@ -49,7 +49,7 @@ Ask your crew anything, and get a written analysis and practice plan after each 
 
 - **[Download SimCoach-Setup.exe (Windows Installer, v6.44)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
-- **[▶️ Watch the preview video (simulated session, MP4)](simcoach_preview.mp4)**
+- **[▶️ Watch the preview video (90 seconds, with sound)](simcoach_preview.mp4)**
 
 Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 
@@ -59,8 +59,10 @@ Support the project (for free!): If you find this update useful, please leave a 
 
 ## See it in action
 
-Pictures and videos are from SimCoach 6.44, running a simulated session at Spa. The
-[two-minute tour](docs/media/tour.mp4) shows every part of it.
+The videos have sound. The coach and crew you hear are SimCoach coaching live: its voices, tones and overlays, recorded as
+it follows a simulated drive at Spa, with its offline Kokoro voices. The road, cars and engine sound are made to match that
+drive, so it isn't footage of a game. The [tour](docs/media/tour.mp4) (two and a half minutes) goes from the first click to
+the written report. Pictures and videos are from SimCoach 6.44.
 
 | | |
 |---|---|
