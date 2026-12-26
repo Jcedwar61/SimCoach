@@ -32,8 +32,9 @@ def preview():
         dict(kind="drive", take="race", **{"from": 2 * L + 5190, "to": 2 * L + 5250}, tail=7.6, labels=[(0.3, 99, "HOLD A WHEEL BUTTON", "Ask your crew anything")]),
         dict(kind="drive", take="race", **{"from": 4 * L + 130, "to": 4 * L + 555}, cams=[(0, "cockpit"), (5.4, "chase")],
              labels=[(0.3, 99, "TWO LAPS LATER", "Corner fixed")]),
-        dict(kind="page", page=report_page(), secs=8.5, scroll=[(0, 0), (2.0, 0), (6.5, 1500)], labels=[(0.3, 99, "WHEN YOU STOP", "A written Coach Report")]),
-        dict(kind="end", secs=5.0),
+        dict(kind="page", page=report_page(), secs=8.5, scroll=[(0, 0), (2.0, 0), (6.5, 1500)], labels=[(0.3, 99, "WHEN YOU STOP", "A written Coach Report")],
+             say=[(0.8, "When you stop, you get it all in writing, with your goal for next time.")]),
+        dict(kind="end", secs=5.0, capy=9999, say=[(0.5, "SimCoach. It's free, and it runs on Windows.")]),
     ]
 
 
