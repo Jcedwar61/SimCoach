@@ -18,7 +18,7 @@ sys.path.insert(0, HERE)
 import record                                                                # noqa: E402
 
 CACHE, FPS, W, H, SR = record.CACHE, 30, 1920, 1080, 48000
-KEY = (1, 2, 3)
+KEY, MB = (1, 2, 3), 9.3
 CREW = {"driver": ("YOU", "#a78bfa"), "narrator": ("", "#eef3f7"), "coach": ("COACH", "#ffd54f"), "engineer": ("ENGINEER", "#60a5fa"),
         "strategist": ("STRATEGIST", "#34d399"), "spotter": ("SPOTTER", "#f87171")}
 
@@ -318,6 +318,17 @@ def narrator_line(text):
 NARR = "af_heart"
 
 
+def shrink(big, out, secs, drive):
+    """Small enough for GitHub to play in the browser: about 9.5 MB at most."""
+    rate = min(1500, int(MB * 8000 / secs) - 100)
+    size = "hqdn3d=2:2:3:3,scale=1280:-2:flags=lanczos" if drive else "null"
+    base = ["ffmpeg", "-v", "error", "-y", "-i", big, "-vf", size, "-c:v", "libx264", "-preset", "slow", "-b:v", f"{rate}k", "-pix_fmt", "yuv420p", "-passlogfile", out]
+    subprocess.run(base + ["-pass", "1", "-an", "-f", "null", "-"], check=True)
+    subprocess.run(base + ["-pass", "2", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out], check=True)
+    for x in ("-0.log", "-0.log.mbtree"):
+        os.remove(out + x)
+
+
 # ---- the cut
 def build(film, out, draft=False):
     takes, jobs = {}, []
@@ -399,13 +410,13 @@ def build(film, out, draft=False):
             e = t + (b - a) * (len(p) + 6) / tot
             shown.append((t, e, caption(who, p, most)))
             t = e
+    big = out + ".big.mkv"
     enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-i", wav,
-                            "-c:v", "libx264", "-preset", "slow", "-crf", os.environ.get("CRF", "24"), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
-                            "-shortest", out], stdin=subprocess.PIPE)
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "flac", "-shortest", big], stdin=subprocess.PIPE)
     arrow, last, hold = cursor_art(), None, None
     f = font(22, "Medium")
-    im = Image.new("RGBA", (300, 34), (0, 0, 0, 0))
-    ImageDraw.Draw(im).text(((300 - ImageDraw.Draw(im).textlength("SimCoach on a simulated drive", font=f)) / 2, 4), "SimCoach on a simulated drive", font=f, fill=(255, 255, 255, 150))
+    im = Image.new("RGBA", (400, 34), (0, 0, 0, 0))
+    ImageDraw.Draw(im).text(((400 - ImageDraw.Draw(im).textlength("SimCoach on a simulated drive", font=f)) / 2, 4), "SimCoach on a simulated drive", font=f, fill=(255, 255, 255, 150))
     note = np.array(im)
     for s in film:
         n, tk = s["n"], takes.get(s.get("take"))
@@ -456,6 +467,8 @@ def build(film, out, draft=False):
     enc.stdin.close()
     enc.wait()
     os.remove(wav)
+    shrink(big, out, total / FPS, any(s["kind"] == "drive" for s in film))
+    os.remove(big)
     print(out, round(os.path.getsize(out) / 1e6, 1), "MB", flush=True)
 
 
