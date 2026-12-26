@@ -41,7 +41,8 @@ def asked():
     """Three typed questions and the answers, without the waits between them."""
     near = [(0, 800, 640, 1.25)]
     return [dict(kind="app", take="tour", capy=90, at=(286.0, 293.9), zoom=[(0, 960, 540, 1), (0.4, 960, 540, 1), (1.8, 800, 640, 1.25)]),
-            dict(kind="app", take="tour", capy=90, at=(298.0, 311.6), zoom=near), dict(kind="app", take="tour", capy=90, at=(314.4, 332.4), zoom=near)]
+            dict(kind="app", take="tour", capy=90, at=(298.0, 311.6), zoom=near,
+                 labels=[(3.0, 99, "DRIVING?", "Longer answers wait for a straight")]), dict(kind="app", take="tour", capy=90, at=(314.4, 332.4), zoom=near)]
 
 
 def tour():
