@@ -80,7 +80,11 @@ class Frames:
 
     def _next(self):
         b = self.p.stdout.read(W * H * 3)
-        return np.frombuffer(b, np.uint8).reshape(H, W, 3) if len(b) == W * H * 3 else None
+        if len(b) < W * H * 3:
+            return None
+        f = np.frombuffer(b, np.uint8).reshape(H, W, 3).copy()
+        f[H - 4:, :100] = f[H - 5:H - 4, :100]                         # without the dots that keep the time
+        return f
 
     def at(self, t):
         while self.n + 1 < len(self.s) and self.s[self.n + 1] <= t:
