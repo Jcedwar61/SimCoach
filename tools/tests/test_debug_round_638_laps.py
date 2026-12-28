@@ -303,19 +303,18 @@ for at, text, kind in ((0.5, "Box, box, box this lap.", "urgent"), (1.0, "Car le
     time.sleep(max(0.0, at - (time.monotonic() - t0)))
     v.say(text, time.monotonic(), kind=kind)
 time.sleep(1.0)
-late = {t: round(heard.get(t, 99) - at, 1) for t, at in (("Box, box, box this lap.", 0.5), ("Car left.", 1.0), ("Car right.", 6.5), ("Yellow flag.", 7.5))}
-check(late["Car left."] < 2.0 and late["Box, box, box this lap."] < 6.0, f"no internet: the Windows voice takes over in time: {late}")
-check(late["Car right."] < 0.8 and late["Yellow flag."] < 0.8, "...and after that at once")
+check(not heard, f"no internet: no other voice speaks for the one that was chosen ({list(heard)})")
 
 
 class Service:
     """The voice service with the internet there: one voice it doesn't have, and one hiccup."""
-    hiccup = 1
+    hiccup, asked = 1, []
 
     def __init__(self, text, voice, **k):
         self.text, self.voice = text, voice
 
     async def save(self, part):
+        Service.asked.append((self.text, self.voice))
         if "Gone" in self.voice or (self.text in sc.SPOT_PHRASES and Service.hiccup):
             Service.hiccup = 0 if self.text in sc.SPOT_PHRASES else Service.hiccup
             raise RuntimeError("No audio was received. Please verify that your parameters are correct.")
@@ -333,12 +332,12 @@ for text, who in (("Box this lap.", "en-GB-GoneNeural"), ("Turn three, brake lat
     v.say(text, time.monotonic(), "urgent", voice=who)
     time.sleep(0.8)
 used = dict(used)
-check("Microsoft" in used.get("Box this lap.", "") and "Microsoft" in used.get("Turn three, brake later.", ""),
-      f"one voice the service doesn't have: another online voice says that line, not the Windows one: {used}")
+check(used.get("Box this lap.") == "" and {w for t, w in Service.asked if t == "Box this lap."} == {"en-GB-GoneNeural"} and "Microsoft" in used.get("Turn three, brake later.", ""),
+      f"one voice the service doesn't have: no other voice says its line, and the others carry on: {used}")
 for p in sc.SPOT_PHRASES:
     v.prefetch(p)
 time.sleep(1.0)
 ready = sum(bool(v._is_cached(p)) for p in sc.SPOT_PHRASES)
-check(ready >= len(sc.SPOT_PHRASES) - 1, f"one hiccup doesn't stop the spotter's calls being fetched ahead: {ready} of {len(sc.SPOT_PHRASES)}")
+check(ready == len(sc.SPOT_PHRASES), f"one hiccup doesn't stop the spotter's calls being fetched ahead: {ready} of {len(sc.SPOT_PHRASES)}")
 
 done()

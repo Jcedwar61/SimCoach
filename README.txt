@@ -436,7 +436,8 @@ Tabs & settings
       on your PC for free and is tuned for radio: speech-band filtering, a noise gate, radio bias words and a
       second decode when a first one looks thin; "OpenAI online (uses key)" sends only your push-to-talk clips
       to OpenAI and falls back to offline recognition if the connection drops). Supports Microsoft neural
-      voices, Google voices, and local neural voices.
+      voices, Google voices, and local neural voices. The voice you choose is the only one you hear:
+      without internet the Microsoft and Google voices are quiet, and the local ones (Kokoro) keep talking.
     * Wheel buttons: bind Push-to-talk (hold), Repeat last message, Mute/unmute coach, Braking tones
       on/off, Show/hide the overlays, the radar or the tyres, Start/stop a data capture, and Show/hide the setup
       sheet. Works while the game has focus (F8 is the keyboard fallback for push-to-talk). "Check wheel and

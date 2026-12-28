@@ -6,11 +6,19 @@ Every release, newest first. The README has the latest one.
 
 **Fixed:**
 
-- **A voice in another language (Italian, for example):** when the online voice was slow or away, SimCoach used whatever
-  voice Windows starts with, in any language. It now picks an English one. If Windows has none, it stays quiet rather than
-  read English in another language's voice, and the log says how to add one.
-- **Voices that drop out:** Microsoft's service sometimes sends nothing back for a voice (Ryan, Thomas and Andrew, when
-  checked). Another online voice now says that line, instead of the Windows voice.
+- **The voice you choose is the only one you hear.** When the online voice was slow or away, SimCoach used to switch to the
+  Windows voice, in whatever language Windows had (Italian, for example), or to another online voice. It never switches now.
+- **Lines Microsoft's service drops:** SimCoach asks again, up to five times, in the same voice. If there's still no answer, the
+  line isn't spoken.
+- **English-only voices:** William (Australian) is gone, as Microsoft now uses a multilingual voice for him. If you had him,
+  you get the default voice for that role: Connor (Irish) for the spotter. Any other voice in the settings that isn't English-only
+  is replaced the same way.
+
+**Good to know:** with no internet, the Microsoft and Google voices are quiet until it's back. Kokoro voices run on your PC, so
+they keep talking. The first time you pick one, it's quiet until its download finishes.
+
+**Changed:** the strategist's voice on a new install is Christopher, as Andrew often didn't answer when checked. If you have Andrew,
+he stays.
 
 ## What's new in 6.44
 

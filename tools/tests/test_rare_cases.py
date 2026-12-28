@@ -1,5 +1,8 @@
 """Rare things a driver can run into: data lost over the line, a long wait on the grid, a sim with no lap clock, a rally
 stage whose last metres never arrive, an online voice that hangs, drying tracks, and a pedal that never reads zero."""
+import asyncio
+import json
+import os
 import struct
 import sys
 import threading
@@ -281,43 +284,93 @@ elsa, zira, hazel = Tok("Elsa (Italian)", "410"), Tok("Zira (US)", "409"), Tok("
 check(windows(elsa, zira, hazel)[0] == "Hazel (British)", "Windows in Italian with English voices: the British one speaks")
 check(windows(elsa, zira)[0] == "Zira (US)", "...or the American one when that's all there is")
 check(windows(zira, hazel, elsa)[0] == "Zira (US)", "an English default is left as the driver set it")
+check(windows(Tok("Both", "410;409"), zira)[0] == "Zira (US)", "a Windows voice that also speaks Italian isn't used")
 none, log = windows(elsa)
 check(none is None and "Add voices" in log, "no English voice in Windows: the Italian one never speaks, and the log says how to add one")
 check(windows(Tok("Odd", None))[0] == "Odd", "a voice that doesn't say its language is kept when it's the only one")
 
-# --- a voice Microsoft's service refuses gives way to another online one ------------------------------------------------
-v = sc.Voice(sc.load_config(), enabled=False, log=lambda m: None)
-asked = []
+# --- only voices that speak English and nothing else --------------------------------------------------------------------
+check(all(sc._speaks_english(x) for _n, x in sc.VOICES) and all(sc._speaks_english(x) for _r, _l, x in sc.CREW_ROLES),
+      "every voice on offer speaks only English")
+os.makedirs(os.path.dirname(sc.CONFIG_PATH), exist_ok=True)
+kept = open(sc.CONFIG_PATH, encoding="utf-8").read() if os.path.exists(sc.CONFIG_PATH) else None
+for bad in ("it-IT-DiegoNeural", "en-AU-WilliamNeural", "en-US-AndrewMultilingualNeural", "kokoro:if_sara", "google:it-IT", "elevenlabs:x"):
+    with open(sc.CONFIG_PATH, "w", encoding="utf-8") as fh:
+        json.dump({"voice": bad, "spotter_voice": bad, "engineer_voice": "kokoro:bf_emma", "strategist_voice": "google:en-IE"}, fh)
+    c = sc.load_config()
+    check((c["voice"], c["spotter_voice"], c["engineer_voice"], c["strategist_voice"])
+          == ("en-GB-RyanNeural", "en-IE-ConnorNeural", "kokoro:bf_emma", "google:en-IE"), f"{bad} saved in the settings: the default speaks instead, the English ones stay")
+if kept is None:
+    os.remove(sc.CONFIG_PATH)
+else:
+    with open(sc.CONFIG_PATH, "w", encoding="utf-8") as fh:
+        fh.write(kept)
 
-
-def edge(text, vid, rate, part):
-    asked.append(vid)
-    if "William" in vid:
-        raise RuntimeError("No audio was received. Please verify that your parameters are correct.")
-    open(part, "wb").close()
-
-
-v._edge_save = edge
-check(all(v._synth(t, "en-AU-WilliamNeural") for t in ("Car left.", "Car right."))
-      and asked == ["en-AU-WilliamNeural"] + ["en-US-GuyNeural"] * 2, f"a refused voice: another online one steps in, and it isn't asked for every line ({asked})")
-
-v = sc.Voice(sc.load_config(), enabled=False, log=lambda m: None)
-v._sapi, asked = types.SimpleNamespace(), []
+# --- the voice that was chosen is the only one heard ---------------------------------------------------------------------
 Closed = type("ConnectionClosedBeforeAudio", (Exception,), {})
+real_edge = sys.modules.get("edge_tts")
 
 
-def hiccup(text, vid, rate, part):
-    asked.append(vid)
-    if len(asked) == 1:
-        raise Closed("The service closed the connection before sending any audio (close code 1006).")
-    open(part, "wb").close()
+def service(plan):
+    """Microsoft's voice service answering each request in turn: "ok", "drop" (no audio), "slow" or "offline"."""
+    asked, plan = [], iter(plan)
+
+    class Talk:
+        def __init__(self, text, voice, **k):
+            self.voice = voice
+
+        async def save(self, part):
+            asked.append(self.voice)
+            what = next(plan, "ok")
+            if what == "drop":
+                raise Closed("The service closed the connection before sending any audio (close code 1006).")
+            if what == "offline":
+                raise OSError("Name or service not known")
+            if what == "slow":
+                await asyncio.sleep(60)
+            with open(part, "wb") as fh:
+                fh.write(what.encode())
+    sys.modules["edge_tts"] = types.SimpleNamespace(Communicate=Talk)
+    return asked
 
 
-v._edge_save = hiccup
-try:
-    ok = bool(v._synth("Box this lap.", "en-US-AndrewNeural"))
-except Exception:
-    ok = False
-check(ok and asked == ["en-US-AndrewNeural", "en-US-GuyNeural"] and not v._net_retry,
-      f"one dropped answer isn't taken for no internet: the other voices keep going ({asked}, {v._net_retry})")
+def one_line(*plan, voice="en-US-AndrewNeural"):
+    v = sc.Voice(sc.load_config(), enabled=False, log=lambda m: None)
+    asked, t0 = service(plan), time.monotonic()
+    try:
+        path = v._synth("Box this lap.", voice)
+        got = open(path, "rb").read() == b"ok" and not [f for f in os.listdir(os.path.dirname(path)) if ".part" in f]
+    except Exception as e:
+        got = type(e).__name__
+    return got, asked, time.monotonic() - t0
+
+
+A = "en-US-AndrewNeural"
+check(one_line("drop", "drop", "ok")[:2] == (True, [A] * 3), "a line Microsoft drops is asked for again, in the same voice")
+got, asked, took = one_line("slow", "ok")
+check(got is True and asked == [A] * 2 and took < 4, f"...and so is a slow one, without waiting for it ({took:.1f} s)")
+check(one_line(*["drop"] * 9)[:2] == ("ConnectionClosedBeforeAudio", [A] * 5), "...and it's never handed to another voice")
+check(one_line("offline")[:2] == ("OSError", [A]), "no internet: it isn't asked again and again")
+
+for bad_voice in ("google:en-GB", "kokoro:bf_emma", A):
+    v = sc.Voice(sc.load_config(), enabled=False, log=lambda m: None)
+    said, tried = [], []
+
+    def no(text, vid, *a, tried=tried):
+        tried.append(vid)
+        raise RuntimeError("away")
+    v._synth_edge = v._synth_google = v._synth_kokoro = no
+    v.enabled = v._mixer = True
+    v._sapi = types.SimpleNamespace(Speak=lambda t, f: said.append(t), WaitUntilDone=lambda ms: True)
+    kept_pg, sys.modules["pygame"] = sys.modules.get("pygame"), types.SimpleNamespace(mixer=None)
+    v._speak("Box this lap.", bad_voice)
+    if kept_pg is None:
+        del sys.modules["pygame"]
+    else:
+        sys.modules["pygame"] = kept_pg
+    check(not said and len(tried) == 1, f"{bad_voice} is away: neither the Windows voice nor another one speaks ({tried}, {said})")
+if real_edge is None:
+    sys.modules.pop("edge_tts", None)
+else:
+    sys.modules["edge_tts"] = real_edge
 done()
