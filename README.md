@@ -247,8 +247,8 @@ with SimHub. iRacing has no tyre calls, and the rally games have no spotter (see
 - **Optional AI, free first:** ask anything, use commands in your own words, and get a written analysis and practice plan in
   each report. A free Google Gemini, Groq or OpenRouter key is enough, and SimCoach uses free services before paid ones. You can
   also add your own OpenAI, DeepSeek or Anthropic (Claude) key and choose who does each job.
-- **Voices:** Microsoft and Google voices online, or Kokoro, which runs on your PC. If the internet drops, the Windows voice takes
-  over.
+- **Voices:** Microsoft and Google voices online, or Kokoro, which runs on your PC. If the internet drops, an English
+  Windows voice takes over, if your PC has one.
 
 ### Screens and reports
 

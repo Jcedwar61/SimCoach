@@ -333,8 +333,8 @@ for text, who in (("Box this lap.", "en-GB-GoneNeural"), ("Turn three, brake lat
     v.say(text, time.monotonic(), "urgent", voice=who)
     time.sleep(0.8)
 used = dict(used)
-check("Windows" in used.get("Box this lap.", "") and "Microsoft" in used.get("Turn three, brake later.", ""),
-      f"one voice the service doesn't have: the Windows voice says that line, the others keep theirs: {used}")
+check("Microsoft" in used.get("Box this lap.", "") and "Microsoft" in used.get("Turn three, brake later.", ""),
+      f"one voice the service doesn't have: another online voice says that line, not the Windows one: {used}")
 for p in sc.SPOT_PHRASES:
     v.prefetch(p)
 time.sleep(1.0)

@@ -2,6 +2,16 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in the next release
+
+**Fixed:**
+
+- **A voice in another language (Italian, for example):** when the online voice was slow or away, SimCoach used whatever
+  voice Windows starts with, in any language. It now picks an English one. If Windows has none, it stays quiet rather than
+  read English in another language's voice, and the log says how to add one.
+- **Voices that drop out:** Microsoft's service sometimes sends nothing back for a voice (Ryan, Thomas and Andrew, when
+  checked). Another online voice now says that line, instead of the Windows voice.
+
 ## What's new in 6.44
 
 **Fixed:**

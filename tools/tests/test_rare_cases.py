@@ -238,4 +238,86 @@ best = min(co.history, key=lambda h: h["time"])
 best["time"] = co.best_time - 0.0004                  # the best lap is kept to the thousandth, the lap list isn't
 page = open(sc.write_report(co, []), encoding="utf-8").read()
 check("<td>+0.00</td>" in page and "-0.00" not in page, "the Coach Report's best lap is +0.00 behind itself")
+
+# --- the Windows backup voice speaks English, whatever language Windows is in --------------------------------------------
+
+
+class Tok:
+    def __init__(self, name, lang):
+        self.name, self.lang = name, lang
+
+    def GetAttribute(self, what):
+        if self.lang is None:
+            raise OSError("no such attribute")
+        return self.lang
+
+    def GetDescription(self):
+        return self.name
+
+
+def windows(*voices):
+    """SimCoach's Windows voice on a PC with these voices, the first being the PC's default."""
+    sapi = types.SimpleNamespace(Voice=voices[0], GetVoices=lambda: list(voices), Volume=0, Speak=lambda *a: None, WaitUntilDone=lambda ms: True)
+    names = ("pythoncom", "win32com", "win32com.client")
+    kept = {n: sys.modules.get(n) for n in names}
+    client = types.SimpleNamespace(Dispatch=lambda n: sapi)
+    sys.modules.update({"pythoncom": types.SimpleNamespace(CoInitialize=lambda: None), "win32com": types.SimpleNamespace(client=client),
+                        "win32com.client": client})
+    logs = []
+    v = sc.Voice(sc.load_config(), enabled=False, log=logs.append)
+    v.enabled, real_sys = True, sc.sys
+    sc.sys = types.SimpleNamespace(**{k: getattr(sys, k) for k in dir(sys) if not k.startswith("__")})
+    sc.sys.platform = "win32"
+    try:
+        v._init_audio()
+    finally:
+        sc.sys = real_sys
+        for n, m in kept.items():
+            sys.modules.pop(n) if m is None else sys.modules.__setitem__(n, m)
+    return (v._sapi.Voice.name if v._sapi is not None else None), " ".join(logs)
+
+
+elsa, zira, hazel = Tok("Elsa (Italian)", "410"), Tok("Zira (US)", "409"), Tok("Hazel (British)", "809;9")
+check(windows(elsa, zira, hazel)[0] == "Hazel (British)", "Windows in Italian with English voices: the British one speaks")
+check(windows(elsa, zira)[0] == "Zira (US)", "...or the American one when that's all there is")
+check(windows(zira, hazel, elsa)[0] == "Zira (US)", "an English default is left as the driver set it")
+none, log = windows(elsa)
+check(none is None and "Add voices" in log, "no English voice in Windows: the Italian one never speaks, and the log says how to add one")
+check(windows(Tok("Odd", None))[0] == "Odd", "a voice that doesn't say its language is kept when it's the only one")
+
+# --- a voice Microsoft's service refuses gives way to another online one ------------------------------------------------
+v = sc.Voice(sc.load_config(), enabled=False, log=lambda m: None)
+asked = []
+
+
+def edge(text, vid, rate, part):
+    asked.append(vid)
+    if "William" in vid:
+        raise RuntimeError("No audio was received. Please verify that your parameters are correct.")
+    open(part, "wb").close()
+
+
+v._edge_save = edge
+check(all(v._synth(t, "en-AU-WilliamNeural") for t in ("Car left.", "Car right."))
+      and asked == ["en-AU-WilliamNeural"] + ["en-US-GuyNeural"] * 2, f"a refused voice: another online one steps in, and it isn't asked for every line ({asked})")
+
+v = sc.Voice(sc.load_config(), enabled=False, log=lambda m: None)
+v._sapi, asked = types.SimpleNamespace(), []
+Closed = type("ConnectionClosedBeforeAudio", (Exception,), {})
+
+
+def hiccup(text, vid, rate, part):
+    asked.append(vid)
+    if len(asked) == 1:
+        raise Closed("The service closed the connection before sending any audio (close code 1006).")
+    open(part, "wb").close()
+
+
+v._edge_save = hiccup
+try:
+    ok = bool(v._synth("Box this lap.", "en-US-AndrewNeural"))
+except Exception:
+    ok = False
+check(ok and asked == ["en-US-AndrewNeural", "en-US-GuyNeural"] and not v._net_retry,
+      f"one dropped answer isn't taken for no internet: the other voices keep going ({asked}, {v._net_retry})")
 done()

@@ -4337,6 +4337,7 @@ class Voice:
         self.on_straight = threading.Event()
         self.on_straight.set()
         self._sapi = None
+        self._refused = {}                      # Microsoft voices the service wouldn't speak as -> when to ask again
         self._mixer = False
         self._mlock = threading.RLock()
         self._cache_lock = threading.Lock()
@@ -4518,7 +4519,7 @@ class Voice:
                 import pythoncom
                 import win32com.client
                 pythoncom.CoInitialize()
-                self._sapi = win32com.client.Dispatch("SAPI.SpVoice")
+                self._sapi = self._in_english(win32com.client.Dispatch("SAPI.SpVoice"))
             except Exception:
                 self._sapi = None
         if self._sapi is not None:
@@ -4532,7 +4533,73 @@ class Voice:
             except Exception:
                 pass
 
+    def _in_english(self, sapi):
+        """The Windows voice, set to an English one: it starts out on the PC's own default, which can be in any language.
+        None when Windows has no English voice, as another language's voice reading English is worse than waiting."""
+        def english(tok):
+            try:
+                ids = [int(x, 16) for x in str(tok.GetAttribute("Language")).split(";") if x.strip()]
+            except Exception:
+                return None                     # it doesn't say
+            return next((x for x in ids if x & 0x3FF == 9), 0)
+        try:
+            now = english(sapi.Voice)
+            if now:
+                return sapi
+            found = [(lang != 0x809, i, tok) for i, tok in enumerate(sapi.GetVoices()) if (lang := english(tok))]
+        except Exception:
+            return sapi
+        if found:
+            tok = min(found, key=lambda f: f[:2])[2]        # British first, like the coach
+            try:
+                sapi.Voice = tok
+                if english(sapi.Voice):
+                    self.log(f"The Windows voice isn't English on this PC: the backup voice is {tok.GetDescription()}.")
+                    return sapi
+            except Exception as e:
+                self.log(f"Couldn't pick an English Windows voice: {e}")
+        elif now is None:
+            return sapi
+        if not self._no_english:
+            self._no_english = True
+            self.log("No English Windows voice on this PC, so there's no backup voice when the online one can't be reached. "
+                     "To add one: Windows Settings, Time & language, Speech, Add voices, English.")
+        return None
+
+    _no_english = False
+
+    EDGE_SPARES = ("en-US-GuyNeural", "en-US-ChristopherNeural")     # answered every time when the others didn't (28 Dec 2026)
+
     def _synth_edge(self, text, vid, rate_val, part):
+        """Microsoft's online voice. Some of them send no audio back now and then: another online voice says the line then,
+        not the Windows one, and the voice that failed is left alone for a minute (a refusal takes a few seconds)."""
+        err = None
+        for v in (vid, *(x for x in self.EDGE_SPARES if x != vid)):
+            if v == vid and time.monotonic() < self._refused.get(vid, 0.0):
+                continue
+            try:
+                self._edge_save(text, v, rate_val, part)
+            except Exception as e:
+                if isinstance(e, ImportError) or self._unreachable(e):
+                    raise
+                err = e
+                if v == vid:
+                    self._refused[vid] = time.monotonic() + 60.0
+                continue
+            if err is not None:
+                self.log(f"Microsoft's voice service sent no audio for {vid}; using {v} for a minute.")
+            return
+        raise err or RuntimeError("no online voice answered")
+
+    @staticmethod
+    def _unreachable(e):
+        """The service can't be reached at all, so the other voices needn't try. A connection that was made and then
+        closed with no audio (ConnectionClosedBeforeAudio) is one voice's hiccup, not that."""
+        if "BeforeAudio" in type(e).__name__ or "NoAudio" in type(e).__name__:
+            return False
+        return isinstance(e, (OSError, asyncio.TimeoutError)) or "connect" in f"{type(e).__name__} {e}".lower()
+
+    def _edge_save(self, text, vid, rate_val, part):
         import edge_tts
         rate = f"{int(rate_val):+d}%"
         loop = getattr(self._tls, "loop", None)
@@ -4766,7 +4833,7 @@ class Voice:
                     (self._synth_google if eng == "google" else self._synth_edge)(text, vid, rate_val, part)
                     self._net_retry.pop(eng, None)
                 except Exception as e:
-                    if isinstance(e, (OSError, asyncio.TimeoutError)) or "connect" in f"{type(e).__name__} {e}".lower():
+                    if self._unreachable(e):
                         self._net_retry[eng] = time.monotonic() + 30.0      # don't spend a timeout on every line
                     raise
             with self._cache_lock:
