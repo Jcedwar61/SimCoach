@@ -71,7 +71,7 @@ except Exception:
     _np = None
 from typing import Optional
 
-APP_VERSION = "6.44"
+APP_VERSION = "6.45"
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SimCoach")
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 LOG_PATH = os.path.join(APP_DIR, "simcoach.log")
@@ -140,8 +140,8 @@ DEFAULT_CONFIG = {
     "strategist_on": True,
     "spotter_on": True,
     "engineer_voice": "en-GB-ThomasNeural",
-    "strategist_voice": "en-US-AndrewNeural",
-    "spotter_voice": "en-AU-WilliamNeural",
+    "strategist_voice": "en-US-ChristopherNeural",
+    "spotter_voice": "en-IE-ConnorNeural",
     "crew_updates": "important",
     "crew_chatter": "normal",
     "crew_language": "clean",
@@ -387,6 +387,17 @@ def _sane_num(x):
         return False
 
 
+def _speaks_english(vname):
+    """Whether a voice speaks English and nothing else. Microsoft's William is its multilingual voice these days."""
+    v = vname.strip().lower()
+    if v.startswith("kokoro:"):
+        return bool(_KOKORO_VOICE_RE.match(v.split(":", 1)[1].strip()))
+    if v.startswith(("google:", "gtts:")):
+        return v.split(":", 1)[1].strip() in {g.lower() for g in _GOOGLE_TLDS}
+    return v in ("google", "kokoro") or bool(_KOKORO_VOICE_RE.match(v)) or (
+        v.startswith("en-") and "multilingual" not in v and v != "en-au-williamneural")
+
+
 def _sane_config(cfg):
     """Settings whose saved value has the wrong type (a damaged or hand-edited config.json) get the default."""
     sw = cfg.get("spotter_swap")
@@ -597,7 +608,7 @@ def load_config():
     cfg.pop("ptt_button", None)
     cfg.pop("elevenlabs_api_key", None)     # 6.25 had ElevenLabs voices: forget the key, go back to default voices
     for k in ("voice", "engineer_voice", "strategist_voice", "spotter_voice"):
-        if str(cfg.get(k) or "").lower().startswith("elevenlabs"):
+        if cfg.get(k) and not _speaks_english(str(cfg[k])):         # another language's voice, or ElevenLabs
             cfg[k] = DEFAULT_CONFIG[k]
     cfg["openai_api_key"] = (cfg.get("openai_api_key") or os.environ.get("OPENAI_API_KEY")
                              or DEFAULT_CONFIG["openai_api_key"] or "").strip()
@@ -4320,7 +4331,8 @@ _KOKORO_VOICES_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/downl
 class Voice:
     """One output thread for speech plus instant tones.
     Supports Microsoft neural voices (edge-tts), Google voices (gTTS / Google Translate TTS),
-    and Kokoro local neural voices (kokoro-onnx / kokoro), with Windows SAPI fallback.
+    and Kokoro local neural voices (kokoro-onnx / kokoro). The voice that's chosen is the only one
+    heard: a line it can't say isn't said. (Windows' own voice is for a PC whose audio mixer never opens.)
     Message kinds: 'cue' (dropped if it can't play within 1 s), 'info', 'answer' (long ones wait for a
     straight), 'urgent'. Phrases are synthesised ahead of time where possible so cues play instantly."""
 
@@ -4338,6 +4350,7 @@ class Voice:
         self.on_straight.set()
         self._sapi = None
         self._mixer = False
+        self._opened = False                    # the mixer has worked: the chosen voice is the only one from then on
         self._mlock = threading.RLock()
         self._cache_lock = threading.Lock()
         self._kokoro_lock = threading.Lock()
@@ -4506,19 +4519,19 @@ class Voice:
                         self.log(f"Audio device '{dev}' unavailable ({e}); using the Windows default.")
                     pygame.mixer.init(frequency=24000, size=-16, channels=2, buffer=512)
                 pygame.mixer.music.set_volume(float(self.cfg.get("volume", 0.9)))
-            self._mixer = True
+            self._mixer, self._sapi, self._opened = True, None, True
         except Exception as e:
             self._mixer = False
             self.log(f"Audio mixer unavailable: {e}")
         if not dev and self._sapi_dev:
             self._sapi = None                   # back to the Windows default: a new voice starts out on it
         self._sapi_dev = dev
-        if sys.platform == "win32" and self._sapi is None:
+        if sys.platform == "win32" and not self._mixer and not self._opened and self._sapi is None:
             try:
                 import pythoncom
                 import win32com.client
                 pythoncom.CoInitialize()
-                self._sapi = win32com.client.Dispatch("SAPI.SpVoice")
+                self._sapi = self._in_english(win32com.client.Dispatch("SAPI.SpVoice"))
             except Exception:
                 self._sapi = None
         if self._sapi is not None:
@@ -4532,13 +4545,93 @@ class Voice:
             except Exception:
                 pass
 
+    def _in_english(self, sapi):
+        """The Windows voice, set to an English one: it starts out on the PC's own default, which can be in any language.
+        None when Windows has no English voice, as another language's voice reading English is worse than waiting."""
+        def english(tok):
+            try:
+                ids = [int(x, 16) for x in str(tok.GetAttribute("Language")).split(";") if x.strip()]
+            except Exception:
+                return None                     # it doesn't say
+            return ids[0] if ids and all(x & 0x3FF == 9 for x in ids) else 0
+        try:
+            now = english(sapi.Voice)
+            if now:
+                return sapi
+            found = [(lang != 0x809, i, tok) for i, tok in enumerate(sapi.GetVoices()) if (lang := english(tok))]
+        except Exception:
+            return sapi
+        if found:
+            tok = min(found, key=lambda f: f[:2])[2]        # British first, like the coach
+            try:
+                sapi.Voice = tok
+                if english(sapi.Voice):
+                    self.log(f"The Windows voice isn't English on this PC: using {tok.GetDescription()}.")
+                    return sapi
+            except Exception as e:
+                self.log(f"Couldn't pick an English Windows voice: {e}")
+        elif now is None:
+            return sapi
+        if not self._no_english:
+            self._no_english = True
+            self.log("No English Windows voice on this PC. To add one: Windows Settings, Time & language, Speech, Add voices, English.")
+        return None
+
+    _no_english = False
+
+    EDGE_TRIES = 5
+
     def _synth_edge(self, text, vid, rate_val, part):
+        """Microsoft's online voice. The service sends no audio back now and then, so the same voice is asked again: at
+        once when it fails, and alongside when it's slow. Never another voice."""
         import edge_tts
         rate = f"{int(rate_val):+d}%"
+
+        async def ask(n):
+            await edge_tts.Communicate(text, vid, rate=rate).save(f"{part}{n}")
+            return n
+
+        async def run():
+            asked, going, err = 0, set(), None
+            try:
+                while asked < self.EDGE_TRIES or going:
+                    if asked < self.EDGE_TRIES:
+                        going.add(asyncio.ensure_future(ask(asked)))
+                        asked += 1
+                    done, going = await asyncio.wait(going, timeout=2.0 if asked < self.EDGE_TRIES else None,
+                                                     return_when=asyncio.FIRST_COMPLETED)
+                    for t in done:
+                        if t.exception() is None:
+                            return t.result()
+                        err = t.exception()
+                        if isinstance(err, ImportError) or self._unreachable(err):
+                            raise err
+                raise err
+            finally:
+                for t in going:
+                    t.cancel()
+                await asyncio.gather(*going, return_exceptions=True)
+
         loop = getattr(self._tls, "loop", None)
         if loop is None or loop.is_closed():
             loop = self._tls.loop = asyncio.new_event_loop()
-        loop.run_until_complete(asyncio.wait_for(edge_tts.Communicate(text, vid, rate=rate).save(part), 15.0 + len(text) / 40.0))
+        try:
+            n = loop.run_until_complete(asyncio.wait_for(run(), 15.0 + len(text) / 40.0))
+            os.replace(f"{part}{n}", part)
+        finally:
+            for n in range(self.EDGE_TRIES):
+                try:
+                    os.remove(f"{part}{n}")
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _unreachable(e):
+        """The service can't be reached at all, so the other voices needn't try. A connection that was made and then
+        closed with no audio (ConnectionClosedBeforeAudio) is one voice's hiccup, not that."""
+        if "BeforeAudio" in type(e).__name__ or "NoAudio" in type(e).__name__:
+            return False
+        return isinstance(e, (OSError, asyncio.TimeoutError)) or "connect" in f"{type(e).__name__} {e}".lower()
 
     def _synth_google(self, text, vid, rate_val, part):
         tld, lang_tag = _GOOGLE_TLDS.get(vid, ("co.uk", "en-GB"))
@@ -4622,8 +4715,8 @@ class Voice:
         return True
 
     def _kokoro_download(self):
-        """Fetch the Kokoro model in the background (~115 MB, first use only). Speech carries on in the Microsoft
-        voice meanwhile instead of the whole crew going silent while it downloads."""
+        """Fetch the Kokoro model in the background (~115 MB, first use only). Lines wait for it: the voice that was
+        chosen is the only one heard."""
         try:
             import urllib.request
             kdir, mpath, vpath = self._kokoro_paths()
@@ -4649,7 +4742,7 @@ class Voice:
             self.log("Kokoro voice model ready.")
         except Exception as e:
             self._kokoro_retry = time.monotonic() + 300
-            self.log(f"Kokoro download failed ({e}); using the Microsoft voice, will retry in 5 minutes.")
+            self.log(f"Kokoro download failed ({e}); the coach is quiet until it's here. Trying again in 5 minutes.")
         finally:
             self._kokoro_dl = False
 
@@ -4760,13 +4853,11 @@ class Voice:
             if eng == "kokoro":
                 self._synth_kokoro(text, vid, rate_val, part)
             else:
-                if self._sapi is not None and time.monotonic() < self._net_retry.get(eng, 0.0):
-                    raise RuntimeError("voice service unreachable for now")
                 try:
                     (self._synth_google if eng == "google" else self._synth_edge)(text, vid, rate_val, part)
                     self._net_retry.pop(eng, None)
                 except Exception as e:
-                    if isinstance(e, (OSError, asyncio.TimeoutError)) or "connect" in f"{type(e).__name__} {e}".lower():
+                    if self._unreachable(e):
                         self._net_retry[eng] = time.monotonic() + 30.0      # don't spend a timeout on every line
                     raise
             with self._cache_lock:
@@ -4808,7 +4899,7 @@ class Voice:
 
         def away(vname):
             try:
-                return self._sapi is not None and time.monotonic() < self._net_retry.get(self._resolve_voice(vname or self.cfg.get("voice"))[0], 0.0)
+                return time.monotonic() < self._net_retry.get(self._resolve_voice(vname or self.cfg.get("voice"))[0], 0.0)
             except Exception:
                 return False
 
@@ -4832,7 +4923,7 @@ class Voice:
             p_ = self._cache.get(self._key(text, vname))
         return bool(p_ and os.path.exists(p_))
 
-    def _synth_wait(self, text, vname, spot, limit=None):
+    def _synth_wait(self, text, vname, spot):
         """Synthesise on a helper thread while this (playback) thread keeps watching the spotter queue.
         Returns the audio path, or SPOT_FIRST when a spotter call arrived meanwhile (the line is played
         right after it; its synthesis carries on and is cached by then)."""
@@ -4863,14 +4954,10 @@ class Voice:
                     except Exception:
                         pass
         threading.Thread(target=work, daemon=True, name="synth-now").start()
-        # an online voice that doesn't answer gives way to the Windows one: a call is only worth hearing in time
+        # an online voice that doesn't answer isn't waited for so long that nothing else is said
         eng = self._resolve_voice(vname or self.cfg.get("voice"))[0]
-        online = self._sapi is not None and eng != "kokoro"
-        if online and time.monotonic() < self._net_retry.get(eng, 0.0):
-            raise RuntimeError("voice service unreachable for now")
-        end = time.monotonic() + (limit or (1.0 if spot else 3.0 + len(text) / 80.0))
-        if eng != "kokoro" and not online:      # no Windows voice to give way to: wait longer, but not so long that nothing else is said
-            online, end = True, time.monotonic() + (4.0 if spot else 10.0 + len(text) / 80.0)
+        online = eng != "kokoro"
+        end = time.monotonic() + (4.0 if spot else 10.0 + len(text) / 80.0)
         while not ev.wait(0.02):
             if online and time.monotonic() > end:
                 self._net_retry[eng] = time.monotonic() + 30.0       # (it clears if the answer still comes)
@@ -4896,17 +4983,7 @@ class Voice:
         if self._mixer:
             try:
                 import pygame
-                try:
-                    path = self._synth_wait(text, vname, spot)
-                except Exception as first_err:
-                    if eng == "edge" or (spot and self._sapi is not None):
-                        raise
-                    note = f"{label} unavailable ({first_err}); falling back to Microsoft neural voice."
-                    if note != getattr(self, "_fallback_note", None):
-                        self._fallback_note = note
-                        self.log(note)
-                    path = self._synth_wait(text, "en-GB-RyanNeural", spot, 1.5 if self._sapi is not None else None)
-                    label = "Microsoft neural voice (fallback)"
+                path = self._synth_wait(text, vname, spot)
                 if path is Voice.SPOT_FIRST:
                     return Voice.SPOT_FIRST
                 if self._stale():
@@ -4938,7 +5015,9 @@ class Voice:
                     return Voice.SPOT_FIRST
                 return
             except Exception as e:
-                self.log(f"Voice synthesis unavailable ({e}); using the Windows voice.")
+                self.log(f"{label}: no answer for this line, so it wasn't spoken ({e})")
+                self._started("")
+                return
         if self._sapi is not None:
             if self._stale():
                 if self._item and self._item[1] == "cue":
@@ -4947,7 +5026,7 @@ class Voice:
             if self._must_stop(spot):
                 return None if (spot or self._is_chat() or self._cancelled()) else Voice.SPOT_FIRST
             try:
-                self._started("Windows voice (neural voice unreachable)")
+                self._started("Windows voice (SimCoach's audio couldn't open)")
                 spot = bool(self._item and self._item[1] == "spot")
                 self._on_air(True)
                 try:
@@ -13976,8 +14055,8 @@ class Coach:
 
 
 CREW_ROLES = [("engineer", "Race engineer", "en-GB-ThomasNeural"),
-              ("strategist", "Strategist", "en-US-AndrewNeural"),
-              ("spotter", "Spotter", "en-AU-WilliamNeural")]
+              ("strategist", "Strategist", "en-US-ChristopherNeural"),
+              ("spotter", "Spotter", "en-IE-ConnorNeural")]
 _CREW_DEFAULT_VOICES = {r: v for r, _, v in CREW_ROLES}
 _ROLE_ON = {r: f"{r}_on" for r, _, _ in CREW_ROLES}
 WHEELS = ["front left", "front right", "rear left", "rear right"]
@@ -22406,7 +22485,6 @@ VOICES = [
     ("Guy (American)", "en-US-GuyNeural"),
     ("Christopher (American)", "en-US-ChristopherNeural"),
     ("Jenny (American)", "en-US-JennyNeural"),
-    ("William (Australian)", "en-AU-WilliamNeural"),
     ("Connor (Irish)", "en-IE-ConnorNeural"),
     ("Google (British)", "google:en-GB"),
     ("Google (American)", "google:en-US"),
@@ -25609,6 +25687,8 @@ class App:
             engine, delay, kind, _text = kw["rc_voice"]
             if engine is None:
                 self._rc_set("voice", "bad", "No audio output. Check Speaker / headset in Settings.")
+            elif not engine:
+                self._rc_set("voice", "bad", "This voice didn't answer, so the line wasn't spoken.")
             else:
                 self._rc_set("voice", "ok", f"{engine} · started in {delay:.1f} s ✓")
                 if self._rc["release"] is not None:

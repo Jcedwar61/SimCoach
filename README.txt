@@ -125,13 +125,18 @@ One-time game settings
 
 What's new
 ----------
-  - 6.44:
-    * Gaps: your best lap could show a gap of -0.00. A gap that rounds to nothing now always reads +0.00, on
-      the Laps tab, the live delta and the Coach Report.
-    * Live delta colour: when you're level with your best, it stays green instead of flickering between red
-      and green.
-    * This guide is shorter, with free AI near the top, and the example Coach Report is a current one.
-  - Not tested: checked with simulated drives, not in the games or on a real Windows PC.
+  - 6.45:
+    * The voice you choose is the only one you hear. When the online voice was slow or away, SimCoach used to
+      switch to the Windows voice, in whatever language Windows had, or to another online voice.
+    * If Microsoft's service drops a line, SimCoach asks again in the same voice, up to five times. If there's
+      still no answer, the line isn't spoken.
+    * Every voice is English-only. William (Australian) is gone, as Microsoft now uses a multilingual voice for
+      him. If you had him, you get the default for that role: Connor (Irish) for the spotter.
+    * With no internet, the Microsoft and Google voices are quiet until it's back. Kokoro voices keep talking,
+      but the first time you pick one, it's quiet until its download finishes.
+    * The strategist's voice on a new install is Christopher. If you have Andrew, he stays.
+  - Not tested: checked against Microsoft's live voice service and with simulated drives, not in the games or
+    on a real Windows PC.
   - Every earlier version: https://github.com/Jcedwar61/SimCoach/blob/main/CHANGELOG.md
 
 
@@ -436,7 +441,8 @@ Tabs & settings
       on your PC for free and is tuned for radio: speech-band filtering, a noise gate, radio bias words and a
       second decode when a first one looks thin; "OpenAI online (uses key)" sends only your push-to-talk clips
       to OpenAI and falls back to offline recognition if the connection drops). Supports Microsoft neural
-      voices, Google voices, and local neural voices.
+      voices, Google voices, and local neural voices. The voice you choose is the only one you hear:
+      without internet the Microsoft and Google voices are quiet, and the local ones (Kokoro) keep talking.
     * Wheel buttons: bind Push-to-talk (hold), Repeat last message, Mute/unmute coach, Braking tones
       on/off, Show/hide the overlays, the radar or the tyres, Start/stop a data capture, and Show/hide the setup
       sheet. Works while the game has focus (F8 is the keyboard fallback for push-to-talk). "Check wheel and

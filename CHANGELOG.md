@@ -2,6 +2,30 @@
 
 Every release, newest first. The README has the latest one.
 
+## What's new in 6.45
+
+**Fixed:**
+
+- **The voice you choose is the only one you hear.** When the online voice was slow or away, SimCoach used to switch to the
+  Windows voice, in whatever language Windows had (Italian, for example), or to another online voice. It never switches now.
+- **Lines Microsoft's service drops:** SimCoach asks again, up to five times, in the same voice. If there's still no answer, the
+  line isn't spoken.
+- **English-only voices:** William (Australian) is gone, as Microsoft now uses a multilingual voice for him. If you had him,
+  you get the default voice for that role: Connor (Irish) for the spotter. Any other voice in the settings that isn't English-only
+  is replaced the same way.
+
+**Good to know:** with no internet, the Microsoft and Google voices are quiet until it's back. Kokoro voices run on your PC, so
+they keep talking. The first time you pick one, it's quiet until its download finishes.
+
+**Changed:** the strategist's voice on a new install is Christopher, as Andrew often didn't answer when checked. If you have Andrew,
+he stays.
+
+**Not tested:** checked against Microsoft's live voice service and with simulated drives, not in the games or on a real Windows PC.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
+**[Support SimCoach on Patreon](https://www.patreon.com/cw/SimCoachAI)** · **[My mods on OverTake.gg](https://www.overtake.gg/downloads/authors/jcedwar61.4479010/)**
+
 ## What's new in 6.44
 
 **Fixed:**
