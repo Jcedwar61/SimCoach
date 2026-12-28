@@ -47,7 +47,7 @@ Ask your crew anything, and get a written analysis and practice plan after each 
 
 ## Download
 
-- **[Download SimCoach-Setup.exe (Windows Installer, v6.44)](SimCoach-Setup.exe)**: free, no admin rights needed
+- **[Download SimCoach-Setup.exe (Windows Installer, v6.45)](SimCoach-Setup.exe)**: free, no admin rights needed
 - **[Latest release & full ZIP](../../releases/latest)**
 - **[▶️ Watch the preview video (90 seconds, with sound)](simcoach_preview.mp4)**
 
@@ -62,7 +62,7 @@ Support the project (for free!): If you find this update useful, please leave a 
 The videos have sound. The coach and crew you hear are SimCoach coaching live: its voices, tones and overlays, recorded as
 it follows a simulated drive at Spa, with its offline Kokoro voices. The road, cars and engine sound are made to match that
 drive, so it isn't footage of a game. The [tour](docs/media/tour.mp4) (two and a half minutes) goes from the first click to
-the written report. Pictures and videos are from SimCoach 6.44.
+the written report. The app-window pictures are from SimCoach 6.45, the videos from 6.44.
 
 | | |
 |---|---|
@@ -281,20 +281,25 @@ and third-party data credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 This is the newest version. Every earlier one is in the [changelog](CHANGELOG.md).
 
-### What's new in 6.44
+### What's new in 6.45
 
 **Fixed:**
 
-- **Gaps:** your best lap could show a gap of -0.00. A gap that rounds to nothing now always reads +0.00, on the Laps tab,
-  the live delta and the Coach Report.
-- **Live delta colour:** when you're level with your best, it stays green instead of flickering between red and green.
+- **The voice you choose is the only one you hear.** When the online voice was slow or away, SimCoach used to switch to the
+  Windows voice, in whatever language Windows had (Italian, for example), or to another online voice. It never switches now.
+- **Lines Microsoft's service drops:** SimCoach asks again, up to five times, in the same voice. If there's still no answer, the
+  line isn't spoken.
+- **English-only voices:** William (Australian) is gone, as Microsoft now uses a multilingual voice for him. If you had him,
+  you get the default voice for that role: Connor (Irish) for the spotter. Any other voice in the settings that isn't English-only
+  is replaced the same way.
 
-**Updated:**
+**Good to know:** with no internet, the Microsoft and Google voices are quiet until it's back. Kokoro voices run on your PC, so
+they keep talking. The first time you pick one, it's quiet until its download finishes.
 
-- The guide that comes with SimCoach (README.txt) is shorter, with free AI near the top.
-- The example Coach Report shows what a report looks like today.
+**Changed:** the strategist's voice on a new install is Christopher, as Andrew often didn't answer when checked. If you have Andrew,
+he stays.
 
-**Not tested:** checked with simulated drives, not in the games or on a real Windows PC.
+**Not tested:** checked against Microsoft's live voice service and with simulated drives, not in the games or on a real Windows PC.
 
 Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
 

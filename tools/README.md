@@ -91,6 +91,10 @@ They need `MEDIA_CACHE`, a folder with `node_modules` (`three`, `@dgreenheck/ez-
 and takes in `takes/race` and `takes/tour`. drive.py fetches Spa's centre and racing line (TUMFTM racetrack-database) itself.
 Python packages: `numpy scipy pillow soundfile opencv-python-headless kokoro-onnx pygame`, and ffmpeg.
 
+The README's pictures of the app window (not the overlays, quick setup, phone or report) come from `tools/media/stills.py`:
+`STILLS_DOCS=/home/sam/Documents xvfb-run -a -s "-screen 0 1920x1200x24 -dpi 144" python3 tools/media/stills.py OUT`, and once
+more with `beginner` at the end. `preview-live.png` goes in `docs/screenshots/`, the rest in `docs/media/`. It wants the Inter font.
+
 ## Installer helpers
 
 - `installer-source/simcoach.nsi` is the wizard; `installer-source/install.ps1` the setup steps it runs.

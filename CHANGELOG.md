@@ -2,7 +2,7 @@
 
 Every release, newest first. The README has the latest one.
 
-## What's new in the next release
+## What's new in 6.45
 
 **Fixed:**
 
@@ -19,6 +19,12 @@ they keep talking. The first time you pick one, it's quiet until its download fi
 
 **Changed:** the strategist's voice on a new install is Christopher, as Andrew often didn't answer when checked. If you have Andrew,
 he stays.
+
+**Not tested:** checked against Microsoft's live voice service and with simulated drives, not in the games or on a real Windows PC.
+
+Support the project (for free!): If you find this update useful, please leave a ⭐ Star on GitHub or a quick review on OverTake.gg. Early ratings make a huge difference in helping other drivers discover SimCoach!
+
+**[Support SimCoach on Patreon](https://www.patreon.com/cw/SimCoachAI)** · **[My mods on OverTake.gg](https://www.overtake.gg/downloads/authors/jcedwar61.4479010/)**
 
 ## What's new in 6.44
 
